@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -43,6 +44,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.relaychat.BackupFrequency
 import com.relaychat.data.backup.BackupExport
+import com.relaychat.data.backup.RestorePreview
 import com.relaychat.data.backup.RestoreResult
 import java.time.LocalDate
 
@@ -59,7 +61,7 @@ fun BackupScreen(onBack: () -> Unit, viewModel: BackupViewModel = viewModel()) {
         ActivityResultContracts.CreateDocument("application/zip")
     ) { uri -> uri?.let(viewModel::export) }
     val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let(viewModel::restore)
+        uri?.let(viewModel::reviewRestore)
     }
     val working = viewModel.working
 
@@ -78,7 +80,7 @@ fun BackupScreen(onBack: () -> Unit, viewModel: BackupViewModel = viewModel()) {
             )
             BackupActionCard(
                 title = "Create a backup",
-                body = "Save a copy of every chat on this device to a file you can move or store safely.",
+                body = "Saves chat history as an unencrypted ZIP. Choose a location you trust.",
                 buttonLabel = "Choose save location",
                 enabled = !working,
                 filled = true,
@@ -86,7 +88,7 @@ fun BackupScreen(onBack: () -> Unit, viewModel: BackupViewModel = viewModel()) {
             )
             BackupActionCard(
                 title = "Restore a backup",
-                body = "Choose a ChatDeck backup file. Chats already on this device are kept, never overwritten.",
+                body = "Review what the backup will add before restoring. Existing chats are kept.",
                 buttonLabel = "Choose backup file",
                 enabled = !working,
                 filled = false,
@@ -100,8 +102,11 @@ fun BackupScreen(onBack: () -> Unit, viewModel: BackupViewModel = viewModel()) {
                 ) {
                     CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                     Text(
-                        if (viewModel.operation == BackupOperation.RESTORE) "Restoring backup…"
-                        else "Creating backup…",
+                        when (viewModel.operation) {
+                            BackupOperation.REVIEW -> "Reviewing backup…"
+                            BackupOperation.RESTORE -> "Restoring backup…"
+                            else -> "Creating backup…"
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant
                     )
@@ -114,14 +119,51 @@ fun BackupScreen(onBack: () -> Unit, viewModel: BackupViewModel = viewModel()) {
             Spacer(Modifier.height(2.dp))
             Text(
                 "A restore adds only chats that aren’t on this device yet. If a chat ID already exists " +
-                    "with different content, the copy on this device wins. Existing attachments are " +
-                    "never overwritten. Nothing is deleted. Backup files aren’t encrypted, so store " +
-                    "them somewhere you trust.",
+                    "with different content, the copy on this device wins. Existing attachments stay in place.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant
             )
         }
     }
+    viewModel.restorePreview?.let { preview ->
+        RestoreReviewDialog(preview, viewModel.reviewUpdated, viewModel::cancelReview, viewModel::restore)
+    }
+}
+
+@Composable
+private fun RestoreReviewDialog(preview: RestorePreview, updated: Boolean, onCancel: () -> Unit, onRestore: () -> Unit) {
+    val newItems = listOf(
+        count(preview.newChats, "new chat", "new chats"),
+        count(preview.newMessages, "message", "messages"),
+        count(preview.attachments, "attachment", "attachments")
+    )
+    val kept = listOfNotNull(
+        preview.unchangedChats.takeIf { it > 0 }?.let { count(it, "matching chat", "matching chats") },
+        preview.conflictingChats.takeIf { it > 0 }?.let { count(it, "conflicting chat", "conflicting chats") }
+    )
+    val ancillary = listOfNotNull(
+        preview.newAssistants.takeIf { it > 0 }?.let { count(it, "assistant", "assistants") },
+        preview.newFolders.takeIf { it > 0 }?.let { count(it, "folder", "folders") },
+        preview.newFolderAssignments.takeIf { it > 0 }?.let { count(it, "folder assignment", "folder assignments") }
+    )
+    val hasChanges = preview.newChats > 0 || ancillary.isNotEmpty()
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("Review backup restore") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (updated) Text("Your chats changed. Review the updated counts before restoring.")
+                Text(newItems.joinToString(" · "))
+                if (ancillary.isNotEmpty()) Text(ancillary.joinToString(" · "))
+                if (kept.isNotEmpty()) Text("Keep ${kept.joinToString(" and ")} already on this device.")
+                if (!hasChanges) Text("This backup has nothing new to add.")
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = if (hasChanges) onRestore else onCancel) { Text(if (hasChanges) "Restore" else "Done") }
+        },
+        dismissButton = if (hasChanges) ({ TextButton(onClick = onCancel) { Text("Cancel") } }) else null
+    )
 }
 
 @Composable

@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.room.withTransaction
 import com.relaychat.data.AssistantProfile
 import com.relaychat.data.AttachmentStore
+import com.relaychat.data.ChatFolderMergeResult
 import com.relaychat.data.ChatFolders
 import com.relaychat.data.ChatDatabase
 import com.relaychat.data.Conversation
@@ -47,6 +48,28 @@ data class RestoreResult(
     val messagesSkipped: Int
         get() = messagesSkippedInExistingChats + messagesSkippedByIdConflict
 }
+
+internal data class RestorePreview(
+    val newChats: Int,
+    val unchangedChats: Int,
+    val conflictingChats: Int,
+    val newMessages: Int,
+    val attachments: Int,
+    val newAssistants: Int,
+    val newFolders: Int,
+    val newFolderAssignments: Int
+)
+
+internal class PreparedRestore(
+    val snapshot: BackupSnapshot,
+    val attachments: Map<String, File>,
+    val preview: RestorePreview,
+    val staging: File
+) {
+    fun close() { staging.deleteRecursively() }
+}
+
+internal class RestorePreviewChanged(val preview: RestorePreview) : Exception()
 
 /**
  * Exports and restores logical chat data through Android’s Storage Access Framework.
@@ -116,30 +139,49 @@ class ChatBackupService(context: Context) {
         }
     }
 
-    suspend fun restore(uri: Uri): RestoreResult = withContext(Dispatchers.IO) {
-        val staging = createStagingDirectory()
-        var createdAttachments = emptyList<File>()
+    internal suspend fun prepareRestore(uri: Uri): PreparedRestore {
+        var directory: File? = null
         try {
-            val contents = applicationContext.contentResolver.openInputStream(uri)?.use { stream ->
-                BackupArchive.read(stream, staging)
-            } ?: throw BackupException("ChatDeck couldn’t open that file.")
-            val snapshot = BackupJson.decode(contents.json)
-            validateStagedAttachments(snapshot, contents.attachments)
-            val foldersBefore = folders.load()
+            return withContext(Dispatchers.IO) {
+                val staging = createStagingDirectory().also { directory = it }
+                val contents = applicationContext.contentResolver.openInputStream(uri)?.use { stream ->
+                    BackupArchive.read(stream, staging)
+                } ?: throw BackupException("ChatDeck couldn’t open that file.")
+                val snapshot = BackupJson.decode(contents.json)
+                validateStagedAttachments(snapshot, contents.attachments)
+                val preview = database.withTransaction {
+                    val plan = mergePlan(snapshot)
+                    plan.preview(attachmentsFor(snapshot, plan).size, mergeFolderState(folders.load(), snapshot.folders))
+                }
+                PreparedRestore(snapshot, contents.attachments, preview, staging)
+            }
+        } catch (failure: Exception) {
+            withContext(NonCancellable + Dispatchers.IO) { runCatching { directory?.deleteRecursively() } }
+            when (failure) {
+                is BackupException, is CancellationException -> throw failure
+                else -> throw BackupException("ChatDeck couldn’t review this backup. Choose the file again.")
+            }
+        }
+    }
+
+    internal suspend fun restore(prepared: PreparedRestore, approved: RestorePreview): RestoreResult = withContext(Dispatchers.IO) {
+        val snapshot = prepared.snapshot
+        var createdAttachments = emptyList<File>()
+        var chatsCommitted = false
+        try {
+            validateStagedAttachments(snapshot, prepared.attachments)
             // Keep file ownership and the database commit together when cancellation races restore.
-            val result = withContext(NonCancellable) {
-                database.withTransaction {
-                    val plan = planMerge(
-                        snapshot,
-                        dao.allConversations(),
-                        dao.allMessages(),
-                        dao.allAssistants()
-                    )
-                    val insertedMessageIds = plan.messages.mapTo(HashSet(plan.messages.size)) { it.id }
-                    val attachmentsToImport = snapshot.attachments.filter { it.messageId in insertedMessageIds }
+            withContext(NonCancellable) {
+                val foldersBefore = folders.load()
+                val folderPlan = mergeFolderState(foldersBefore, snapshot.folders)
+                val result = database.withTransaction {
+                    val plan = mergePlan(snapshot)
+                    val attachmentsToImport = attachmentsFor(snapshot, plan)
+                    val current = plan.preview(attachmentsToImport.size, folderPlan)
+                    if (current != approved) throw RestorePreviewChanged(current)
                     createdAttachments = BackupAttachmentFiles.import(
                         attachments = attachmentsToImport,
-                        staged = contents.attachments,
+                        staged = prepared.attachments,
                         destinationFor = attachmentStore::file
                     )
                     dao.insertAssistants(plan.assistants)
@@ -160,14 +202,20 @@ class ChatBackupService(context: Context) {
                         replyAlternativesAdded = plan.replyAlternatives.size,
                         replyAlternativesSkipped = plan.replyAlternativesSkipped
                     )
-                }.also { createdAttachments = emptyList() }
+                }.also {
+                    createdAttachments = emptyList()
+                    chatsCommitted = true
+                }
+                val latestFolders = folders.load()
+                val mergedFolders = mergeFolderState(latestFolders, snapshot.folders)
+                if (mergedFolders.state != latestFolders) folders.save(mergedFolders.state)
+                result.copy(
+                    foldersAdded = mergedFolders.foldersAdded,
+                    folderAssignmentsAdded = mergedFolders.assignmentsAdded
+                )
             }
-            val mergedFolders = mergeFolderState(foldersBefore, snapshot.folders)
-            if (mergedFolders.state != foldersBefore) folders.save(mergedFolders.state)
-            result.copy(
-                foldersAdded = mergedFolders.foldersAdded,
-                folderAssignmentsAdded = mergedFolders.assignmentsAdded
-            )
+        } catch (failure: RestorePreviewChanged) {
+            throw failure
         } catch (failure: BackupException) {
             createdAttachments.forEach { it.delete() }
             throw failure
@@ -176,11 +224,24 @@ class ChatBackupService(context: Context) {
             throw cancelled
         } catch (_: Exception) {
             createdAttachments.forEach { it.delete() }
-            throw BackupException("ChatDeck couldn’t restore this backup. Nothing was changed on this device.")
-        } finally {
-            runCatching { staging.deleteRecursively() }
+            val message = if (chatsCommitted) "Chats were restored. ChatDeck couldn’t finish updating folders."
+            else "ChatDeck couldn’t restore this backup. The device copy was kept."
+            throw BackupException(message)
         }
     }
+
+    private suspend fun mergePlan(snapshot: BackupSnapshot) =
+        planMerge(snapshot, dao.allConversations(), dao.allMessages(), dao.allAssistants())
+
+    private fun attachmentsFor(snapshot: BackupSnapshot, plan: BackupMergePlan): List<BackupAttachment> {
+        val messageIds = plan.messages.mapTo(HashSet(plan.messages.size)) { it.id }
+        return snapshot.attachments.filter { it.messageId in messageIds }
+    }
+
+    private fun BackupMergePlan.preview(attachments: Int, folders: ChatFolderMergeResult) = RestorePreview(
+        conversations.size, conversationsUnchanged, conversationsConflicted, messages.size, attachments,
+        assistants.size, folders.foldersAdded, folders.assignmentsAdded
+    )
 
     private fun validateStagedAttachments(snapshot: BackupSnapshot, staged: Map<String, File>) {
         val expectedIds = snapshot.attachments.mapTo(HashSet(snapshot.attachments.size)) { it.id }
@@ -191,7 +252,7 @@ class ChatBackupService(context: Context) {
     }
 
     private fun createStagingDirectory(): File {
-        val root = File(applicationContext.filesDir, "backup-staging")
+        val root = File(applicationContext.cacheDir, "backup-staging")
         if (!root.isDirectory && !root.mkdirs()) {
             throw BackupException("ChatDeck couldn’t prepare storage for this restore.")
         }
