@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -23,13 +24,26 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
 /** The caller supplies the live request state and cancellation action. */
 @Composable
-fun ActiveTasksPanel(isActive: Boolean, canStop: Boolean, generatingTitle: Boolean, onStop: () -> Unit, onBack: () -> Unit) {
+fun ActiveTasksPanel(
+    isActive: Boolean,
+    canStop: Boolean,
+    generatingTitle: Boolean,
+    onStop: () -> Unit,
+    onBack: () -> Unit,
+    replyChatTitle: String? = null,
+    replyModelLabel: String? = null,
+    titleChatTitle: String? = null,
+    titleModelLabel: String? = null,
+    onOpenReply: (() -> Unit)? = null,
+    onOpenTitle: (() -> Unit)? = null
+) {
     val context = LocalContext.current
     var notificationsAllowed by remember(context) {
         mutableStateOf(Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
@@ -42,22 +56,38 @@ fun ActiveTasksPanel(isActive: Boolean, canStop: Boolean, generatingTitle: Boole
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             if (isActive) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    CircularProgressIndicator()
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Generating reply", style = MaterialTheme.typography.titleMedium)
-                        Text("Reply in progress.", style = MaterialTheme.typography.bodySmall)
-                    }
+                TaskCard("Generating reply", replyChatTitle, replyModelLabel, onOpenReply) {
+                    Button(onClick = onStop, enabled = canStop) { Text("Stop reply") }
                 }
-                Button(onClick = onStop, enabled = canStop) { Text("Stop reply") }
             }
-            if (generatingTitle) Text("Generating a chat title", style = MaterialTheme.typography.titleMedium)
+            if (generatingTitle) TaskCard("Generating a chat title", titleChatTitle, titleModelLabel, onOpenTitle)
             if (!isActive && !generatingTitle) {
-                Text("No active tasks.")
+                Text("No active tasks", style = MaterialTheme.typography.titleMedium)
+                Text("Replies and title updates appear here while they’re running.", style = MaterialTheme.typography.bodySmall)
             }
             if (!notificationsAllowed && Build.VERSION.SDK_INT >= 33) {
                 TextButton(onClick = { permission.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Enable reply notifications") }
             }
         }
+    }
+}
+
+@Composable
+private fun TaskCard(
+    heading: String,
+    chat: String?,
+    model: String?,
+    onOpen: (() -> Unit)?,
+    primaryAction: @Composable () -> Unit = {}
+) {
+    UsagePanel {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            Text(heading, style = MaterialTheme.typography.titleMedium)
+        }
+        chat?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+        model?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (onOpen != null) TextButton(onClick = onOpen) { Text("Open chat") }
+        primaryAction()
     }
 }

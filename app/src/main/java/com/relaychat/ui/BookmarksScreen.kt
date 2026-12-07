@@ -11,6 +11,11 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -24,13 +29,24 @@ internal fun BookmarksScreen(
     onRemove: (BookmarkedMessage) -> Unit,
     onBack: () -> Unit
 ) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val matching = remember(bookmarks, query) {
+        val term = query.trim()
+        bookmarks.filter { it.title.contains(term, ignoreCase = true) || it.text.contains(term, ignoreCase = true) }
+    }
     Column(Modifier.fillMaxSize()) {
         PageHeader("Bookmarks", onBack)
+        if (bookmarks.isNotEmpty()) {
+            LibrarySearch(query, "Search bookmarks", { query = it }, Modifier.padding(horizontal = 18.dp, vertical = 8.dp))
+        }
         LazyColumn(contentPadding = PaddingValues(vertical = 12.dp)) {
             if (bookmarks.isEmpty()) item {
                 Text("Bookmark a message from its actions menu to find it here.", Modifier.padding(18.dp))
             }
-            items(bookmarks, key = { it.messageId }) { bookmark ->
+            if (bookmarks.isNotEmpty() && matching.isEmpty()) item {
+                Text("No matching bookmarks.", Modifier.padding(18.dp))
+            }
+            items(matching, key = { it.messageId }) { bookmark ->
                 ListItem(
                     headlineContent = { Text(bookmark.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     supportingContent = {

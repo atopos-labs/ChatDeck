@@ -35,15 +35,23 @@ import com.relaychat.data.SavedPrompt
 @Composable
 internal fun SavedPromptsScreen(prompts: List<SavedPrompt>, viewModel: ChatViewModel, onBack: () -> Unit) {
     var editorId by rememberSaveable { mutableStateOf<String?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val matching = remember(prompts, query) { prompts.filter { it.matches(query) } }
     Column(Modifier.fillMaxSize()) {
         PageHeader("Saved prompts", onBack) {
             GlyphButton(GlyphShape.PLUS, "New saved prompt", { editorId = "" }, enabled = viewModel.ready)
+        }
+        if (prompts.isNotEmpty()) {
+            LibrarySearch(query, "Search prompts", { query = it }, Modifier.padding(horizontal = 18.dp, vertical = 8.dp))
         }
         LazyColumn(contentPadding = PaddingValues(vertical = 12.dp)) {
             if (prompts.isEmpty()) item {
                 Text("Save a prompt to reuse it from the composer.", Modifier.padding(18.dp))
             }
-            items(prompts, key = { it.id }) { prompt ->
+            if (prompts.isNotEmpty() && matching.isEmpty()) item {
+                Text("No matching prompts.", Modifier.padding(18.dp))
+            }
+            items(matching, key = { it.id }) { prompt ->
                 PromptRow(prompt) { editorId = prompt.id }
             }
         }
@@ -63,6 +71,8 @@ internal fun SavedPromptPicker(
     onManage: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val matching = remember(prompts, query) { prompts.filter { it.matches(query) } }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Saved prompts") },
@@ -70,15 +80,36 @@ internal fun SavedPromptPicker(
             if (prompts.isEmpty()) {
                 Text("Save a prompt to insert it here.")
             } else {
-                LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                    items(prompts, key = { it.id }) { prompt ->
-                        PromptRow(prompt) { onInsert(prompt) }
+                Column(Modifier.heightIn(max = 400.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LibrarySearch(query, "Search prompts", { query = it })
+                    if (matching.isEmpty()) Text("No matching prompts.")
+                    LazyColumn(Modifier.weight(1f, fill = false)) {
+                        items(matching, key = { it.id }) { prompt ->
+                            PromptRow(prompt) { onInsert(prompt) }
+                        }
                     }
                 }
             }
         },
         confirmButton = { TextButton(onClick = onManage) { Text("Manage prompts") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+private fun SavedPrompt.matches(query: String): Boolean =
+    title.contains(query.trim(), ignoreCase = true) || text.contains(query.trim(), ignoreCase = true)
+
+@Composable
+internal fun LibrarySearch(query: String, label: String, onQueryChange: (String) -> Unit, modifier: Modifier = Modifier) {
+    val tint = MaterialTheme.colorScheme.onSurfaceVariant
+    OutlinedTextField(
+        value = query,
+        onValueChange = { onQueryChange(it.take(120)) },
+        modifier = modifier.fillMaxWidth(),
+        label = { Text(label) },
+        singleLine = true,
+        leadingIcon = { Glyph(GlyphShape.SEARCH, tint, 18.dp) },
+        trailingIcon = if (query.isNotEmpty()) ({ GlyphButton(GlyphShape.CLOSE, "Clear search", { onQueryChange("") }) }) else null
     )
 }
 
