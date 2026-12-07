@@ -106,6 +106,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
     var screen by rememberSaveable { mutableStateOf(Screen.CHAT) }
     var keysFrom by rememberSaveable { mutableStateOf(Screen.CHAT) }
     var catalogProviderId by rememberSaveable { mutableStateOf<String?>(null) }
+    var chatCredentialProviderId by rememberSaveable { mutableStateOf<String?>(null) }
     var branchMessageId by rememberSaveable { mutableStateOf<String?>(null) }
     var searchTargetMessageId by rememberSaveable { mutableStateOf<String?>(null) }
     var searchJump by rememberSaveable { mutableIntStateOf(0) }
@@ -337,7 +338,9 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                         focus.clearFocus()
                         scope.launch { drawer.open() }
                     },
-                    onSettings = openKeys,
+                    onSettings = {
+                        if (model == null) openKeys() else chatCredentialProviderId = model.provider.name
+                    },
                     onPickModel = { openPicker(null) },
                     onPickAttachmentModel = { openPicker(null) },
                     onBranch = if (privateSession == null) ({ openPicker(it.id) }) else null,
@@ -393,14 +396,29 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
             Screen.MODELS -> pageState.SaveableStateProvider(Screen.MODELS.name) {
                 ModelPicker(viewModel, model, branching = false, onDismiss = closePage, onSettings = openKeys)
             }
-            Screen.REQUEST_ACTIVITY -> RequestActivityScreen(onBack = closePage)
-            Screen.ACTIVE_TASKS -> ActiveTasksPanel(
-                isActive = viewModel.busy,
-                canStop = viewModel.canStop,
-                generatingTitle = viewModel.generatingTitleFor != null,
-                onStop = viewModel::stop,
-                onBack = closePage
+            Screen.REQUEST_ACTIVITY -> RequestActivityScreen(
+                onBack = closePage,
+                providerLabels = viewModel.providerSettings.customProviders.associate { it.name to it.label }
             )
+            Screen.ACTIVE_TASKS -> {
+                val replyChat = conversations.firstOrNull { it.id == viewModel.activeReplyChatId }
+                val titleChat = conversations.firstOrNull { it.id == viewModel.generatingTitleFor }
+                val openReply: (() -> Unit)? = if (replyChat != null) ({ openChat(replyChat.id, null) })
+                    else if (privateSession != null) ({ screen = Screen.CHAT }) else null
+                ActiveTasksPanel(
+                    isActive = viewModel.busy,
+                    canStop = viewModel.canStop,
+                    generatingTitle = viewModel.generatingTitleFor != null,
+                    onStop = viewModel::stop,
+                    onBack = closePage,
+                    replyChatTitle = replyChat?.title ?: "Private chat".takeIf { privateSession != null },
+                    replyModelLabel = viewModel.activeReplyModel?.label,
+                    titleChatTitle = titleChat?.title,
+                    titleModelLabel = titleChat?.let(viewModel::modelFor)?.label,
+                    onOpenReply = openReply,
+                    onOpenTitle = titleChat?.let { taskChat -> { openChat(taskChat.id, null) } }
+                )
+            }
             Screen.APPEARANCE -> ChatAppearanceSettings(chatAppearance, appearance, closePage)
             Screen.SPEECH -> SpeechSettings(speech, closePage)
             Screen.ASSISTANTS -> pageState.SaveableStateProvider(Screen.ASSISTANTS.name) {
@@ -448,6 +466,9 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                 )
             }
         }
+    }
+    chatCredentialProviderId?.let(viewModel.providerSettings::provider)?.let { provider ->
+        ProviderCredentialDialog(viewModel, provider) { chatCredentialProviderId = null }
     }
     confirmPrivateExit?.let { proceed ->
         AlertDialog(

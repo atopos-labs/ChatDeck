@@ -126,8 +126,9 @@ fun RequestActivityScreen(onBack: () -> Unit, providerLabels: Map<String, String
                     Text(activeFilters.joinToString(" · "), maxLines = 2, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("${usageNumber(filtered.size)} ${if (filtered.size == 1) "request" else "requests"}",
+                        Modifier.align(Alignment.CenterVertically),
                         style = MaterialTheme.typography.bodySmall)
                     TextButton(enabled = filtered.isNotEmpty() && !exporter.exporting,
                         onClick = { exporter.choose(filtered, window, zone) { createCsv.launch(it) } }) {
