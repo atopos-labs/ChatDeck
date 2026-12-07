@@ -76,12 +76,12 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 
 ### Custom providers and model management
 
-- [ ] **P0** Create custom providers, enable or disable providers, and edit their base URLs and API paths.
+- [x] **P0** Create custom providers, enable or disable providers, and edit their base URLs and API paths.
 - [ ] **P1** Set custom request headers and body fields.
 - [x] **P0** Test provider connections independently of sending a chat message.
 - [x] **P0** Edit model capabilities, input and output modalities, context limits, and provider-specific options.
-- [ ] **P1** Favorite and reorder models.
-- [ ] **P1** Search the model catalog with multiple keywords and refresh it manually.
+- [x] **P1** Favorite and reorder models.
+- [x] **P1** Search the model catalog with multiple keywords and refresh it manually.
 - [ ] Import provider configurations by QR code.
 
 ### Provider-specific integrations
