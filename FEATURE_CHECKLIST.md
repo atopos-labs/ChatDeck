@@ -15,7 +15,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 - [ ] Attach audio and video for models that accept those formats.
 - [x] **P0** Attach files through the Android picker and preview attachments before sending.
 - [ ] Draw a sketch and attach it to a message.
-- [ ] **P1** Extract text from PDF, DOCX, PPTX, and EPUB files for model context.
+- [x] **P1** Extract text from PDF, DOCX, PPTX, and EPUB files for model context.
 - [ ] Run OCR on images using a configurable OCR model.
 - [ ] Offer to turn long pasted text into an attachment.
 
