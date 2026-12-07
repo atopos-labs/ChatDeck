@@ -2,6 +2,7 @@ package com.relaychat.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -24,7 +26,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -41,6 +43,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
@@ -417,12 +422,15 @@ private fun ModelRow(
     onFavorite: () -> Unit, onClick: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val darkSurface = colors.surface.luminance() < 0.5f
+    val selectionColor = if (darkSurface) Color(0xFFA9C7FE) else colors.secondary
+    val favoriteColor = if (darkSurface) Color(0xFFFFD365) else Color(0xFF996700)
     Surface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth().semantics { selected = isSelected },
-        color = if (isSelected) colors.primaryContainer else colors.surface,
+        color = if (isSelected) selectionColor.copy(alpha = 0.10f).compositeOver(colors.surface) else colors.surface,
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, if (isSelected) colors.primary else colors.outline)
+        border = if (isSelected) BorderStroke(1.5.dp, selectionColor) else BorderStroke(1.dp, colors.outlineVariant)
     ) {
         Row(
             Modifier.heightIn(min = 64.dp).padding(start = 12.dp, end = 3.dp, top = 8.dp, bottom = 8.dp),
@@ -430,7 +438,14 @@ private fun ModelRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(model.label, style = MaterialTheme.typography.titleMedium)
+                Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(model.label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    if (isSelected) {
+                        Box(Modifier.size(20.dp).background(selectionColor, CircleShape), contentAlignment = Alignment.Center) {
+                            Glyph(GlyphShape.CHECK, colors.surface, 15.dp)
+                        }
+                    }
+                }
                 if (model.id != model.label) {
                     Text(
                         model.id,
@@ -459,10 +474,12 @@ private fun ModelRow(
                     Text("Fits attachments", style = MaterialTheme.typography.labelSmall, color = colors.onTertiaryContainer)
                 }
             }
-            if (isSelected) Glyph(GlyphShape.CHECK, colors.primary, 16.dp)
-            IconButton(onClick = onFavorite, enabled = canEditFavorites) {
-                Glyph(GlyphShape.STAR, if (favorite) colors.secondary else colors.onSurfaceVariant, 19.dp,
-                    if (favorite) "Remove ${model.label} from favorites" else "Add ${model.label} to favorites", filled = favorite)
+            IconToggleButton(checked = favorite, onCheckedChange = { onFavorite() }, enabled = canEditFavorites) {
+                Glyph(
+                    GlyphShape.STAR, if (favorite) favoriteColor else colors.onSurfaceVariant, 24.dp,
+                    if (favorite) "Remove ${model.label} from favorites" else "Add ${model.label} to favorites",
+                    filled = favorite
+                )
             }
         }
     }
