@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -31,9 +32,10 @@ internal fun BookmarksScreen(
             }
             items(bookmarks, key = { it.messageId }) { bookmark ->
                 ListItem(
-                    headlineContent = { Text(bookmark.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    headlineContent = { Text(bookmark.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     supportingContent = {
-                        Text(bookmark.text.ifBlank { "Attachment" }, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(bookmark.text.ifBlank { "Attachment" }, style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
                     },
                     trailingContent = {
                         GlyphButton(GlyphShape.BOOKMARK, "Remove bookmark", { onRemove(bookmark) }, enabled = canRemove)

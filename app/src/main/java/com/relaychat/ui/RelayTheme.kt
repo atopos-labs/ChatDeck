@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -91,15 +92,32 @@ private val nearBlack = darkColorScheme(
     onErrorContainer = Color(0xFFFFDAD9)
 )
 
+internal const val DEFAULT_CHAT_TEXT_SIZE_SP = 15
+
+private val pageTitle = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.SemiBold, lineHeight = 26.sp)
+private val primaryText = TextStyle(fontSize = DEFAULT_CHAT_TEXT_SIZE_SP.sp, lineHeight = chatLineHeight(DEFAULT_CHAT_TEXT_SIZE_SP).sp)
+private val actionText = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp)
+private val supportingText = TextStyle(fontSize = 13.sp, lineHeight = 18.sp)
+private val metadataText = TextStyle(fontSize = 12.sp, lineHeight = 16.sp)
+
+internal fun chatLineHeight(sizeSp: Int): Int = sizeSp + 6
+
+internal fun chatContentStyle(sizeSp: Int, font: FontFamily): TextStyle =
+    primaryText.copy(fontSize = sizeSp.sp, lineHeight = chatLineHeight(sizeSp).sp, fontFamily = font)
+
 private val typography = Typography(
-    headlineLarge = TextStyle(fontSize = 34.sp, fontWeight = FontWeight.Bold, lineHeight = 39.sp, letterSpacing = (-0.9).sp),
-    titleLarge = TextStyle(fontSize = 21.sp, fontWeight = FontWeight.Bold, lineHeight = 27.sp),
-    titleMedium = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, lineHeight = 22.sp),
-    bodyLarge = TextStyle(fontSize = 17.sp, lineHeight = 25.sp),
-    bodyMedium = TextStyle(fontSize = 16.sp, lineHeight = 23.sp),
-    bodySmall = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),
-    labelLarge = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, lineHeight = 20.sp),
-    labelMedium = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, lineHeight = 19.sp)
+    headlineLarge = pageTitle,
+    headlineMedium = pageTitle,
+    headlineSmall = pageTitle,
+    titleLarge = pageTitle,
+    titleMedium = primaryText.copy(fontWeight = FontWeight.SemiBold),
+    titleSmall = actionText,
+    bodyLarge = primaryText,
+    bodyMedium = primaryText,
+    bodySmall = supportingText,
+    labelLarge = actionText,
+    labelMedium = actionText,
+    labelSmall = metadataText
 )
 
 @Composable

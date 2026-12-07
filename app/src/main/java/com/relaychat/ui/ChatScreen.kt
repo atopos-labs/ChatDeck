@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Typeface
 import android.net.Uri
+import android.util.TypedValue
 import android.widget.TextView
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -79,6 +80,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.widget.TextViewCompat
 import com.relaychat.ChatViewModel
 import com.relaychat.LiveReply
 import com.relaychat.PrivateChatSession
@@ -441,8 +443,7 @@ private fun Composer(
 ) {
     val colors = MaterialTheme.colorScheme
     val font = remember(appearance.font, appearance.fontPath) { appearance.fontFamily() }
-    val composerStyle = MaterialTheme.typography.bodyMedium.scaledChatText(appearance.textScale)
-        .copy(color = colors.onSurface, fontFamily = font)
+    val composerStyle = chatContentStyle(appearance.textSizeSp, font).copy(color = colors.onSurface)
     val unsupportedDraft = attachments.unsupportedInput(model)
     val unsupportedHistory = historyAttachments.unsupportedInput(model)
     val unsupported = unsupportedDraft ?: unsupportedHistory
@@ -692,6 +693,7 @@ private fun MessageItem(
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
     val font = remember(appearance.font, appearance.fontPath) { appearance.fontFamily() }
+    val messageStyle = chatContentStyle(appearance.textSizeSp, font)
     val text = live?.text ?: message.text
     val bookmark = onBookmark?.let { toggle -> { toggle(message) } }
 
@@ -717,8 +719,7 @@ private fun MessageItem(
                             Text(
                                 text, Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
                                 color = colors.onPrimaryContainer,
-                                style = MaterialTheme.typography.bodyLarge.scaledChatText(appearance.textScale)
-                                    .copy(fontFamily = font)
+                                style = messageStyle
                             )
                         }
                         if (files.isNotEmpty()) AttachmentList(files, store = attachmentStore)
@@ -738,8 +739,8 @@ private fun MessageItem(
             Text(stringResource(R.string.app_name), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
         }
         Spacer(Modifier.height(7.dp))
-        ReplyReasoning(message.id, metadata.reasoning, appearance.textScale)
-        if (answer.isNotEmpty()) MarkdownWithCodeBlocks(answer, appearance.textScale) { Markdown(it, appearance) }
+        ReplyReasoning(message.id, metadata.reasoning, messageStyle)
+        if (answer.isNotEmpty()) MarkdownWithCodeBlocks(answer, appearance.textSizeSp) { Markdown(it, appearance) }
         when (message.status) {
             MessageStatus.STREAMING -> ReplyDots("Waiting for reply")
             MessageStatus.STOPPED -> Text(
@@ -842,14 +843,16 @@ private fun Markdown(text: String, appearance: ChatAppearance) {
         modifier = Modifier.fillMaxWidth(),
         factory = {
             TextView(it).apply {
-                setLineSpacing(0f, 1.25f)
                 includeFontPadding = false
                 setTextIsSelectable(true)
             }
         },
         update = { view ->
-            view.textSize = (17f * appearance.textScale).coerceAtLeast(14f)
+            view.textSize = appearance.textSizeSp.toFloat()
             view.typeface = face
+            TextViewCompat.setLineHeight(view, TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_SP, chatLineHeight(appearance.textSizeSp).toFloat(), view.resources.displayMetrics
+            ).toInt())
             view.setTextColor(bodyColor)
             view.setLinkTextColor(linkColor)
             if (view.tag != text) {

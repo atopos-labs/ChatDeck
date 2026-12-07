@@ -141,8 +141,8 @@ private fun SettingsHeading(label: String) {
 private fun SettingsRow(glyph: GlyphShape, label: String, summary: String, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     ListItem(
-        headlineContent = { Text(label) },
-        supportingContent = { Text(summary) },
+        headlineContent = { Text(label, style = MaterialTheme.typography.titleMedium) },
+        supportingContent = { Text(summary, style = MaterialTheme.typography.bodySmall) },
         leadingContent = { Glyph(glyph, colors.primary) },
         trailingContent = { Glyph(GlyphShape.RIGHT, colors.onSurfaceVariant, 16.dp) },
         modifier = Modifier.clickable(onClick = onClick),

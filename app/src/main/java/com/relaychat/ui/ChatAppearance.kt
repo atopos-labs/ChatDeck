@@ -1,6 +1,7 @@
 package com.relaychat.ui
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Typeface
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -10,16 +11,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -28,12 +32,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.relaychat.AppearanceMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -47,17 +49,27 @@ import kotlin.math.roundToInt
 
 private const val MAX_FONT_BYTES = 20L * 1024 * 1024
 private const val FONT_FILE_PREFIX = "chat_font_"
-private const val DEFAULT_CHAT_TEXT_SCALE = 0.6f
-private const val MAX_CHAT_TEXT_SCALE = 1.5f
-private const val TEXT_SCALE_PREFERENCE = "chatTextScale"
+private const val MIN_CHAT_TEXT_SIZE_SP = 14
+private const val MAX_CHAT_TEXT_SIZE_SP = 26
+private const val CHAT_TEXT_SIZE_PREFERENCE = "chatTextSizeSp"
 
-internal fun TextStyle.scaledChatText(scale: Float, minimumSp: Float = 14f): TextStyle {
-    val size = (fontSize.value * scale).coerceAtLeast(minimumSp)
-    return copy(fontSize = size.sp, lineHeight = lineHeight * (size / fontSize.value))
+internal fun legacyChatTextSize(scale: Float): Int = if (scale.isFinite()) {
+    // Preserve the old reply size when consolidating the separate text scales.
+    (17f * scale).coerceIn(MIN_CHAT_TEXT_SIZE_SP.toFloat(), MAX_CHAT_TEXT_SIZE_SP.toFloat()).roundToInt()
+} else DEFAULT_CHAT_TEXT_SIZE_SP
+
+private fun SharedPreferences.readChatTextSize(): Int {
+    if (contains(CHAT_TEXT_SIZE_PREFERENCE)) {
+        return getInt(CHAT_TEXT_SIZE_PREFERENCE, DEFAULT_CHAT_TEXT_SIZE_SP)
+            .coerceIn(MIN_CHAT_TEXT_SIZE_SP, MAX_CHAT_TEXT_SIZE_SP)
+    }
+    val legacy = if (contains("chatTextScale")) getFloat("chatTextScale", 0.6f)
+    else getFloat("textScale", 1f).takeUnless { it == 1f }
+    return legacy?.let(::legacyChatTextSize) ?: DEFAULT_CHAT_TEXT_SIZE_SP
 }
 
 data class ChatAppearance(
-    val textScale: Float = DEFAULT_CHAT_TEXT_SCALE,
+    val textSizeSp: Int = DEFAULT_CHAT_TEXT_SIZE_SP,
     val font: ChatFont = ChatFont.SYSTEM,
     val fontPath: String = "",
     val keepPromptVisible: Boolean = false,
@@ -70,10 +82,7 @@ class ChatAppearanceState internal constructor(private val context: Context) {
     private val prefs = context.getSharedPreferences("chat_appearance", Context.MODE_PRIVATE)
     var value by mutableStateOf(
         ChatAppearance(
-            textScale = prefs.getFloat(
-                TEXT_SCALE_PREFERENCE,
-                prefs.getFloat("textScale", 1f).takeUnless { it == 1f } ?: DEFAULT_CHAT_TEXT_SCALE
-            ).coerceIn(DEFAULT_CHAT_TEXT_SCALE, MAX_CHAT_TEXT_SCALE),
+            textSizeSp = prefs.readChatTextSize(),
             font = ChatFont.entries.firstOrNull { it.name == prefs.getString("font", null) } ?: ChatFont.SYSTEM,
             fontPath = prefs.getString("fontPath", "").orEmpty(),
             keepPromptVisible = prefs.getBoolean("keepPromptVisible", false),
@@ -89,7 +98,7 @@ class ChatAppearanceState internal constructor(private val context: Context) {
             val next = if (imported == null) appearance else appearance.copy(fontPath = imported.path)
             try {
                 if (!prefs.edit()
-                        .putFloat(TEXT_SCALE_PREFERENCE, next.textScale)
+                        .putInt(CHAT_TEXT_SIZE_PREFERENCE, next.textSizeSp)
                         .putString("font", next.font.name)
                         .putString("fontPath", next.fontPath)
                         .putBoolean("keepPromptVisible", next.keepPromptVisible)
@@ -153,7 +162,7 @@ internal fun ChatAppearanceSettings(state: ChatAppearanceState, theme: Appearanc
     val saved = state.value.copy(theme = theme)
     val scope = rememberCoroutineScope()
     var selectedTheme by rememberSaveable(theme) { mutableStateOf(theme) }
-    var textScale by rememberSaveable { mutableStateOf(saved.textScale) }
+    var textSizeSp by rememberSaveable { mutableIntStateOf(saved.textSizeSp) }
     var fontChoice by rememberSaveable { mutableStateOf(saved.font) }
     var keepPrompt by rememberSaveable { mutableStateOf(saved.keepPromptVisible) }
     var pendingFont by rememberSaveable { mutableStateOf<Uri?>(null) }
@@ -166,7 +175,7 @@ internal fun ChatAppearanceSettings(state: ChatAppearanceState, theme: Appearanc
             error = null
         }
     }
-    val draft = saved.copy(textScale = textScale, font = fontChoice, keepPromptVisible = keepPrompt, theme = selectedTheme)
+    val draft = saved.copy(textSizeSp = textSizeSp, font = fontChoice, keepPromptVisible = keepPrompt, theme = selectedTheme)
     val importUri = pendingFont.takeIf { fontChoice == ChatFont.IMPORTED }
     SettingsForm("Appearance", onBack, changed = draft != saved || importUri != null, saving = saving, onSave = {
         saving = true
@@ -187,11 +196,17 @@ internal fun ChatAppearanceSettings(state: ChatAppearanceState, theme: Appearanc
         }
     }) {
         ThemeChoices(selectedTheme, enabled = !saving) { selectedTheme = it }
-        Text("Chat text size (${(textScale * 100).roundToInt()}%)", style = MaterialTheme.typography.titleMedium)
+        Text("Chat text size ($textSizeSp sp)", style = MaterialTheme.typography.titleMedium)
         Slider(
-            value = textScale, onValueChange = { textScale = it },
-            valueRange = DEFAULT_CHAT_TEXT_SCALE..MAX_CHAT_TEXT_SCALE, enabled = !saving
+            value = textSizeSp.toFloat(), onValueChange = { textSizeSp = it.roundToInt() },
+            valueRange = MIN_CHAT_TEXT_SIZE_SP.toFloat()..MAX_CHAT_TEXT_SIZE_SP.toFloat(),
+            steps = MAX_CHAT_TEXT_SIZE_SP - MIN_CHAT_TEXT_SIZE_SP - 1,
+            enabled = !saving
         )
+        val previewFont = remember(draft.font, draft.fontPath) { draft.fontFamily() }
+        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+            Text("Sample message", Modifier.padding(12.dp), style = chatContentStyle(textSizeSp, previewFont))
+        }
         Text("Chat font", style = MaterialTheme.typography.titleMedium)
         Column(Modifier.selectableGroup()) {
             for (font in ChatFont.entries) {

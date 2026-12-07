@@ -85,8 +85,8 @@ internal fun SavedPromptPicker(
 @Composable
 private fun PromptRow(prompt: SavedPrompt, onClick: () -> Unit) {
     ListItem(
-        headlineContent = { Text(prompt.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        supportingContent = { Text(prompt.text, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        headlineContent = { Text(prompt.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        supportingContent = { Text(prompt.text, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         modifier = Modifier.clickable(onClick = onClick)
     )
 }

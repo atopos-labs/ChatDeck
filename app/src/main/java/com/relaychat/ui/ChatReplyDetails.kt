@@ -29,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.relaychat.data.MessageStatus
@@ -37,7 +38,7 @@ import com.relaychat.data.ReplySource
 import java.text.NumberFormat
 
 @Composable
-internal fun ReplyReasoning(id: String, reasoning: String?, textScale: Float) {
+internal fun ReplyReasoning(id: String, reasoning: String?, contentStyle: TextStyle) {
     if (reasoning.isNullOrBlank()) return
     var expanded by rememberSaveable(id) { mutableStateOf(false) }
     val color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -45,7 +46,7 @@ internal fun ReplyReasoning(id: String, reasoning: String?, textScale: Float) {
         TextButton(onClick = { expanded = !expanded }, contentPadding = PaddingValues(horizontal = 4.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(if (expanded) "Hide reasoning" else "Show reasoning",
-                    style = MaterialTheme.typography.labelMedium, color = color)
+                    style = MaterialTheme.typography.labelSmall, color = color)
                 Box(Modifier.rotate(if (expanded) 180f else 0f)) { Glyph(GlyphShape.DOWN, color, 12.dp) }
             }
         }
@@ -53,7 +54,7 @@ internal fun ReplyReasoning(id: String, reasoning: String?, textScale: Float) {
             SelectionContainer {
                 Text(
                     reasoning, Modifier.fillMaxWidth().padding(12.dp),
-                    style = MaterialTheme.typography.bodyMedium.scaledChatText(textScale)
+                    style = contentStyle
                 )
             }
         }
@@ -146,7 +147,7 @@ internal fun ReplyDetails(id: String, metadata: ReplyMetadata, status: MessageSt
             }
             if (statsExpanded) {
                 Text(metrics, Modifier.padding(start = 4.dp, end = 4.dp, bottom = 4.dp),
-                    style = MaterialTheme.typography.bodySmall, color = detailsColor)
+                    style = MaterialTheme.typography.labelSmall, color = detailsColor)
             }
         }
     }
