@@ -45,7 +45,8 @@ class BackupFormatTest {
                 customProviderId = "custom_11111111-1111-4111-8111-111111111111",
                 assistantId = "assistant-1",
                 assistantOverrides = "{\"temperature\":0.5}",
-                assistantModelOverride = true
+                assistantModelOverride = true,
+                archived = true
             ),
             BackupConversation(
                 id = "chat-2",
@@ -193,6 +194,17 @@ class BackupFormatTest {
         assertEquals(3, decoded.formatVersion)
         assertNull(decoded.messages.first().bookmarkedAt)
         assertEquals(snapshot.replyAlternatives, decoded.replyAlternatives)
+    }
+
+    @Test
+    fun decodeReadsVersion4WithoutArchivedChats() {
+        val root = encodedRoot().put("formatVersion", 4)
+        root.getJSONObject("data").getJSONArray("conversations").getJSONObject(0).remove("archived")
+
+        val decoded = BackupJson.decode(root.toString())
+
+        assertTrue(decoded.conversations.none { it.archived })
+        assertEquals(snapshot.messages.first().bookmarkedAt, decoded.messages.first().bookmarkedAt)
     }
 
     @Test

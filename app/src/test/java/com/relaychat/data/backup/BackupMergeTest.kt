@@ -70,6 +70,24 @@ class BackupMergeTest {
     }
 
     @Test
+    fun mergeRestoresArchivedChatsAndKeepsLocalArchiveStateOnConflict() {
+        val archivedBackup = BackupSnapshot(listOf(backupChat.copy(archived = true)), backupMessages)
+        val localChat = backupChat.toConversation()
+
+        val added = planMerge(archivedBackup, emptyList(), emptyList())
+        val conflict = planMerge(archivedBackup, listOf(localChat), backupMessages.map { it.toMessage() })
+        val legacy = planMerge(
+            BackupSnapshot(listOf(backupChat), backupMessages, formatVersion = 4),
+            listOf(localChat.copy(archived = true)), backupMessages.map { it.toMessage() }
+        )
+
+        assertTrue(added.conversations.single().archived)
+        assertEquals(1, conflict.conversationsConflicted)
+        assertTrue(conflict.conversations.isEmpty())
+        assertEquals(1, legacy.conversationsUnchanged)
+    }
+
+    @Test
     fun chatWithSameIdButDifferentContentIsAConflictAndDeviceCopyWins() {
         val plan = planMerge(
             BackupSnapshot(listOf(backupChat), backupMessages),

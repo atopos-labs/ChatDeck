@@ -35,7 +35,8 @@ data class Conversation(
     val customProviderId: String? = null,
     val assistantId: String? = null,
     val assistantOverrides: String? = null,
-    @ColumnInfo(defaultValue = "0") val assistantModelOverride: Boolean = false
+    @ColumnInfo(defaultValue = "0") val assistantModelOverride: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val archived: Boolean = false
 )
 
 val Conversation.model: ChatModel?
@@ -204,6 +205,9 @@ interface ChatDao {
     @Query("UPDATE Conversation SET pinned = :pinned WHERE id = :id")
     suspend fun setPinned(id: String, pinned: Boolean)
 
+    @Query("UPDATE Conversation SET archived = :archived WHERE id = :id AND archived != :archived")
+    suspend fun setArchived(id: String, archived: Boolean): Int
+
     @Query("UPDATE Conversation SET updatedAt = :now WHERE id = :id")
     suspend fun touch(id: String, now: Long)
 
@@ -216,7 +220,7 @@ interface ChatDao {
 
 @Database(
     entities = [Conversation::class, Message::class, MessageSearchIndex::class, ReplyAlternative::class, AssistantProfile::class, SavedPrompt::class],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 abstract class ChatDatabase : RoomDatabase() {
@@ -289,13 +293,18 @@ abstract class ChatDatabase : RoomDatabase() {
                 db.execSQL("CREATE TABLE IF NOT EXISTS SavedPrompt (id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, text TEXT NOT NULL)")
             }
         }
+        private val migration10To11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE Conversation ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+            }
+        }
 
         fun get(context: Context): ChatDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext,
                 ChatDatabase::class.java,
                 "relay-chat.db"
-            ).addMigrations(migration1To2, migration2To3, migration3To4, migration4To5, migration5To6, migration6To7, migration7To8, migration8To9, migration9To10)
+            ).addMigrations(migration1To2, migration2To3, migration3To4, migration4To5, migration5To6, migration6To7, migration7To8, migration8To9, migration9To10, migration10To11)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) { installMessageSearchIndex(db) }
                 }).build().also { instance = it }

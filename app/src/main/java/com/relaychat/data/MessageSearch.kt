@@ -26,7 +26,8 @@ internal fun messageSearchQuery(
     limit: Int,
     sort: MessageSearchSort,
     assistantFilter: AssistantFilter? = null,
-    conversationIds: Set<String>? = null
+    conversationIds: Set<String>? = null,
+    archived: Boolean? = null
 ): SupportSQLiteQuery {
     val tokens = Regex("[\\p{L}\\p{N}]+", RegexOption.IGNORE_CASE).findAll(term).map { it.value }.toList()
     val match = tokens.joinToString(" AND ") { "\"$it*\"" }
@@ -45,6 +46,7 @@ internal fun messageSearchQuery(
         id.encodeToByteArray().joinToString("") { byte -> (byte.toInt() and 0xff).toString(16).padStart(2, '0') }
     }
     val scope = if (scopedIds == null) "" else "AND instr(?, '|' || lower(hex(c.id)) || '|') > 0"
+    val archiveScope = if (archived == null) "" else "AND c.archived = ?"
     val sql = """
         WITH candidates AS ($candidates), matches AS (
             SELECT m.id AS messageId, m.conversationId, c.title, m.role, m.text AS body,
@@ -55,7 +57,7 @@ internal fun messageSearchQuery(
                      ELSE 0 END AS occurrences
             FROM candidates x JOIN Message m ON m.rowid = x.rowid
             JOIN Conversation c ON c.id = m.conversationId
-            WHERE (? OR c.assistantId IS ?) $scope
+            WHERE (? OR c.assistantId IS ?) $scope $archiveScope
         ), located AS (
             SELECT *, CASE WHEN hit > 0 THEN hit ELSE max(1, instr(lower(body), lower(?))) END AS start,
                    CASE WHEN hit > 0 THEN length(?) ELSE length(?) END AS matchLength
@@ -74,6 +76,7 @@ internal fun messageSearchQuery(
     args.add(if (assistantFilter == null) 1 else 0)
     args.add(assistantFilter?.id)
     if (scopedIds != null) args.add(scopedIds)
+    if (archived != null) args.add(if (archived) 1 else 0)
     args.add(tokens.firstOrNull() ?: term)
     args.add(term)
     args.add(tokens.firstOrNull() ?: term)
@@ -87,7 +90,8 @@ fun ChatDao.searchMessages(
     limit: Int,
     sort: MessageSearchSort = MessageSearchSort.RELEVANCE,
     assistantFilter: AssistantFilter? = null,
-    conversationIds: Set<String>? = null
+    conversationIds: Set<String>? = null,
+    archived: Boolean? = null
 ): Flow<List<MessageSearchHit>> = if (conversationIds?.isEmpty() == true) flowOf(emptyList()) else {
-    observeIndexedMessageSearch(messageSearchQuery(term.trim(), limit, sort, assistantFilter, conversationIds))
+    observeIndexedMessageSearch(messageSearchQuery(term.trim(), limit, sort, assistantFilter, conversationIds, archived))
 }

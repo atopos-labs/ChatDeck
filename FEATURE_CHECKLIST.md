@@ -37,6 +37,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 ### Conversation organization
 
 - [x] **P1** Create, rename, and delete chat folders, and move chats between them.
+- [x] Archive chats from the drawer, search the archive, and restore chats with their folder and pin intact.
 - [ ] Move a chat to a different assistant.
 - [ ] Sort conversations by creation time or latest activity.
 - [x] **P1** Select and delete multiple conversations at once.

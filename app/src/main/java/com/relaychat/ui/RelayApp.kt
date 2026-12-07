@@ -284,6 +284,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                         onRename = viewModel::rename,
                         onGenerateTitle = viewModel::generateTitle,
                         onSetPinned = viewModel::setPinned,
+                        onSetArchived = viewModel::setArchived,
                         onDelete = viewModel::delete,
                         onDeleteMany = viewModel::deleteConversations
                     )

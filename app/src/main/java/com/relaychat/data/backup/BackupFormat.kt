@@ -13,7 +13,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 internal const val BACKUP_FORMAT = "chatdeck.backup"
-internal const val BACKUP_FORMAT_VERSION = 4
+internal const val BACKUP_FORMAT_VERSION = 5
 internal const val BACKUP_JSON_ENTRY = "backup.json"
 internal const val BACKUP_ATTACHMENT_ENTRY_PREFIX = "attachments/"
 
@@ -76,7 +76,8 @@ internal data class BackupConversation(
     val customProviderId: String? = null,
     val assistantId: String? = null,
     val assistantOverrides: String? = null,
-    val assistantModelOverride: Boolean = false
+    val assistantModelOverride: Boolean = false,
+    val archived: Boolean = false
 )
 
 internal data class BackupMessage(
@@ -413,7 +414,8 @@ internal object BackupJson {
             customProviderId = if (version >= 2) optionalString("customProviderId", MAX_ID_CHARS) else null,
             assistantId = if (version >= 3) optionalString("assistantId", MAX_ID_CHARS) else null,
             assistantOverrides = if (version >= 3) embeddedGeneration("assistantOverrides") else null,
-            assistantModelOverride = if (version >= 3) optionalBoolean("assistantModelOverride") ?: false else false
+            assistantModelOverride = if (version >= 3) optionalBoolean("assistantModelOverride") ?: false else false,
+            archived = if (version >= 5) optionalBoolean("archived") ?: false else false
         ).also { conversation ->
             if (conversation.createdAt != null && conversation.createdAt !in 0..MAX_TIMESTAMP) throw damaged()
             if (conversation.customProviderId != null && !conversation.customProviderId.matches(backupIdPattern)) {
@@ -543,6 +545,7 @@ internal object BackupJson {
         .put("modelLabel", modelLabel)
         .put("updatedAt", updatedAt)
         .put("pinned", pinned)
+        .put("archived", archived)
         .put("assistantModelOverride", assistantModelOverride)
         .apply {
             createdAt?.let { put("createdAt", it) }

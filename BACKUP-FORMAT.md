@@ -1,6 +1,6 @@
-# ChatDeck backup format (version 4)
+# ChatDeck backup format (version 5)
 
-ChatDeck backups are ZIP files. Version 4 contains `backup.json` plus one
+ChatDeck backups are ZIP files. Version 5 contains `backup.json` plus one
 `attachments/<attachmentId>` entry for every saved attachment. The content is logical chat data,
 not a copy of the Room database. API keys, provider profiles, request headers, request logs,
 preferences, and other app-private files are never included. `Conversation.customProviderId` and
@@ -11,7 +11,7 @@ settings are user data, not provider credentials.
 ```json
 {
   "format": "chatdeck.backup",
-  "formatVersion": 4,
+  "formatVersion": 5,
   "exportedAt": 1730000000000,
   "counts": {
     "conversations": 2,
@@ -36,7 +36,8 @@ settings are user data, not provider credentials.
         "customProviderId": "custom_11111111-1111-4111-8111-111111111111",
         "assistantId": "22222222-2222-4222-8222-222222222222",
         "assistantOverrides": "{\"temperature\":0.5}",
-        "assistantModelOverride": false
+        "assistantModelOverride": false,
+        "archived": false
       }
     ],
     "messages": [
@@ -119,12 +120,15 @@ whether the conversation selected its own model instead of inheriting the assist
 blobs are bounded JSON and are validated before anything is written.
 
 Version 2 added timestamps, custom-provider references, chat folders, and attachment descriptors.
-Version 1 contains only `backup.json` with chats and messages. Versions 1 through 3 are still readable.
+Version 1 contains only `backup.json` with chats and messages. Versions 1 through 4 are still readable.
 Version 4 adds the optional `bookmarkedAt` timestamp. Restored messages from earlier formats are unbookmarked. Fields that
 an older version could not store become `null`, empty, or `0`, and an older chat is considered
 unchanged when the only differences are fields that version could not store. In particular, reply
 metadata, reply alternatives, assistant profiles, and conversation assistant settings are ignored
 when comparing a version 1 or version 2 chat.
+
+Version 5 preserves the `archived` flag on each conversation. Chats imported from earlier versions
+start in the main list. Archive status is ignored when comparing an earlier backup to an existing chat.
 
 ## Restore policy
 

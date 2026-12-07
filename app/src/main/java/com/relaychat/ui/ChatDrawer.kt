@@ -79,7 +79,7 @@ fun ChatDrawer(
     activeId: String?,
     busy: Boolean,
     generatingTitleFor: String?,
-    searchMessages: (String, Int, MessageSearchSort, AssistantFilter?, Set<String>?) -> Flow<List<MessageSearchHit>>,
+    searchMessages: (String, Int, MessageSearchSort, AssistantFilter?, Set<String>?, Boolean) -> Flow<List<MessageSearchHit>>,
     onClose: () -> Unit,
     onSettings: () -> Unit,
     onBookmarks: () -> Unit,
@@ -90,6 +90,7 @@ fun ChatDrawer(
     onRename: (String, String) -> Unit,
     onGenerateTitle: (String) -> Unit,
     onSetPinned: (String, Boolean) -> Unit,
+    onSetArchived: (String, Boolean) -> Unit,
     onDelete: (String) -> Unit,
     onDeleteMany: (Set<String>) -> Unit
 ) {
@@ -103,6 +104,7 @@ fun ChatDrawer(
     var folderState by remember { mutableStateOf(folderStore.load()) }
     fun saveFolders(state: com.relaychat.data.ChatFolderState) { folderState = state; folderStore.save(state) }
     var folderFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var showArchived by rememberSaveable { mutableStateOf(false) }
     var folderEdit by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteFolder by rememberSaveable { mutableStateOf<String?>(null) }
     var moveChat by rememberSaveable { mutableStateOf<String?>(null) }
@@ -120,6 +122,7 @@ fun ChatDrawer(
         conversations.mapNotNull { chat -> chat.assistantId?.let(assistantsById::get)?.let { chat.id to it } }.toMap()
     }
     val scoped = conversations.filter {
+        it.archived == showArchived &&
         (folderFilter == null || folderState.assignments[it.id] == folderFilter) &&
             (assistantFilter == null || it.assistantId == assistantId)
     }
@@ -140,12 +143,12 @@ fun ChatDrawer(
     val matchingTitleIds = titleMatches.mapTo(hashSetOf()) { it.id }
     val visibleSelectedIds = selected.intersect(matchingTitleIds)
     LaunchedEffect(matchingTitleIds) { selected = selected.intersect(matchingTitleIds) }
-    val messageMatches: List<MessageSearchHit>? = if (query.isEmpty() || selectMode) emptyList() else key(query, messageSort, assistantFilter, folderChatIds) {
+    val messageMatches: List<MessageSearchHit>? = if (query.isEmpty() || selectMode) emptyList() else key(query, messageSort, assistantFilter, folderChatIds, showArchived) {
         val matches = remember(searchMessages) {
             flow<List<MessageSearchHit>?> {
                 delay(180)
                 val filter = assistantFilter?.let { AssistantFilter(assistantId) }
-                emitAll(searchMessages(query, MESSAGE_RESULT_LIMIT + 1, messageSort, filter, folderChatIds))
+                emitAll(searchMessages(query, MESSAGE_RESULT_LIMIT + 1, messageSort, filter, folderChatIds, showArchived))
             }
         }
         matches.collectAsStateWithLifecycle(initialValue = null).value
@@ -191,7 +194,11 @@ fun ChatDrawer(
                 onValueChange = { search = it.take(100) },
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                 label = {
-                    Text(if (keyboardVisible || compactWidth) "Search history" else "Search chats and messages",
+                    Text(when {
+                        showArchived -> "Search archive"
+                        keyboardVisible || compactWidth -> "Search history"
+                        else -> "Search chats and messages"
+                    },
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
                 singleLine = true,
@@ -206,16 +213,24 @@ fun ChatDrawer(
                     Box(Modifier.weight(1f)) {
                         TextButton(onClick = { folderMenu = true }) {
                             Text(
-                                folderState.folders.firstOrNull { it.id == folderFilter }?.name ?: "All chats",
+                                if (showArchived) "Archived" else folderState.folders.firstOrNull { it.id == folderFilter }?.name ?: "All chats",
                                 modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis
                             )
                             Spacer(Modifier.width(4.dp))
                             Glyph(GlyphShape.DOWN, colors.onSurfaceVariant, 14.dp)
                         }
                         DropdownMenu(folderMenu, onDismissRequest = { folderMenu = false }) {
-                            DropdownMenuItem(text = { Text("All chats") }, onClick = { folderFilter = null; folderMenu = false })
+                            DropdownMenuItem(text = { Text("All chats") }, onClick = {
+                                showArchived = false; folderFilter = null; folderMenu = false
+                            })
+                            DropdownMenuItem(text = { Text("Archived") }, onClick = {
+                                showArchived = true; folderFilter = null; folderMenu = false
+                            }, leadingIcon = { Glyph(GlyphShape.ARCHIVE, colors.onSurfaceVariant, 18.dp) })
+                            HorizontalDivider()
                             folderState.folders.forEach { folder ->
-                                DropdownMenuItem(text = { Text(folder.name) }, onClick = { folderFilter = folder.id; folderMenu = false })
+                                DropdownMenuItem(text = { Text(folder.name) }, onClick = {
+                                    showArchived = false; folderFilter = folder.id; folderMenu = false
+                                })
                             }
                             DropdownMenuItem(text = { Text("Create folder") }, onClick = { folderMenu = false; folderEdit = "" })
                             folderState.folders.firstOrNull { it.id == folderFilter }?.let { folder ->
@@ -306,7 +321,8 @@ fun ChatDrawer(
             Box(Modifier.weight(1f).fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                 Text(
                     when {
-                        query.isEmpty() && conversations.isEmpty() -> "No chats yet."
+                        query.isEmpty() && showArchived && conversations.none { it.archived } -> "No archived chats."
+                        query.isEmpty() && !showArchived && conversations.none { !it.archived } -> "No chats yet."
                         query.isEmpty() -> if (folderFilter != null) "No chats match in this folder." else "No chats match these filters."
                         messageMatches == null -> "Searching chats…"
                         selectMode -> "No matching chat titles."
@@ -358,6 +374,7 @@ fun ChatDrawer(
                         selectMode = selectMode,
                         onMove = { moveChat = chat.id },
                         onPinToggle = { onSetPinned(chat.id, !chat.pinned) },
+                        onArchiveToggle = { onSetArchived(chat.id, !chat.archived) },
                         onRename = { renameId = chat.id },
                         generatingTitle = generatingTitleFor == chat.id,
                         onGenerateTitle = ({ onGenerateTitle(chat.id) }).takeIf { !busy && generatingTitleFor == null },
@@ -552,6 +569,7 @@ private fun HistoryRow(
     selectMode: Boolean,
     onMove: () -> Unit,
     onPinToggle: () -> Unit,
+    onArchiveToggle: () -> Unit,
     onRename: () -> Unit,
     generatingTitle: Boolean,
     onGenerateTitle: (() -> Unit)?,
@@ -601,6 +619,11 @@ private fun HistoryRow(
                         onClick = { menu = false; onPinToggle() }
                     )
                     DropdownMenuItem(text = { Text("Move to folder") }, onClick = { menu = false; onMove() })
+                    DropdownMenuItem(
+                        text = { Text(if (chat.archived) "Restore to chats" else "Archive") },
+                        leadingIcon = { Glyph(if (chat.archived) GlyphShape.RETRY else GlyphShape.ARCHIVE, colors.onSurfaceVariant, 18.dp) },
+                        onClick = { menu = false; onArchiveToggle() }
+                    )
                     DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; onRename() })
                     DropdownMenuItem(
                         text = { Text(if (generatingTitle) "Generating title…" else "Generate title") },

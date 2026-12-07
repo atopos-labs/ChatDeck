@@ -278,7 +278,8 @@ class ChatBackupService(context: Context) {
         customProviderId = customProviderId,
         assistantId = assistantId,
         assistantOverrides = assistantOverrides,
-        assistantModelOverride = assistantModelOverride
+        assistantModelOverride = assistantModelOverride,
+        archived = archived
     )
 
     private fun Message.toBackup() = BackupMessage(

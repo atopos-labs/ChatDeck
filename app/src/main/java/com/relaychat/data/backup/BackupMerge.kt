@@ -123,6 +123,7 @@ private fun Conversation.matches(backup: BackupConversation, version: Int): Bool
         modelLabel == backup.modelLabel &&
         updatedAt == backup.updatedAt &&
         pinned == backup.pinned &&
+        (version < 5 || archived == backup.archived) &&
         (version < 2 || (createdAt == backup.createdAt && customProviderId == backup.customProviderId)) &&
         (version < 3 ||
             (assistantId == backup.assistantId &&
@@ -141,7 +142,8 @@ private fun BackupConversation.toConversation() = Conversation(
     customProviderId = customProviderId,
     assistantId = assistantId,
     assistantOverrides = assistantOverrides,
-    assistantModelOverride = assistantModelOverride
+    assistantModelOverride = assistantModelOverride,
+    archived = archived
 )
 
 private fun BackupAssistant.toAssistant() = AssistantProfile(

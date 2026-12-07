@@ -459,8 +459,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         select(id)
     }
 
-    fun searchMessages(term: String, limit: Int, sort: MessageSearchSort, assistant: AssistantFilter?, conversationIds: Set<String>?) =
-        dao.searchMessages(term, limit, sort, assistant, conversationIds)
+    fun searchMessages(
+        term: String, limit: Int, sort: MessageSearchSort, assistant: AssistantFilter?,
+        conversationIds: Set<String>?, archived: Boolean
+    ) = dao.searchMessages(term, limit, sort, assistant, conversationIds, archived)
 
     fun newChat() {
         endPrivateChat()
@@ -990,6 +992,20 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 throw cancelled
             } catch (_: Exception) {
                 notice = if (pinned) "Couldn’t pin this chat." else "Couldn’t unpin this chat."
+            }
+        }
+    }
+
+    fun setArchived(id: String, archived: Boolean) {
+        viewModelScope.launch {
+            try {
+                if (dao.setArchived(id, archived) != 0) {
+                    notice = if (archived) "Chat archived." else "Chat restored."
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                notice = if (archived) "Couldn’t archive this chat." else "Couldn’t restore this chat."
             }
         }
     }
