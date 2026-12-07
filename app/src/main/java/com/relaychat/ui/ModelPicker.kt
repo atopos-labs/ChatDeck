@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -102,6 +103,7 @@ fun ModelPicker(
     var choiceId by rememberSaveable(providerName) { mutableStateOf<String?>(null) }
     var manualModelId by rememberSaveable(providerName) { mutableStateOf<String?>(null) }
     var editingModel by remember(providerName) { mutableStateOf<ChatModel?>(null) }
+    var viewingModel by remember(providerName) { mutableStateOf<ChatModel?>(null) }
     var credentialProvider by remember { mutableStateOf<ProviderProfile?>(null) }
     var allFavorites by rememberSaveable { mutableStateOf(false) }
     var allFavoritesSearch by rememberSaveable { mutableStateOf("") }
@@ -165,7 +167,10 @@ fun ModelPicker(
             else -> ModelCatalogState.NOT_LOADED
         }
     }
-    val refresh = { if (browsing) browseRefresh++ else viewModel.refreshModels(provider) }
+    val refresh = {
+        browseRefresh++
+        if (!browsing) viewModel.refreshModels(provider)
+    }
     val current = selected?.let(viewModel::resolveModel)
     val recent = remember(provider.name) { viewModel.recentModels.load(provider) }
     val availableById = (catalog + listOfNotNull(current?.takeIf { it.provider.name == provider.name }) + recent +
@@ -237,6 +242,11 @@ fun ModelPicker(
             }
         } else if (connected && provider !in viewModel.models) viewModel.refreshModels(provider)
     }
+    val needsAnonRouterDescriptions = managing && ((provider == Provider.ANONROUTER && connected) ||
+        (allFavorites && favoritesFor(Provider.ANONROUTER).isNotEmpty()))
+    LaunchedEffect(needsAnonRouterDescriptions, browseRefresh) {
+        if (needsAnonRouterDescriptions) viewModel.loadAnonRouterDescriptions()
+    }
 
     val renderModel: @Composable (ChatModel) -> Unit = { model ->
         val ids = favoritesFor(model.provider)
@@ -252,6 +262,8 @@ fun ModelPicker(
             providerConfigured = model.provider in viewModel.configured,
             catalogOnly = catalogOnly(model),
             catalogState = catalogState(model.provider),
+            description = if (managing) viewModel.modelDescription(model) else null,
+            onDetails = { viewingModel = model },
             onFavorite = { updateFavorites(model.provider, if (favorite) ids - model.id else ids + model.id) },
             onClick = {
                 if (allFavorites) {
@@ -469,10 +481,20 @@ fun ModelPicker(
             }
         )
     }
+    fun latestModel(original: ChatModel): ChatModel {
+        val latest = if (original.provider == provider) availableById[original.id] else
+            viewModel.models[original.provider]?.firstOrNull { it.id == original.id }
+        return latest ?: original
+    }
+
+    viewingModel?.let { viewing ->
+        val model = latestModel(viewing)
+        ModelSettingsDialog(viewModel, model, catalogState(model.provider), readOnly = true, catalogOnly = catalogOnly(model)) {
+            viewingModel = null
+        }
+    }
     editingModel?.let { editing ->
-        val latest = if (editing.provider == provider) availableById[editing.id] else
-            viewModel.models[editing.provider]?.firstOrNull { it.id == editing.id }
-        val model = latest ?: editing
+        val model = latestModel(editing)
         ModelSettingsDialog(viewModel, model, catalogState(model.provider), readOnly = catalogOnly(model)) { editingModel = null }
     }
     credentialProvider?.let { ProviderCredentialDialog(viewModel, it) { credentialProvider = null } }
@@ -559,7 +581,7 @@ private fun ModelRow(
     model: ChatModel, isSelected: Boolean, favorite: Boolean, fitsAttachments: Boolean,
     canEditFavorites: Boolean, showDetails: Boolean, showProvider: Boolean, providerConfigured: Boolean,
     catalogOnly: Boolean, catalogState: ModelCatalogState,
-    onFavorite: () -> Unit, onClick: () -> Unit
+    description: String?, onDetails: () -> Unit, onFavorite: () -> Unit, onClick: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val darkSurface = colors.surface.luminance() < 0.5f
@@ -572,57 +594,74 @@ private fun ModelRow(
         shape = RoundedCornerShape(12.dp),
         border = if (isSelected) BorderStroke(1.5.dp, selectionColor) else BorderStroke(1.dp, colors.outlineVariant)
     ) {
-        Row(
-            Modifier.heightIn(min = 64.dp).padding(start = 12.dp, end = 3.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(model.label, style = MaterialTheme.typography.titleMedium)
-                if (showProvider) {
-                    val status = when {
-                        !model.provider.enabled -> " · Disabled"
-                        !providerConfigured -> " · API key needed"
-                        else -> ""
+        Column {
+            Row(
+                Modifier.heightIn(min = 64.dp).padding(start = 12.dp, end = 3.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(model.label, style = MaterialTheme.typography.titleMedium)
+                    if (showProvider) {
+                        val status = when {
+                            !model.provider.enabled -> " · Disabled"
+                            !providerConfigured -> " · API key needed"
+                            else -> ""
+                        }
+                        Text(model.provider.label + status, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                     }
-                    Text(model.provider.label + status, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-                }
-                if (model.id != model.label) {
-                    Text(
-                        model.id,
-                        style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
-                }
-                if (showDetails) {
-                    val reported = remember(model.catalogInfo, catalogState) { model.reportedCapabilities(catalogState) }
-                    Text("Provider report · $reported", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    if (!catalogOnly) {
-                        val enabled = remember(model.provider, model.settings) { model.chatDeckCapabilities() }
-                        Text("ChatDeck · $enabled", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    if (model.id != model.label) {
+                        Text(
+                            model.id,
+                            style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
                     }
-                } else {
-                    Text(model.inputSummary(), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    if (!showDetails) {
+                        Text(model.inputSummary(), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    }
+                    if (catalogOnly) Text("Catalog only", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                    if (fitsAttachments) {
+                        Text("Fits attachments", style = MaterialTheme.typography.labelSmall, color = colors.onTertiaryContainer)
+                    }
                 }
-                if (catalogOnly) Text("Catalog only", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                if (fitsAttachments) {
-                    Text("Fits attachments", style = MaterialTheme.typography.labelSmall, color = colors.onTertiaryContainer)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isSelected) {
+                        Box(Modifier.size(20.dp).background(selectionColor, CircleShape), contentAlignment = Alignment.Center) {
+                            Glyph(GlyphShape.CHECK, colors.surface, 15.dp)
+                        }
+                    } else {
+                        Spacer(Modifier.width(20.dp))
+                    }
+                    IconToggleButton(checked = favorite, onCheckedChange = { onFavorite() }, enabled = canEditFavorites) {
+                        Glyph(
+                            GlyphShape.STAR, if (favorite) favoriteColor else colors.onSurfaceVariant, 24.dp,
+                            if (favorite) "Remove ${model.label} from favorites" else "Add ${model.label} to favorites",
+                            filled = favorite
+                        )
+                    }
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (isSelected) {
-                    Box(Modifier.size(20.dp).background(selectionColor, CircleShape), contentAlignment = Alignment.Center) {
-                        Glyph(GlyphShape.CHECK, colors.surface, 15.dp)
+            if (showDetails) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (description != null) {
+                        val preview = remember(description) { description.replace(Regex("\\s+"), " ") }
+                        Text(preview, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
-                } else {
-                    Spacer(Modifier.width(20.dp))
-                }
-                IconToggleButton(checked = favorite, onCheckedChange = { onFavorite() }, enabled = canEditFavorites) {
-                    Glyph(
-                        GlyphShape.STAR, if (favorite) favoriteColor else colors.onSurfaceVariant, 24.dp,
-                        if (favorite) "Remove ${model.label} from favorites" else "Add ${model.label} to favorites",
-                        filled = favorite
-                    )
+                    val badges = remember(model.catalogInfo) { model.modelSummaryBadges() }
+                    val tokens = remember(model.catalogInfo) { model.modelTokenSummary() }
+                    ModelCapabilityBadges(badges)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        val summary = if (tokens.isEmpty() && badges.isEmpty()) model.reportedCapabilities(catalogState) else tokens
+                        if (summary.isEmpty()) Spacer(Modifier.weight(1f))
+                        else Text(summary, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                        TextButton(onClick = onDetails, modifier = Modifier.semantics {
+                            contentDescription = "Details for ${model.label}"
+                        }) {
+                            Text("Details")
+                            Glyph(GlyphShape.RIGHT, colors.onSurfaceVariant, 14.dp)
+                        }
+                    }
                 }
             }
         }
@@ -699,19 +738,8 @@ internal fun ChatModel.reportedCapabilities(state: ModelCatalogState): String {
     }
 }
 
-internal fun ChatModel.chatDeckCapabilities(): String = buildList {
-    add("Inputs ${inputSummary()}")
-    add("Configured outputs ${settings.outputModalities.joinToString { it.name.lowercase() }}")
-    if (ModelCapability.REASONING in settings.capabilities) add("Reasoning")
-    if (ModelCapability.TOOLS in settings.capabilities) add("Tools")
-    val numbers = NumberFormat.getIntegerInstance()
-    settings.contextTokens?.let { add("${numbers.format(it)} context tokens") }
-    settings.maxOutputTokens?.let { add("${numbers.format(it)} max output tokens") }
-}.joinToString(" · ")
-
-internal fun ChatModel.catalogDetails(reportedOnly: Boolean = false): List<String> = buildList {
-    val configured = settings.takeUnless { reportedOnly }
-    val capabilities = configured?.capabilities.orEmpty() + catalogInfo?.capabilities.orEmpty()
+internal fun ChatModel.reportedFeatureLabels(includeConfigured: Boolean = false): List<String> = buildList {
+    val capabilities = catalogInfo?.capabilities.orEmpty() + settings.capabilities.takeIf { includeConfigured }.orEmpty()
     if (ModelCapability.REASONING in capabilities) add("Reasoning")
     if (ModelCapability.TOOLS in capabilities) add("Tools")
     val features = catalogInfo?.features.orEmpty()
@@ -719,6 +747,11 @@ internal fun ChatModel.catalogDetails(reportedOnly: Boolean = false): List<Strin
     if (CatalogFeature.WEB_ACCESS in features) add("Provider web access")
     if (CatalogFeature.STRUCTURED_OUTPUTS in features) add("Structured outputs")
     if (CatalogFeature.CODE_EXECUTION in features) add("Provider code execution")
+}
+
+internal fun ChatModel.catalogDetails(reportedOnly: Boolean = false): List<String> = buildList {
+    val configured = settings.takeUnless { reportedOnly }
+    addAll(reportedFeatureLabels(includeConfigured = !reportedOnly))
     val listedOutputs = catalogInfo?.outputs.orEmpty()
     if (listedOutputs.isNotEmpty()) {
         add("Outputs ${listedOutputs.joinToString()}")

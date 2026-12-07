@@ -199,6 +199,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         get() = builtInConfigured + providerSettings.configured
     var models by mutableStateOf(emptyMap<ProviderProfile, List<ChatModel>>())
         private set
+    private var anonRouterDescriptionCache by mutableStateOf<Map<String, String>?>(null)
     var modelErrors by mutableStateOf(emptyMap<ProviderProfile, String>())
         private set
     var loadingModels by mutableStateOf(emptySet<ProviderProfile>())
@@ -1030,6 +1031,18 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         val connection = providerSettings.connection(provider)
         return api.listModels(provider, connection.key, connection.options, includeAll = true)
     }
+
+    internal suspend fun loadAnonRouterDescriptions() {
+        if (anonRouterDescriptionCache != null) return
+        try {
+            anonRouterDescriptionCache = api.anonRouterDescriptions()
+        } catch (_: ChatFailure) {
+            // The catalog remains usable when the separate public description feed is unavailable.
+        }
+    }
+
+    internal fun modelDescription(model: ChatModel): String? =
+        model.catalogInfo?.description ?: if (model.provider == Provider.ANONROUTER) anonRouterDescriptionCache?.get(model.id) else null
 
     internal fun saveCustomProvider(
         provider: CustomProvider,

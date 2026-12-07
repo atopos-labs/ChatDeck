@@ -51,6 +51,7 @@ import com.relaychat.data.credentialScope
 import com.relaychat.network.ChatFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import java.text.NumberFormat
 import java.util.UUID
 
 @Composable
@@ -256,6 +257,7 @@ internal fun ModelSettingsDialog(
     model: ChatModel,
     catalogState: ModelCatalogState,
     readOnly: Boolean,
+    catalogOnly: Boolean = readOnly,
     onClose: () -> Unit
 ) {
     val resolved = viewModel.resolveModel(model)
@@ -283,14 +285,21 @@ internal fun ModelSettingsDialog(
             ) {
                 Text(model.label, style = MaterialTheme.typography.titleMedium)
                 ModelIdentity(resolved)
-                Text("Provider-reported capabilities", style = MaterialTheme.typography.titleSmall)
-                Text(resolved.reportedCapabilities(catalogState), style = MaterialTheme.typography.bodySmall)
-                if (readOnly) {
+                ModelProviderReport(resolved, catalogState, viewModel.modelDescription(resolved), compactDescription = !readOnly)
+                if (catalogOnly) {
                     Text("This catalog model cannot be used in chat.", style = MaterialTheme.typography.bodySmall)
                 }
-                if (!readOnly) {
+                if (readOnly && !catalogOnly) {
+                    val numbers = NumberFormat.getIntegerInstance()
                     Text("Enabled in ChatDeck", style = MaterialTheme.typography.titleSmall)
-                    Text(resolved.chatDeckCapabilities(), style = MaterialTheme.typography.bodySmall)
+                    ModelFact("Inputs", resolved.inputSummary())
+                    ModelFact("Outputs", original.outputModalities.joinToString { it.name.lowercase().replaceFirstChar(Char::uppercaseChar) })
+                    original.contextTokens?.let { ModelFact("Context limit", "${numbers.format(it)} tokens") }
+                    original.maxOutputTokens?.let { ModelFact("Max output", "${numbers.format(it)} tokens") }
+                    ModelCapabilityBadges(original.capabilities.map { it.name.lowercase().replaceFirstChar(Char::uppercaseChar) })
+                }
+                if (!readOnly) {
+                    Text("ChatDeck settings", style = MaterialTheme.typography.titleSmall)
                     SettingsChips("Inputs", ModelModality.entries, input, !saving) { input = it }
                     SettingsChips("Outputs", ModelModality.entries, output, !saving) { output = it }
                     SettingsChips("Capabilities", ModelCapability.entries, capabilities, !saving) { capabilities = it }

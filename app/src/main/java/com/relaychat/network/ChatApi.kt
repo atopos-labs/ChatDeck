@@ -13,7 +13,9 @@ import com.relaychat.data.ProviderProfile
 import com.relaychat.data.Role
 import com.relaychat.data.RequestFailure
 import com.relaychat.data.normalizeModelId
+import com.relaychat.data.objects
 import com.relaychat.data.requestFields
+import com.relaychat.data.string
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.Flow
@@ -60,7 +62,8 @@ class ChatApi(
         .build(),
     private val endpoints: Map<Provider, HttpUrl> = Provider.entries.mapNotNull { provider ->
         provider.baseUrl?.let { provider to it.toHttpUrl() }
-    }.toMap()
+    }.toMap(),
+    private val anonRouterCatalogUrl: HttpUrl = "https://control.anonrouter.ai/v1/catalog/models".toHttpUrl()
 ) {
     private val client = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
 
@@ -72,6 +75,18 @@ class ChatApi(
     suspend fun testConnection(provider: ProviderProfile, key: String?, options: ChatRequestOptions? = null) {
         checkKey(provider, key, options)
         readModelPage(provider, key, options, null)
+    }
+
+    internal suspend fun anonRouterDescriptions(): Map<String, String> {
+        val request = Request.Builder().url(anonRouterCatalogUrl).build()
+        val models = readJson(Provider.ANONROUTER, request).optJSONArray("models").objects()
+        return buildMap {
+            for (model in models) {
+                val id = model.string("id")?.takeIf(String::isNotBlank) ?: continue
+                val description = model.modelDescription("description") ?: model.modelDescription("shortDescription")
+                if (description != null) putIfAbsent(id, description)
+            }
+        }
     }
 
     private suspend fun checkKey(provider: ProviderProfile, key: String?, options: ChatRequestOptions?) {
@@ -410,9 +425,16 @@ private fun catalogInfo(item: JSONObject, chatCompatible: Boolean): ModelCatalog
             if (capabilities.reportsSupport("web") || serverTools.reportsSupport("web_search")) add(CatalogFeature.WEB_ACCESS)
             if (capabilities.reportsSupport("structured_outputs")) add(CatalogFeature.STRUCTURED_OUTPUTS)
             if (serverTools.reportsSupport("code_execution")) add(CatalogFeature.CODE_EXECUTION)
-        }
+        },
+        description = item.modelDescription("description")
     )
 }
+
+private fun JSONObject.modelDescription(field: String): String? = string(field)
+    ?.take(4_000)
+    ?.filterNot { it.isISOControl() && it != '\n' && it != '\t' }
+    ?.trim()
+    ?.takeIf(String::isNotBlank)
 
 private fun JSONObject?.reportsSupport(key: String): Boolean =
     this?.opt(key) == true || this?.optJSONObject(key)?.opt("supported") == true

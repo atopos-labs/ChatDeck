@@ -7,7 +7,7 @@ import com.relaychat.data.ModelModality
 import com.relaychat.data.ModelSettings
 import com.relaychat.data.Provider
 import com.relaychat.ui.catalogDetails
-import com.relaychat.ui.chatDeckCapabilities
+import com.relaychat.ui.modelSummaryBadges
 import com.relaychat.ui.inputSummary
 import com.relaychat.ui.ModelCatalogState
 import com.relaychat.ui.modelHeaderLabel
@@ -84,7 +84,8 @@ class ModelPickerTest {
         ))
 
         assertTrue(advertisedVision.reportedCapabilities(ModelCatalogState.LOADED).contains("Inputs text, image"))
-        assertTrue(advertisedVision.chatDeckCapabilities().contains("Inputs Text only"))
+        assertTrue(advertisedVision.modelSummaryBadges().contains("Input · Text, Image"))
+        assertEquals("Text only", advertisedVision.inputSummary())
     }
 
     @Test
