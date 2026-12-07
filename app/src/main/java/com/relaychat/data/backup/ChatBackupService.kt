@@ -14,6 +14,7 @@ import com.relaychat.data.decodeAttachments
 import com.relaychat.data.mergeFolderState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
@@ -125,41 +126,42 @@ class ChatBackupService(context: Context) {
             val snapshot = BackupJson.decode(contents.json)
             validateStagedAttachments(snapshot, contents.attachments)
             val foldersBefore = folders.load()
-            val result = database.withTransaction {
-                val plan = planMerge(
-                    snapshot,
-                    dao.allConversations(),
-                    dao.allMessages(),
-                    dao.allAssistants()
-                )
-                val insertedMessageIds = plan.messages.mapTo(HashSet(plan.messages.size)) { it.id }
-                val attachmentsToImport = snapshot.attachments.filter { it.messageId in insertedMessageIds }
-                createdAttachments = BackupAttachmentFiles.import(
-                    attachments = attachmentsToImport,
-                    staged = contents.attachments,
-                    destinationFor = attachmentStore::file
-                )
-                dao.insertAssistants(plan.assistants)
-                plan.conversations.forEach { dao.insert(it) }
-                plan.messages.chunked(MAX_INSERT_BATCH).forEach { dao.insert(it) }
-                plan.replyAlternatives.chunked(MAX_INSERT_BATCH).forEach { dao.insertReplyAlternatives(it) }
-                RestoreResult(
-                    conversationsAdded = plan.conversations.size,
-                    conversationsUnchanged = plan.conversationsUnchanged,
-                    conversationsConflicted = plan.conversationsConflicted,
-                    messagesAdded = plan.messages.size,
-                    messagesSkippedInExistingChats = plan.messagesSkippedInExistingChats,
-                    messagesSkippedByIdConflict = plan.messagesSkippedByIdConflict,
-                    attachmentsAdded = createdAttachments.size,
-                    attachmentsReused = attachmentsToImport.size - createdAttachments.size,
-                    assistantsAdded = plan.assistants.size,
-                    assistantsSkipped = plan.assistantsSkipped,
-                    replyAlternativesAdded = plan.replyAlternatives.size,
-                    replyAlternativesSkipped = plan.replyAlternativesSkipped
-                )
+            // Keep file ownership and the database commit together when cancellation races restore.
+            val result = withContext(NonCancellable) {
+                database.withTransaction {
+                    val plan = planMerge(
+                        snapshot,
+                        dao.allConversations(),
+                        dao.allMessages(),
+                        dao.allAssistants()
+                    )
+                    val insertedMessageIds = plan.messages.mapTo(HashSet(plan.messages.size)) { it.id }
+                    val attachmentsToImport = snapshot.attachments.filter { it.messageId in insertedMessageIds }
+                    createdAttachments = BackupAttachmentFiles.import(
+                        attachments = attachmentsToImport,
+                        staged = contents.attachments,
+                        destinationFor = attachmentStore::file
+                    )
+                    dao.insertAssistants(plan.assistants)
+                    plan.conversations.forEach { dao.insert(it) }
+                    plan.messages.chunked(MAX_INSERT_BATCH).forEach { dao.insert(it) }
+                    plan.replyAlternatives.chunked(MAX_INSERT_BATCH).forEach { dao.insertReplyAlternatives(it) }
+                    RestoreResult(
+                        conversationsAdded = plan.conversations.size,
+                        conversationsUnchanged = plan.conversationsUnchanged,
+                        conversationsConflicted = plan.conversationsConflicted,
+                        messagesAdded = plan.messages.size,
+                        messagesSkippedInExistingChats = plan.messagesSkippedInExistingChats,
+                        messagesSkippedByIdConflict = plan.messagesSkippedByIdConflict,
+                        attachmentsAdded = createdAttachments.size,
+                        attachmentsReused = attachmentsToImport.size - createdAttachments.size,
+                        assistantsAdded = plan.assistants.size,
+                        assistantsSkipped = plan.assistantsSkipped,
+                        replyAlternativesAdded = plan.replyAlternatives.size,
+                        replyAlternativesSkipped = plan.replyAlternativesSkipped
+                    )
+                }.also { createdAttachments = emptyList() }
             }
-            // The transaction committed, so these files now belong to the restored messages.
-            createdAttachments = emptyList()
             val mergedFolders = mergeFolderState(foldersBefore, snapshot.folders)
             if (mergedFolders.state != foldersBefore) folders.save(mergedFolders.state)
             result.copy(
