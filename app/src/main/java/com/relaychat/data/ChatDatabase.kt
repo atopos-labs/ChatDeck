@@ -5,6 +5,8 @@ import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
+import androidx.room.Fts4
+import androidx.room.RawQuery
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.Insert
@@ -15,6 +17,7 @@ import androidx.room.RoomDatabase
 import androidx.room.Update
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteQuery
 import kotlinx.coroutines.flow.Flow
 
 @Entity
@@ -54,6 +57,10 @@ data class Message(
     val createdAt: Long? = null
 )
 
+@Fts4(tokenizer = "unicode61")
+@Entity(tableName = "MessageSearchIndex")
+data class MessageSearchIndex(val text: String)
+
 data class MessageSearchHit(
     val messageId: String,
     val conversationId: String,
@@ -72,22 +79,8 @@ interface ChatDao {
     @Query("SELECT * FROM Message WHERE conversationId = :chatId ORDER BY position")
     fun observeMessages(chatId: String): Flow<List<Message>>
 
-    @Query("""
-        SELECT messageId, conversationId, title, role,
-               substr(body, max(1, hit - 32), min(32, hit - 1) + length(:term) + 48) AS snippet,
-               hit > 33 AS clippedBefore,
-               hit + length(:term) + 48 <= length(body) AS clippedAfter
-        FROM (
-            SELECT m.id AS messageId, m.conversationId, c.title, m.role, m.text AS body,
-                   c.updatedAt AS chatUpdatedAt, m.position,
-                   instr(lower(m.text), lower(:term)) AS hit
-            FROM Message m JOIN Conversation c ON c.id = m.conversationId
-        )
-        WHERE :term <> '' AND hit > 0
-        ORDER BY chatUpdatedAt DESC, conversationId, position DESC
-        LIMIT :limit
-    """)
-    fun observeMessageSearch(term: String, limit: Int): Flow<List<MessageSearchHit>>
+    @RawQuery(observedEntities = [Message::class, Conversation::class, MessageSearchIndex::class])
+    fun observeIndexedMessageSearch(query: SupportSQLiteQuery): Flow<List<MessageSearchHit>>
 
     @Query("SELECT * FROM Message WHERE conversationId = :chatId ORDER BY position")
     suspend fun messages(chatId: String): List<Message>
@@ -135,7 +128,7 @@ interface ChatDao {
     suspend fun recoverInterruptedReplies()
 }
 
-@Database(entities = [Conversation::class, Message::class], version = 5, exportSchema = false)
+@Database(entities = [Conversation::class, Message::class, MessageSearchIndex::class], version = 6, exportSchema = false)
 abstract class ChatDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
 
@@ -163,12 +156,22 @@ abstract class ChatDatabase : RoomDatabase() {
             }
         }
 
+        private val migration5To6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE VIRTUAL TABLE IF NOT EXISTS `MessageSearchIndex` USING FTS4(`text` TEXT NOT NULL, tokenize=unicode61)")
+                installMessageSearchIndex(db)
+            }
+        }
+
         fun get(context: Context): ChatDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext,
                 ChatDatabase::class.java,
                 "relay-chat.db"
-            ).addMigrations(migration1To2, migration2To3, migration3To4, migration4To5).build().also { instance = it }
+            ).addMigrations(migration1To2, migration2To3, migration3To4, migration4To5, migration5To6)
+                .addCallback(object : Callback() {
+                    override fun onCreate(db: SupportSQLiteDatabase) { installMessageSearchIndex(db) }
+                }).build().also { instance = it }
         }
     }
 }

@@ -54,6 +54,7 @@ import com.relaychat.data.ChatFolders
 import com.relaychat.data.Conversation
 import com.relaychat.data.model
 import com.relaychat.data.MessageSearchHit
+import com.relaychat.data.MessageSearchSort
 import com.relaychat.data.Role
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -68,7 +69,7 @@ fun HistoryScreen(
     conversations: List<Conversation>,
     activeId: String?,
     busy: Boolean,
-    searchMessages: (String, Int) -> Flow<List<MessageSearchHit>>,
+    searchMessages: (String, Int, MessageSearchSort) -> Flow<List<MessageSearchHit>>,
     onBack: () -> Unit,
     onSettings: () -> Unit,
     onAppearance: () -> Unit,
@@ -99,6 +100,8 @@ fun HistoryScreen(
     val scoped = conversations.filter { folderFilter == null || folderState.assignments[it.id] == folderFilter }
     val scopedIds = remember(scoped) { scoped.mapTo(hashSetOf()) { it.id } }
     var search by rememberSaveable { mutableStateOf("") }
+    var messageSort by rememberSaveable { mutableStateOf(MessageSearchSort.RELEVANCE) }
+    var messageSortOpen by remember { mutableStateOf(false) }
     var renameId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
     val query = search.trim()
@@ -107,11 +110,11 @@ fun HistoryScreen(
     }).sortedWith(compareByDescending<Conversation> { it.pinned }
         .thenByDescending { if (sortCreated) it.createdAt else it.updatedAt }
         .thenBy { it.id })
-    val messageMatches: List<MessageSearchHit>? = if (query.isEmpty()) emptyList() else key(query) {
+    val messageMatches: List<MessageSearchHit>? = if (query.isEmpty()) emptyList() else key(query, messageSort) {
         val matches = remember(searchMessages) {
             flow<List<MessageSearchHit>?> {
                 delay(180)
-                emitAll(searchMessages(query, MESSAGE_RESULT_LIMIT + 1))
+                emitAll(searchMessages(query, MESSAGE_RESULT_LIMIT + 1, messageSort))
             }
         }
         matches.collectAsStateWithLifecycle(initialValue = null).value
@@ -198,6 +201,21 @@ fun HistoryScreen(
                 } else null,
                 shape = RoundedCornerShape(14.dp)
             )
+            if (query.isNotEmpty()) {
+                Box {
+                    TextButton(onClick = { messageSortOpen = true }) {
+                        Text("Message order (${messageSort.label})")
+                    }
+                    DropdownMenu(expanded = messageSortOpen, onDismissRequest = { messageSortOpen = false }) {
+                        for (sort in MessageSearchSort.entries) {
+                            DropdownMenuItem(text = { Text(sort.label) }, onClick = {
+                                messageSort = sort
+                                messageSortOpen = false
+                            })
+                        }
+                    }
+                }
+            }
         }
         if (visibleMessageMatches == null || (titleMatches.isEmpty() && visibleMessageMatches.isEmpty())) {
             Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
@@ -334,6 +352,13 @@ fun HistoryScreen(
         )
     }
 }
+
+private val MessageSearchSort.label: String
+    get() = when (this) {
+        MessageSearchSort.RELEVANCE -> "Relevance"
+        MessageSearchSort.NEWEST -> "Newest first"
+        MessageSearchSort.OLDEST -> "Oldest first"
+    }
 
 @Composable
 private fun HistoryHeading(title: String) {

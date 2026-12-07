@@ -1,0 +1,67 @@
+package com.relaychat.data
+
+import androidx.sqlite.db.SimpleSQLiteQuery
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteQuery
+import kotlinx.coroutines.flow.Flow
+
+/** Search order uses message creation time, falling back to the conversation timestamp for older imports. */
+enum class MessageSearchSort { RELEVANCE, NEWEST, OLDEST }
+
+/** Keep the FTS table synchronized even for bulk deletes and foreign-key cascades. */
+internal fun installMessageSearchIndex(db: SupportSQLiteDatabase) {
+    db.execSQL("CREATE TRIGGER IF NOT EXISTS message_search_insert AFTER INSERT ON Message BEGIN INSERT INTO MessageSearchIndex(rowid, text) VALUES (new.rowid, new.text); END")
+    db.execSQL("CREATE TRIGGER IF NOT EXISTS message_search_update AFTER UPDATE OF text ON Message BEGIN DELETE FROM MessageSearchIndex WHERE rowid = old.rowid; INSERT INTO MessageSearchIndex(rowid, text) VALUES (new.rowid, new.text); END")
+    db.execSQL("CREATE TRIGGER IF NOT EXISTS message_search_delete AFTER DELETE ON Message BEGIN DELETE FROM MessageSearchIndex WHERE rowid = old.rowid; END")
+    db.execSQL("INSERT INTO MessageSearchIndex(rowid, text) SELECT rowid, text FROM Message")
+}
+
+/** Quote every token and bind the complete MATCH expression; user input is never FTS syntax. */
+internal fun messageSearchQuery(term: String, limit: Int, sort: MessageSearchSort): SupportSQLiteQuery {
+    val tokens = Regex("[\\p{L}\\p{N}]+", RegexOption.IGNORE_CASE).findAll(term).map { it.value }.toList()
+    val match = tokens.joinToString(" AND ") { "\"$it*\"" }
+    val candidates = if (tokens.isEmpty()) {
+        "SELECT rowid FROM Message WHERE instr(lower(text), lower(?)) > 0"
+    } else {
+        "SELECT rowid FROM MessageSearchIndex WHERE MessageSearchIndex MATCH ? UNION SELECT rowid FROM Message WHERE instr(lower(text), lower(?)) > 0"
+    }
+    val order = when (sort) {
+        MessageSearchSort.RELEVANCE -> "(hit > 0) DESC, occurrences DESC, timestamp DESC, conversationId, position DESC, messageId"
+        MessageSearchSort.NEWEST -> "timestamp DESC, conversationId, position DESC, messageId"
+        MessageSearchSort.OLDEST -> "timestamp ASC, conversationId, position ASC, messageId"
+    }
+    val sql = """
+        WITH candidates AS ($candidates), matches AS (
+            SELECT m.id AS messageId, m.conversationId, c.title, m.role, m.text AS body,
+                   m.position, coalesce(m.createdAt, c.createdAt, c.updatedAt) AS timestamp,
+                   instr(lower(m.text), lower(?)) AS hit,
+                   CASE WHEN length(?) > 0 THEN
+                     (length(lower(m.text)) - length(replace(lower(m.text), lower(?), ''))) / length(?)
+                     ELSE 0 END AS occurrences
+            FROM candidates x JOIN Message m ON m.rowid = x.rowid
+            JOIN Conversation c ON c.id = m.conversationId
+        ), located AS (
+            SELECT *, CASE WHEN hit > 0 THEN hit ELSE max(1, instr(lower(body), lower(?))) END AS start,
+                   CASE WHEN hit > 0 THEN length(?) ELSE length(?) END AS matchLength
+            FROM matches
+        )
+        SELECT messageId, conversationId, title, role,
+               substr(body, max(1, start - 32), min(32, start - 1) + matchLength + 48) AS snippet,
+               start > 33 AS clippedBefore,
+               start + matchLength + 48 <= length(body) AS clippedAfter
+        FROM located WHERE ? <> '' ORDER BY $order LIMIT ?
+    """.trimIndent()
+    val args = mutableListOf<Any>()
+    if (tokens.isNotEmpty()) args.add(match)
+    args.add(term)
+    repeat(4) { args.add(term) }
+    args.add(tokens.firstOrNull() ?: term)
+    args.add(term)
+    args.add(tokens.firstOrNull() ?: term)
+    args.add(term)
+    args.add(limit.coerceAtLeast(0))
+    return SimpleSQLiteQuery(sql, args.toTypedArray())
+}
+
+fun ChatDao.searchMessages(term: String, limit: Int, sort: MessageSearchSort = MessageSearchSort.RELEVANCE): Flow<List<MessageSearchHit>> =
+    observeIndexedMessageSearch(messageSearchQuery(term.trim(), limit, sort))

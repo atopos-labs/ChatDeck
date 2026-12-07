@@ -26,12 +26,14 @@ import com.relaychat.data.CustomProvider
 import com.relaychat.data.KeyVault
 import com.relaychat.data.Message
 import com.relaychat.data.MessageStatus
+import com.relaychat.data.MessageSearchSort
 import com.relaychat.data.ModelSettings
 import com.relaychat.data.Provider
 import com.relaychat.data.ProviderProfile
 import com.relaychat.data.Role
 import com.relaychat.data.decodeAttachments
 import com.relaychat.data.encodeAttachments
+import com.relaychat.data.searchMessages
 import com.relaychat.data.ModelModality
 import com.relaychat.network.ChatApi
 import com.relaychat.network.ChatFailure
@@ -299,7 +301,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     fun openChat(id: String) = select(id)
 
-    fun searchMessages(term: String, limit: Int) = dao.observeMessageSearch(term, limit)
+    fun searchMessages(term: String, limit: Int, sort: MessageSearchSort) = dao.searchMessages(term, limit, sort)
 
     fun newChat() = select(null)
 
