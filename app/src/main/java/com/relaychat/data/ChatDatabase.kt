@@ -92,6 +92,12 @@ interface ChatDao {
     @Query("SELECT * FROM Message WHERE conversationId = :chatId ORDER BY position")
     suspend fun messages(chatId: String): List<Message>
 
+    @Query("SELECT * FROM Conversation ORDER BY updatedAt DESC, id")
+    suspend fun allConversations(): List<Conversation>
+
+    @Query("SELECT * FROM Message ORDER BY conversationId, position")
+    suspend fun allMessages(): List<Message>
+
     @Query("SELECT * FROM Conversation WHERE id = :id")
     suspend fun conversation(id: String): Conversation?
 

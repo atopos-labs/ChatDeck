@@ -72,6 +72,7 @@ fun HistoryScreen(
     onBack: () -> Unit,
     onSettings: () -> Unit,
     onAppearance: () -> Unit,
+    onBackup: () -> Unit,
     onNewChat: () -> Unit,
     onOpen: (String) -> Unit,
     onOpenMessage: (String, String) -> Unit,
@@ -147,6 +148,15 @@ fun HistoryScreen(
                 ) {
                     ActionLabel(GlyphShape.APPEARANCE, "Appearance")
                 }
+            }
+            OutlinedButton(
+                onClick = onBackup,
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp),
+                shape = RoundedCornerShape(11.dp),
+                colors = ButtonDefaults.outlinedButtonColors(containerColor = colors.surface, contentColor = colors.onSurface),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                ActionLabel(GlyphShape.BACKUP, "Back up & restore")
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) {

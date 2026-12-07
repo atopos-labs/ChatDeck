@@ -56,7 +56,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.relaychat.AppearanceMode
 import com.relaychat.ChatViewModel
 
-private enum class Screen { CHAT, HISTORY, API_KEYS, MODEL_PICKER }
+private enum class Screen { CHAT, HISTORY, API_KEYS, MODEL_PICKER, BACKUP }
 
 @Composable
 fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode) {
@@ -103,7 +103,11 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode) {
     }
     val closePage = {
         if (screen == Screen.MODEL_PICKER) branchMessageId = null
-        screen = if (screen == Screen.API_KEYS) keysFrom else Screen.CHAT
+        screen = when (screen) {
+            Screen.API_KEYS -> keysFrom
+            Screen.BACKUP -> Screen.HISTORY
+            else -> Screen.CHAT
+        }
     }
     val openChat: (String, String?) -> Unit = { chatId, messageId ->
         searchTargetMessageId = messageId
@@ -160,6 +164,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode) {
                             onBack = closePage,
                             onSettings = openKeys,
                             onAppearance = { appearanceOpen = true },
+                            onBackup = { screen = Screen.BACKUP },
                             onNewChat = newChat,
                             onOpen = { openChat(it, null) },
                             onOpenMessage = { chatId, messageId -> openChat(chatId, messageId) },
@@ -170,6 +175,9 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode) {
                         )
                     }
                     Screen.API_KEYS -> SettingsScreen(viewModel, speech, closePage)
+                    Screen.BACKUP -> pageState.SaveableStateProvider(Screen.BACKUP.name) {
+                        BackupScreen(onBack = closePage)
+                    }
                     Screen.MODEL_PICKER -> pageState.SaveableStateProvider(Screen.MODEL_PICKER.name) {
                         ModelPicker(
                             viewModel = viewModel,
