@@ -1,0 +1,183 @@
+# ChatDeck feature checklist
+
+This checklist tracks gaps from the [RikkaHub Android 3.3.4 audit](https://github.com/rikkahub/rikkahub/releases/tag/3.3.4) against ChatDeck at `848d1e0`. Check off a feature once it works through its normal entry point in the Android app. For provider-dependent features, verify with a supported provider and check how the app handles an unsupported model.
+
+Current implementation scope covers all 9 P0 and 30 P1 items. Priority labels identify those items below.
+
+ChatDeck already ships pinning, message search with snippets and jump-to-result, basic Markdown, retry, separate-chat forks, and Light, Dark, and System themes. The checklist covers extensions to those features where applicable. [ChatDeck README](README.md)
+
+## Chat and media
+
+### Attachments
+
+- [ ] **P0** Attach images from the gallery and send them to a vision-capable model.
+- [ ] **P1** Capture and crop camera photos before sending.
+- [ ] Attach audio and video for models that accept those formats.
+- [ ] **P0** Attach files through the Android picker and preview attachments before sending.
+- [ ] Draw a sketch and attach it to a message.
+- [ ] **P1** Extract text from PDF, DOCX, PPTX, and EPUB files for model context.
+- [ ] Run OCR on images using a configurable OCR model.
+- [ ] Offer to turn long pasted text into an attachment.
+
+### Voice
+
+- [ ] **P1** Dictate text into the composer.
+- [ ] Run a hands-free voice conversation, with an option to keep listening while the AI speaks.
+- [ ] **P1** Read individual replies aloud and optionally autoplay new replies.
+- [ ] Choose a voice and playback speed, with Android text-to-speech and configurable cloud speech providers.
+
+### Message editing and versions
+
+- [ ] **P0** Edit a sent user message and generate a new answer from that point in the conversation.
+- [ ] Edit an assistant reply, including its reasoning text when available.
+- [ ] **P0** Delete individual messages.
+- [ ] **P1** Keep regenerated replies as alternatives and switch between them inline.
+
+### Conversation organization
+
+- [ ] **P1** Create, rename, and delete chat folders, and move chats between them.
+- [ ] Move a chat to a different assistant.
+- [ ] Sort conversations by creation time or latest activity.
+- [ ] **P1** Select and delete multiple conversations at once.
+- [ ] Bookmark and unbookmark individual messages and browse them in one place.
+- [ ] **P1** Index local messages for full-text search with relevance, newest-first, and oldest-first sorting.
+- [ ] **P1** Filter chat and message search by assistant.
+- [ ] Show a message map that jumps to turns in a long conversation.
+
+### Composer and background work
+
+- [ ] **P0** Save a separate draft for each conversation and restore it after restart.
+- [ ] Save reusable quick messages and insert them into the composer.
+- [ ] **P1** Generate and regenerate chat titles using an AI model.
+- [ ] Generate suggested follow-up questions.
+- [ ] Queue messages while a reply is generating.
+- [ ] **P1** Show active background work in a task panel and surface reply progress in Android notifications.
+- [ ] Offer a floating quick-reply overlay during background generation.
+
+### Rich responses and sharing
+
+- [ ] **P1** Highlight code syntax and provide code wrapping, collapsing, and line numbers.
+- [ ] Render inline and block LaTeX math.
+- [ ] Render Mermaid diagrams.
+- [ ] Show color swatches for supported color values and highlight quotations in replies.
+- [ ] Open a message in a WebView preview.
+- [ ] **P1** Export an entire chat or selected messages as Markdown or an image.
+- [ ] **P1** Save or share exports, with options to include timestamps and reasoning.
+
+### Media creation and translation
+
+- [ ] Add a dedicated workspace for image and video generation.
+- [ ] Accept reference images and expose supported aspect ratios.
+- [ ] Keep a generation history with preview, save, share, and bulk deletion.
+- [ ] Translate individual chat messages.
+- [ ] Add a standalone translator with language selection, history, and copy/share actions.
+
+## Models, assistants, and tools
+
+### Custom providers and model management
+
+- [ ] **P0** Create custom providers, enable or disable providers, and edit their base URLs and API paths.
+- [ ] **P1** Set custom request headers and body fields.
+- [ ] **P0** Test provider connections independently of sending a chat message.
+- [ ] **P0** Edit model capabilities, input and output modalities, context limits, and provider-specific options.
+- [ ] **P1** Favorite and reorder models.
+- [ ] **P1** Search the model catalog with multiple keywords and refresh it manually.
+- [ ] Import provider configurations by QR code.
+
+### Provider-specific integrations
+
+- [ ] Add ChatGPT subscription sign-in and usage display.
+- [ ] Add Grok subscription sign-in and usage display.
+- [ ] Configure custom provider balance and quota queries.
+- [ ] Support Google Vertex AI authentication and Gemini Interactions.
+- [ ] Expose Anthropic prompt-cache controls.
+
+### Reusable assistants
+
+- [ ] **P1** Create reusable assistant profiles with their own model, system prompt, avatar, background, and tools.
+- [ ] **P1** Configure temperature, top-p, output limits, reasoning effort, and streaming per assistant.
+- [ ] **P1** Override assistant settings for an individual conversation.
+- [ ] Set separate models and prompts for title generation, follow-up suggestions, translation, OCR, and memory tasks.
+
+### Prompt customization
+
+- [ ] Save prompt templates and fill in variables when applying them.
+- [ ] Add lorebooks that inject selected context when configured triggers match.
+- [ ] Apply configurable regular expressions to input and output.
+- [ ] Import SillyTavern character cards.
+
+### Memory and context
+
+- [ ] Store persistent, editable memory with shared and per-assistant scopes.
+- [ ] Let an assistant search past conversations through a model tool.
+- [ ] Consolidate saved memory manually or automatically.
+- [ ] **P1** Show context usage against the active model's limit.
+- [ ] Compress long conversations manually or at a configurable threshold while preserving recent turns.
+- [ ] Show compression checkpoints in the conversation and its message map.
+
+### Web search and tool output
+
+- [ ] **P1** Run supported model-native web searches from a chat and display source citations.
+- [ ] Connect external web search providers such as Tavily, Exa, and Brave.
+- [ ] Configure a custom JavaScript search service.
+- [ ] **P1** Show tool calls, results, and elapsed time alongside the reply.
+- [ ] **P1** Show collapsible reasoning when the provider returns it.
+
+### MCP, skills, and Android tools
+
+- [ ] Connect to MCP servers with authentication and per-tool approval settings.
+- [ ] Install reusable assistant skills from ZIP or GitHub and enable them per assistant.
+- [ ] Provide assistant tools for JavaScript execution and chart display.
+- [ ] Provide assistant tools for clipboard, calendar, and screen-time access.
+- [ ] Add an optional Android UI interaction tool through Accessibility.
+
+### Linux and SSH workspaces
+
+- [ ] Create local Linux workspaces with a terminal, file manager, and editor.
+- [ ] Mount shared storage and run commands in the background.
+- [ ] Connect remote SSH workspaces, including through jump hosts.
+- [ ] Give assistants access to files in the selected workspace.
+
+## Data, settings, and Android integration
+
+### Backup, import, and recovery
+
+- [ ] **P0** Export and restore local ZIP backups.
+- [ ] Back up and restore through WebDAV.
+- [ ] Back up and restore through S3-compatible storage.
+- [ ] Offer backup reminders.
+- [ ] Import Chatbox conversation history.
+- [ ] Import DeepSeek conversation history.
+- [ ] Import Cherry Studio provider configurations.
+- [ ] Add Safe Mode recovery with settings export and import.
+- [ ] List uploaded files and support individual or bulk cleanup.
+
+### Usage stats and diagnostics
+
+- [ ] **P1** Show usage totals and trends by date range, model, and source.
+- [ ] **P1** Show per-message token counts, generation speed, and timing when available.
+- [ ] **P1** Provide a request log viewer.
+- [ ] Support a per-app network proxy and custom User-Agent.
+- [ ] Add configurable automatic request retry.
+
+### Appearance and controls
+
+- [ ] Support Material You wallpaper colors, custom palettes, and AMOLED black.
+- [ ] **P1** Choose or import a chat font and adjust text size.
+- [ ] Configure chat backgrounds and message bubble appearance.
+- [ ] Toggle avatars, timestamps, and model details in chats.
+- [ ] **P1** Choose whether to follow the reply or keep the prompt at the top after sending.
+- [ ] Offer volume-key scrolling, Enter-to-send, and configurable haptics.
+
+### Browser access and Android shortcuts
+
+- [ ] Serve the web interface on the local network with optional authentication.
+- [x] **P1** Receive content from the Android Share menu.
+- [ ] Translate selected text through Android's text action menu.
+- [ ] Add Android app shortcuts for translation and media creation.
+
+## Reference material
+
+- [RikkaHub 3.3.4 source](https://github.com/rikkahub/rikkahub/tree/3.3.4)
+- [RikkaHub release history](https://github.com/rikkahub/rikkahub/releases)
+- [RikkaHub documentation](https://docs.rikka-ai.com/)
