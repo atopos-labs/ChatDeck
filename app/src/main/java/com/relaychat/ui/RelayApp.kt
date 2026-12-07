@@ -55,7 +55,7 @@ import com.relaychat.AppearanceMode
 import com.relaychat.ChatViewModel
 import com.relaychat.data.GenerationPreferences
 
-private enum class Screen { CHAT, HISTORY, API_KEYS, MODEL_PICKER, BACKUP, APPEARANCE, ASSISTANTS }
+private enum class Screen { CHAT, HISTORY, API_KEYS, MODEL_PICKER, BACKUP, APPEARANCE, ASSISTANTS, REQUEST_ACTIVITY }
 
 @Composable
 fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearance: ChatAppearanceState) {
@@ -122,7 +122,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
         if (screen == Screen.MODEL_PICKER) branchMessageId = null
         screen = when (screen) {
             Screen.API_KEYS -> keysFrom
-            Screen.BACKUP, Screen.APPEARANCE -> Screen.HISTORY
+            Screen.BACKUP, Screen.APPEARANCE, Screen.REQUEST_ACTIVITY -> Screen.HISTORY
             Screen.ASSISTANTS -> assistantsFrom
             else -> Screen.CHAT
         }
@@ -203,6 +203,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                             onAppearance = { screen = Screen.APPEARANCE },
                             onAssistants = openAssistants,
                             onBackup = { screen = Screen.BACKUP },
+                            onRequestActivity = { screen = Screen.REQUEST_ACTIVITY },
                             onNewChat = newChat,
                             onOpen = { openChat(it, null) },
                             onOpenMessage = { chatId, messageId -> openChat(chatId, messageId) },
@@ -214,6 +215,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                         )
                     }
                     Screen.API_KEYS -> SettingsScreen(viewModel, speech, closePage)
+                    Screen.REQUEST_ACTIVITY -> RequestActivityScreen(onBack = closePage)
                     Screen.APPEARANCE -> Column {
                         PageHeader("Appearance", closePage)
                         ChatAppearanceSettings(chatAppearance) {

@@ -1,0 +1,87 @@
+package com.relaychat.data
+
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Only non-content request metadata belongs here. Token counts are null when unreported. */
+enum class RequestSource { CHAT, TITLE, TEST }
+enum class RequestStatus { SUCCESS, ERROR, CANCELLED }
+
+data class RequestActivity(
+    val timestampMs: Long = System.currentTimeMillis(),
+    val provider: String,
+    val model: String,
+    val source: RequestSource,
+    val status: RequestStatus,
+    val elapsedMs: Long,
+    val inputTokens: Long? = null,
+    val outputTokens: Long? = null
+)
+
+/** App-private, bounded history. Totals derived from it cover retained entries only. */
+class RequestActivityStore private constructor(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences("request_activity", Context.MODE_PRIVATE)
+    private val mutableEntries = MutableStateFlow(read())
+    val entries: StateFlow<List<RequestActivity>> = mutableEntries.asStateFlow()
+
+    @Synchronized
+    fun record(activity: RequestActivity) {
+        val clean = activity.copy(
+            provider = safeIdentity(activity.provider), model = safeIdentity(activity.model),
+            elapsedMs = activity.elapsedMs.coerceAtLeast(0),
+            inputTokens = activity.inputTokens?.takeIf { it >= 0 },
+            outputTokens = activity.outputTokens?.takeIf { it >= 0 }
+        )
+        val next = (listOf(clean) + mutableEntries.value).take(MAX_ENTRIES)
+        val array = JSONArray()
+        next.forEach { entry ->
+            array.put(JSONObject().apply {
+                put("timestamp", entry.timestampMs); put("provider", entry.provider); put("model", entry.model)
+                put("source", entry.source.name); put("status", entry.status.name); put("elapsed", entry.elapsedMs)
+                entry.inputTokens?.let { put("input", it) }; entry.outputTokens?.let { put("output", it) }
+            })
+        }
+        prefs.edit().putString("entries", array.toString()).apply()
+        mutableEntries.value = next
+    }
+
+    private fun read(): List<RequestActivity> = try {
+        val array = JSONArray(prefs.getString("entries", "[]"))
+        (0 until minOf(array.length(), MAX_ENTRIES)).mapNotNull { i ->
+            try {
+                val item = array.getJSONObject(i)
+                RequestActivity(item.getLong("timestamp"), safeIdentity(item.getString("provider")),
+                    safeIdentity(item.getString("model")), RequestSource.valueOf(item.getString("source")),
+                    RequestStatus.valueOf(item.getString("status")), item.getLong("elapsed").coerceAtLeast(0),
+                    if (item.has("input")) item.getLong("input").takeIf { it >= 0 } else null,
+                    if (item.has("output")) item.getLong("output").takeIf { it >= 0 } else null)
+            } catch (_: Exception) { null }
+        }
+    } catch (_: Exception) { emptyList() }
+
+    companion object {
+        const val MAX_ENTRIES = 1000
+        @Volatile private var instance: RequestActivityStore? = null
+        fun get(context: Context): RequestActivityStore = instance ?: synchronized(this) {
+            instance ?: RequestActivityStore(context).also { instance = it }
+        }
+        // Reject free-form strings, URLs and common credential prefixes rather than persisting them.
+        private fun safeIdentity(value: String): String = value.trim().takeIf {
+            it.length in 1..120 && it.matches(Regex("[A-Za-z0-9_.:/-]+")) &&
+                !it.contains("://") && !it.startsWith("sk-", true) && !it.startsWith("Bearer", true) &&
+                !it.contains("api_key", true)
+        } ?: "Unknown"
+    }
+}
+
+data class RequestUsage(val requests: Int, val inputTokens: Long, val outputTokens: Long,
+                        val unknownInput: Int, val unknownOutput: Int)
+
+fun requestUsage(entries: List<RequestActivity>): RequestUsage = RequestUsage(
+    entries.size, entries.sumOf { it.inputTokens ?: 0L }, entries.sumOf { it.outputTokens ?: 0L },
+    entries.count { it.inputTokens == null }, entries.count { it.outputTokens == null }
+)

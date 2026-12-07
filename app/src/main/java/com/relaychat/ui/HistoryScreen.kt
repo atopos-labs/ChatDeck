@@ -79,6 +79,7 @@ fun HistoryScreen(
     onAppearance: () -> Unit,
     onAssistants: () -> Unit,
     onBackup: () -> Unit,
+    onRequestActivity: () -> Unit,
     onNewChat: () -> Unit,
     onOpen: (String) -> Unit,
     onOpenMessage: (String, String) -> Unit,
@@ -103,6 +104,7 @@ fun HistoryScreen(
     var confirmBulk by remember { mutableStateOf(false) }
     var sortCreated by rememberSaveable { mutableStateOf(false) }
     var folderMenu by remember { mutableStateOf(false) }
+    var historyActions by remember { mutableStateOf(false) }
     var assistantFilter by rememberSaveable { mutableStateOf<String?>(null) }
     val assistantId = assistantFilter?.takeUnless(String::isEmpty)
     val assistantsById = remember(assistants) { assistants.associateBy { it.id } }
@@ -142,6 +144,15 @@ fun HistoryScreen(
         PageHeader("Chats", onBack) {
             TextButton(onClick = onSettings, modifier = Modifier.heightIn(min = 48.dp)) {
                 ActionLabel(GlyphShape.KEY, "Providers")
+            }
+            Box {
+                GlyphButton(GlyphShape.MORE, "Chat tools", { historyActions = true })
+                DropdownMenu(expanded = historyActions, onDismissRequest = { historyActions = false }) {
+                    DropdownMenuItem(text = { Text("Usage and requests") }, onClick = {
+                        historyActions = false
+                        onRequestActivity()
+                    })
+                }
             }
         }
         Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {

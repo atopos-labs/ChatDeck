@@ -38,6 +38,10 @@ import com.relaychat.data.ReplyMetadata
 import com.relaychat.data.ReplySource
 import com.relaychat.data.ReplyTool
 import com.relaychat.data.ReplyUsage
+import com.relaychat.data.RequestActivity
+import com.relaychat.data.RequestActivityStore
+import com.relaychat.data.RequestSource
+import com.relaychat.data.RequestStatus
 import com.relaychat.data.Role
 import com.relaychat.data.decodeAttachments
 import com.relaychat.data.encodeAttachments
@@ -96,7 +100,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     private val api = ChatApi()
     private val vault = KeyVault(application)
     private val attachmentStore = AttachmentStore(application)
-    internal val providerSettings = ProviderConfiguration(vault, api)
+    private val requestActivity = RequestActivityStore.get(application)
+    internal val providerSettings = ProviderConfiguration(vault, api, requestActivity)
     private val preferences = application.relayPreferences
     private val appName = application.getString(R.string.app_name)
 
@@ -638,6 +643,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         if (!ready || busy || generatingTitleFor != null) return
         generatingTitleFor = id
         viewModelScope.launch {
+            var requestedModel: ChatModel? = null
+            var usage: ReplyUsage? = null
+            var status = RequestStatus.ERROR
+            val started = SystemClock.elapsedRealtime()
             try {
                 val chat = dao.conversation(id) ?: return@launch
                 val model = modelFor(chat)?.takeIf(::canUse)
@@ -657,13 +666,22 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 val titleModel = model.copy(settings = model.settings.copy(maxOutputTokens = outputLimit))
                 val connection = providerSettings.connection(model.provider)
                 val answer = StringBuilder()
-                api.stream(titleModel, connection.key, listOf(ChatTurn(Role.USER, instruction)), connection.options)
-                    .collect { chunk -> answer.append(chunk.take((512 - answer.length).coerceAtLeast(0))) }
+                requestedModel = model
+                api.streamEvents(titleModel, connection.key, listOf(ChatTurn(Role.USER, instruction)), connection.options)
+                    .collect { event ->
+                        when (event) {
+                            is ChatStreamEvent.TextDelta -> answer.append(event.text.take((512 - answer.length).coerceAtLeast(0)))
+                            is ChatStreamEvent.Usage -> usage = usage?.updatedWith(event.usage) ?: event.usage
+                            else -> Unit
+                        }
+                    }
                 val title = answer.lineSequence().firstOrNull(String::isNotBlank)
                     ?.trim()?.trim('"', '\'', '`', '#', '*', ' ')?.take(80)?.trimEnd()
                     ?.takeIf(String::isNotBlank) ?: throw ChatFailure("The model did not return a usable title.")
                 if (dao.renameIfCurrent(id, chat.title, title) == 0) notice = "The chat changed while its title was generating."
+                status = RequestStatus.SUCCESS
             } catch (cancelled: CancellationException) {
+                status = RequestStatus.CANCELLED
                 throw cancelled
             } catch (failure: ChatFailure) {
                 notice = failure.message
@@ -671,6 +689,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 notice = "Could not generate a chat title."
             } finally {
                 generatingTitleFor = null
+                requestedModel?.let { recordRequest(it, RequestSource.TITLE, status, started, usage) }
             }
         }
     }
@@ -906,7 +925,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             status = MessageStatus.FAILED
             error = "$appName couldn’t finish this reply. You can retry."
         } finally {
-            val metadata = progress.metadata(SystemClock.elapsedRealtime()).encode()
+            val details = progress.metadata(SystemClock.elapsedRealtime())
+            val metadata = details.encode()
             withContext(NonCancellable) {
                 val text = progress.content.toString()
                 val completed = reply.message.copy(text = text, status = status, error = error, replyMetadata = metadata)
@@ -918,7 +938,24 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     _completedReplies.tryEmit(CompletedReply(reply.chat.id, reply.message.id, text))
                 }
             }
+            progress.startedAt?.let { started ->
+                val outcome = when (status) {
+                    MessageStatus.COMPLETE -> RequestStatus.SUCCESS
+                    MessageStatus.STOPPED -> RequestStatus.CANCELLED
+                    else -> RequestStatus.ERROR
+                }
+                recordRequest(reply.settings.model, RequestSource.CHAT, outcome, started, details.usage)
+            }
         }
+    }
+
+    private suspend fun recordRequest(model: ChatModel, source: RequestSource, status: RequestStatus, started: Long, usage: ReplyUsage?) {
+        val entry = RequestActivity(
+            provider = model.provider.name, model = model.id, source = source, status = status,
+            elapsedMs = SystemClock.elapsedRealtime() - started,
+            inputTokens = usage?.inputTokens, outputTokens = usage?.outputTokens
+        )
+        withContext(NonCancellable + Dispatchers.IO) { runCatching { requestActivity.record(entry) } }
     }
 
     private fun requestTurns(model: ChatModel, history: List<Message>): List<ChatTurn> {

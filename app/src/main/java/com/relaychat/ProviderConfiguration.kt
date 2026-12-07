@@ -1,5 +1,6 @@
 package com.relaychat
 
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -10,6 +11,10 @@ import com.relaychat.data.KeyVault
 import com.relaychat.data.ModelSettings
 import com.relaychat.data.Provider
 import com.relaychat.data.ProviderProfile
+import com.relaychat.data.RequestActivity
+import com.relaychat.data.RequestActivityStore
+import com.relaychat.data.RequestSource
+import com.relaychat.data.RequestStatus
 import com.relaychat.data.StoredRequestOptions
 import com.relaychat.data.defaultModelSettings
 import com.relaychat.data.parseHeaders
@@ -19,9 +24,14 @@ import com.relaychat.network.ChatFailure
 import com.relaychat.network.ChatRequestOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
-internal class ProviderConfiguration(private val vault: KeyVault, private val api: ChatApi) {
+internal class ProviderConfiguration(
+    private val vault: KeyVault,
+    private val api: ChatApi,
+    private val requestActivity: RequestActivityStore
+) {
     var customProviders by mutableStateOf(emptyList<CustomProvider>())
         private set
     private var customWithKeys by mutableStateOf(emptySet<String>())
@@ -79,14 +89,30 @@ internal class ProviderConfiguration(private val vault: KeyVault, private val ap
 
     suspend fun testCustom(provider: CustomProvider, key: String, headers: String, body: String) {
         val record = withContext(Dispatchers.IO) { customDraft(provider, key, headers, body) }
-        api.testConnection(record.provider, record.key, requestOptions(record))
+        checkConnection(record.provider, record.key, requestOptions(record))
     }
 
     suspend fun testBuiltIn(provider: Provider, input: String) {
         val key = input.trim()
         require(key.length <= 4096 && key.all { it in '!'..'~' }) { "Enter a valid API key without spaces." }
         val credentials = if (key.isEmpty()) connection(provider) else ProviderConnection(key, builtInOptions(provider))
-        api.testConnection(provider, credentials.key, credentials.options)
+        checkConnection(provider, credentials.key, credentials.options)
+    }
+
+    private suspend fun checkConnection(provider: ProviderProfile, key: String?, options: ChatRequestOptions?) {
+        val started = SystemClock.elapsedRealtime()
+        var status = RequestStatus.ERROR
+        try {
+            api.testConnection(provider, key, options)
+            status = RequestStatus.SUCCESS
+        } catch (cancelled: CancellationException) {
+            status = RequestStatus.CANCELLED
+            throw cancelled
+        } finally {
+            val activity = RequestActivity(provider = provider.name, model = "Catalog", source = RequestSource.TEST,
+                status = status, elapsedMs = SystemClock.elapsedRealtime() - started)
+            withContext(NonCancellable + Dispatchers.IO) { runCatching { requestActivity.record(activity) } }
+        }
     }
 
     suspend fun editBuiltInOptions(provider: Provider): StoredRequestOptions =
