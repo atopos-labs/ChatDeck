@@ -163,10 +163,10 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 ### Appearance and controls
 
 - [ ] Support Material You wallpaper colors, custom palettes, and AMOLED black.
-- [ ] **P1** Choose or import a chat font and adjust text size.
+- [x] **P1** Choose or import a chat font and adjust text size.
 - [ ] Configure chat backgrounds and message bubble appearance.
 - [ ] Toggle avatars, timestamps, and model details in chats.
-- [ ] **P1** Choose whether to follow the reply or keep the prompt at the top after sending.
+- [x] **P1** Choose whether to follow the reply or keep the prompt at the top after sending.
 - [ ] Offer volume-key scrolling, Enter-to-send, and configurable haptics.
 
 ### Browser access and Android shortcuts
