@@ -80,6 +80,7 @@ fun HistoryScreen(
     onAssistants: () -> Unit,
     onBackup: () -> Unit,
     onRequestActivity: () -> Unit,
+    onActiveTasks: () -> Unit,
     onNewChat: () -> Unit,
     onOpen: (String) -> Unit,
     onOpenMessage: (String, String) -> Unit,
@@ -151,6 +152,10 @@ fun HistoryScreen(
                     DropdownMenuItem(text = { Text("Usage and requests") }, onClick = {
                         historyActions = false
                         onRequestActivity()
+                    })
+                    DropdownMenuItem(text = { Text("Active tasks") }, onClick = {
+                        historyActions = false
+                        onActiveTasks()
                     })
                 }
             }

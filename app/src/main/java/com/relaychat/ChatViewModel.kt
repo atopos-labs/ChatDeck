@@ -870,11 +870,14 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     ) {
         busy = true
         val previousId = selectedId.value
+        val context = getApplication<Application>()
         replyJob = viewModelScope.launch {
+            var notifying = false
             try {
                 val reply = database.withTransaction { prepare() }
                 onPrepared()
                 if (selectedId.value == previousId) select(reply.chat.id)
+                notifying = ReplyNotificationProgress.start(context)
                 canStop = true
                 generate(reply)
             } catch (failure: CancellationException) {
@@ -884,6 +887,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             } catch (_: Exception) {
                 notice = "$appName couldn’t save this chat. Try again."
             } finally {
+                if (notifying) ReplyNotificationProgress.stop(context)
                 canStop = false
                 busy = false
                 liveReply = null
@@ -906,6 +910,9 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             progress.startedAt = SystemClock.elapsedRealtime()
             api.streamEvents(model, connection.key, turns, options).collect { event ->
                 val now = SystemClock.elapsedRealtime()
+                if (event is ChatStreamEvent.TextDelta && progress.content.isEmpty()) {
+                    ReplyNotificationProgress.update(getApplication<Application>())
+                }
                 progress.consume(event, now)
                 val text = progress.content.toString()
                 val metadata = progress.metadata(now)
