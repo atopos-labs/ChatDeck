@@ -2,6 +2,7 @@
 
 import android.content.Context
 import org.json.JSONArray
+import java.io.IOException
 
 /** Ordered model IDs scoped by a stable provider identity, independent of display names. */
 class ModelFavorites(context: Context) {
@@ -17,9 +18,13 @@ class ModelFavorites(context: Context) {
         }
     }
 
-    fun save(providerIdentity: String, modelIds: List<String>) {
-        val array = JSONArray()
-        modelIds.filter(String::isNotBlank).distinct().forEach(array::put)
-        preferences.edit().putString(providerIdentity, array.toString()).apply()
+    fun save(updates: Map<String, List<String>>) {
+        val editor = preferences.edit()
+        for ((providerIdentity, modelIds) in updates) {
+            val array = JSONArray()
+            modelIds.filter(String::isNotBlank).distinct().forEach(array::put)
+            editor.putString(providerIdentity, array.toString())
+        }
+        if (!editor.commit()) throw IOException("Could not save model favorites.")
     }
 }

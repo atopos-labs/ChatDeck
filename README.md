@@ -17,7 +17,7 @@ The provider preset supplies the API endpoint. Qwen uses Alibaba Model Studio’
 2. Open ChatDeck and tap **Add API key**, or open **Menu → Settings → Providers**. Choose a provider and paste its API key.
 3. Tap the model control, select a model, then tap **Use model**. Use **Enter model ID** for a model missing from the list. Open **Menu → Settings → Models** to edit model capabilities and favorites. API requests are billed according to your provider account.
 4. Tap **Try another model** under a reply to answer the same prompt in a separate chat. The branch icon next to a prompt opens the same picker.
-5. Open **Menu → Settings → Appearance** to choose Light, Dark, or System. System follows Android’s theme setting.
+5. Open **Menu → Settings → Appearance** to choose a theme, font, or chat text size. Chat text defaults to 60% of the previous default size. Tap **Save** to apply changes.
 6. Open the top-left **Menu** to browse chat history or **Search chats and messages**. Tap a message snippet to jump to that message.
 7. In the chat drawer, open a chat’s menu and tap **Pin chat** to keep it at the top. Use **Unpin chat** from the same menu to return it to the recent list.
 8. Open **Menu → Settings → Back up & restore** to save a ZIP backup or restore one with Android’s document picker. Backups include chats, messages, reply versions and response details, assistants, saved attachments, timestamps, custom-provider references, and folders. Restores add missing chats and never overwrite a chat or assistant already on the device; API keys, provider profiles, request headers, and request logs are not included.

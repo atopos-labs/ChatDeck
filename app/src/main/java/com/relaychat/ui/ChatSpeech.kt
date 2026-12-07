@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -21,15 +22,30 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.util.Locale
 import java.util.UUID
+
+internal data class SpeechPreferences(val autoRead: Boolean, val rate: Float, val voice: String)
 
 /** Own once at the app level so playback and preferences survive screen navigation. */
 class ChatSpeechController(private val context: Context) {
     private val preferences = context.getSharedPreferences("speech", Context.MODE_PRIVATE)
-    var autoRead by mutableStateOf(preferences.getBoolean("auto_read", false)); private set
-    var rate by mutableFloatStateOf(preferences.getFloat("rate", 1f).coerceIn(0.5f, 2f)); private set
-    var voiceName by mutableStateOf(preferences.getString("voice", "") ?: ""); private set
+    internal var settings by mutableStateOf(
+        SpeechPreferences(
+            preferences.getBoolean("auto_read", false),
+            preferences.getFloat("rate", 1f).coerceIn(0.5f, 2f),
+            preferences.getString("voice", "").orEmpty()
+        )
+    )
+        private set
+    val autoRead: Boolean get() = settings.autoRead
     var voices by mutableStateOf<List<Pair<String, String>>>(emptyList()); private set
     var error by mutableStateOf<String?>(null); private set
     var speakingMessageId by mutableStateOf<String?>(null); private set
@@ -74,9 +90,14 @@ class ChatSpeechController(private val context: Context) {
         }
     }
 
-    fun changeAutoRead(value: Boolean) { autoRead = value; preferences.edit().putBoolean("auto_read", value).apply() }
-    fun changeRate(value: Float) { rate = value.coerceIn(0.5f, 2f); preferences.edit().putFloat("rate", rate).apply() }
-    fun changeVoice(value: String) { voiceName = value; preferences.edit().putString("voice", value).apply() }
+    internal suspend fun save(next: SpeechPreferences) = withContext(NonCancellable) {
+        val committed = withContext(Dispatchers.IO) {
+            preferences.edit().putBoolean("auto_read", next.autoRead).putFloat("rate", next.rate)
+                .putString("voice", next.voice).commit()
+        }
+        if (!committed) throw IOException("Could not save speech settings.")
+        settings = next
+    }
     fun clearError() { error = null }
     fun stop() { utteranceId = null; speakingMessageId = null; engine?.stop() }
     fun dispose() { disposed = true; stop(); engine?.shutdown(); engine = null }
@@ -88,11 +109,11 @@ class ChatSpeechController(private val context: Context) {
         stop()
         error = null
         // A removed voice falls back to the engine default rather than silently failing.
-        if (voiceName.isNotEmpty()) {
-            val voice = tts.voices?.firstOrNull { it.name == voiceName && !it.isNetworkConnectionRequired }
+        if (settings.voice.isNotEmpty()) {
+            val voice = tts.voices?.firstOrNull { it.name == settings.voice && !it.isNetworkConnectionRequired }
             if (voice != null) tts.voice = voice else { error = "Selected voice is unavailable; using the default voice."; tts.language = Locale.getDefault() }
         } else tts.language = Locale.getDefault()
-        tts.setSpeechRate(rate)
+        tts.setSpeechRate(settings.rate)
         val max = (TextToSpeech.getMaxSpeechInputLength() - 1).coerceAtLeast(1)
         val chunks = text.chunked(max)
         val lastId = UUID.randomUUID().toString()
@@ -152,29 +173,56 @@ fun DictationButton(draft: String, onDraft: (String) -> Unit, enabled: Boolean =
 }
 
 @Composable
-fun SpeechSettings(controller: ChatSpeechController) {
+internal fun SpeechSettings(controller: ChatSpeechController, onBack: () -> Unit) {
+    val saved = controller.settings
+    val scope = rememberCoroutineScope()
+    var autoRead by rememberSaveable { mutableStateOf(saved.autoRead) }
+    var rate by rememberSaveable { mutableFloatStateOf(saved.rate) }
+    var voice by rememberSaveable { mutableStateOf(saved.voice) }
     var expanded by remember { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    var saving by remember { mutableStateOf(false) }
+    var saveError by remember { mutableStateOf(false) }
+    val draft = SpeechPreferences(autoRead, rate, voice)
+    SettingsForm("Speech", onBack, changed = draft != saved, saving = saving, onSave = {
+        saving = true
+        saveError = false
+        scope.launch {
+            try {
+                controller.save(draft)
+                ensureActive()
+                onBack()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: IOException) {
+                saveError = true
+            } finally {
+                saving = false
+            }
+        }
+    }) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                .toggleable(controller.autoRead, role = Role.Checkbox, onValueChange = controller::changeAutoRead),
+                .toggleable(autoRead, enabled = !saving, role = Role.Checkbox, onValueChange = { autoRead = it }),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Checkbox(checked = controller.autoRead, onCheckedChange = null)
+            Checkbox(checked = autoRead, onCheckedChange = null, enabled = !saving)
             Text("Automatically read new replies")
         }
-        Text("Speech rate: ${String.format(Locale.ROOT, "%.1f", controller.rate)}x")
-        Slider(value = controller.rate, onValueChange = controller::changeRate, valueRange = 0.5f..2f)
+        Text("Speech rate: ${String.format(Locale.ROOT, "%.1f", rate)}x")
+        Slider(value = rate, onValueChange = { rate = it }, valueRange = 0.5f..2f, enabled = !saving)
         Box {
-            TextButton(onClick = { expanded = true }) { Text(controller.voices.firstOrNull { it.first == controller.voiceName }?.second ?: "Default voice") }
+            TextButton(onClick = { expanded = true }, enabled = !saving) {
+                Text(controller.voices.firstOrNull { it.first == voice }?.second ?: "Default voice")
+            }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                DropdownMenuItem(text = { Text("Default voice") }, onClick = { controller.changeVoice(""); expanded = false })
+                DropdownMenuItem(text = { Text("Default voice") }, onClick = { voice = ""; expanded = false })
                 controller.voices.forEach { (name, label) ->
-                    DropdownMenuItem(text = { Text(label) }, onClick = { controller.changeVoice(name); expanded = false })
+                    DropdownMenuItem(text = { Text(label) }, onClick = { voice = name; expanded = false })
                 }
             }
         }
+        if (saveError) Text("Could not save speech settings.", color = MaterialTheme.colorScheme.error)
         controller.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
 }

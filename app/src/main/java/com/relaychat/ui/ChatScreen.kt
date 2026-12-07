@@ -410,6 +410,14 @@ private fun Composer(
 ) {
     val colors = MaterialTheme.colorScheme
     val font = remember(appearance.font, appearance.fontPath) { appearance.fontFamily() }
+    val composerStyle = MaterialTheme.typography.bodyMedium.let { style ->
+        style.copy(
+            color = colors.onSurface,
+            fontFamily = font,
+            fontSize = (14f * appearance.textScale).sp,
+            lineHeight = style.lineHeight * appearance.textScale
+        )
+    }
     var focused by remember { mutableStateOf(false) }
     Column {
         HorizontalDivider(color = colors.outlineVariant)
@@ -447,9 +455,7 @@ private fun Composer(
                     onValueChange = onDraft,
                     modifier = Modifier.weight(1f).onFocusChanged { focused = it.hasFocus }
                         .semantics { contentDescription = "Message" },
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                        color = colors.onSurface, fontFamily = font, fontSize = (14f * appearance.textScale).sp
-                    ),
+                    textStyle = composerStyle,
                     cursorBrush = SolidColor(colors.primary),
                     keyboardOptions = if (privateSession == null) KeyboardOptions.Default else KeyboardOptions(autoCorrectEnabled = false),
                     maxLines = 5,
@@ -458,7 +464,7 @@ private fun Composer(
                             if (draft.isEmpty()) {
                                 Text(
                                     stringResource(R.string.message_placeholder),
-                                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium
+                                    color = colors.onSurfaceVariant, style = composerStyle
                                 )
                             }
                             field()
@@ -626,7 +632,13 @@ private fun MessageItem(
                             Text(
                                 text, Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
                                 color = colors.onPrimaryContainer,
-                                style = MaterialTheme.typography.bodyLarge.copy(fontFamily = font, fontSize = (17f * appearance.textScale).sp)
+                                style = MaterialTheme.typography.bodyLarge.let { style ->
+                                    style.copy(
+                                        fontFamily = font,
+                                        fontSize = style.fontSize * appearance.textScale,
+                                        lineHeight = style.lineHeight * appearance.textScale
+                                    )
+                                }
                             )
                         }
                         if (files.isNotEmpty()) AttachmentList(files, store = attachmentStore)
@@ -646,8 +658,8 @@ private fun MessageItem(
             Text(stringResource(R.string.app_name), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
         }
         Spacer(Modifier.height(7.dp))
-        ReplyReasoning(message.id, metadata.reasoning)
-        if (answer.isNotEmpty()) MarkdownWithCodeBlocks(answer) { Markdown(it, appearance) }
+        ReplyReasoning(message.id, metadata.reasoning, appearance.textScale)
+        if (answer.isNotEmpty()) MarkdownWithCodeBlocks(answer, appearance.textScale) { Markdown(it, appearance) }
         when (message.status) {
             MessageStatus.STREAMING -> ReplyDots("Waiting for reply")
             MessageStatus.STOPPED -> Text(

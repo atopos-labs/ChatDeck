@@ -3,12 +3,14 @@ package com.relaychat.ui
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -66,6 +68,30 @@ private val popularProviders = Provider.entries.filter {
 internal val liveProviders = uncensoredProviders + popularProviders + otherProviders
 private val topKeyProviders = listOf(Provider.OPENAI, Provider.ANTHROPIC, Provider.GEMINI)
 private val keyProviders = topKeyProviders + liveProviders.filterNot { it in topKeyProviders }
+
+@Composable
+internal fun SettingsForm(
+    title: String,
+    onBack: () -> Unit,
+    changed: Boolean,
+    saving: Boolean,
+    onSave: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    BackHandler(saving) {}
+    Column(Modifier.fillMaxSize()) {
+        PageHeader(title, onBack = { if (!saving) onBack() }) {
+            TextButton(onClick = onSave, enabled = changed && !saving) {
+                Text(if (saving) "Saving…" else "Save")
+            }
+        }
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            content = content
+        )
+    }
+}
 
 @Composable
 fun SettingsScreen(
@@ -229,7 +255,7 @@ fun ProviderSettingsScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
             text = { Text("Add a key again to send new messages to this provider.") },
             confirmButton = {
                 TextButton(onClick = { viewModel.removeKey(provider); removal = null }) {
-                    Text("Remove key", color = colors.error)
+                    Text("Save removal", color = colors.error)
                 }
             },
             dismissButton = { TextButton(onClick = { removal = null }) { Text("Cancel") } }

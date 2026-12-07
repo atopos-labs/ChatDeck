@@ -34,8 +34,9 @@ class MainActivity : ComponentActivity() {
         }
         val systemBars = WindowCompat.getInsetsController(window, window.decorView)
         setContent {
-            val appearance by chatViewModel.appearance.collectAsStateWithLifecycle()
+            val previousTheme by chatViewModel.legacyTheme.collectAsStateWithLifecycle()
             val chatAppearance = rememberChatAppearance()
+            val appearance = chatAppearance.value.theme ?: previousTheme
             val dark = when (appearance) {
                 AppearanceMode.LIGHT -> false
                 AppearanceMode.DARK -> true

@@ -41,6 +41,7 @@ import com.relaychat.data.MAX_REQUEST_OPTIONS_BYTES
 import com.relaychat.data.ModelCapability
 import com.relaychat.data.ModelModality
 import com.relaychat.data.ModelSettings
+import com.relaychat.data.defaultModelSettings
 import com.relaychat.data.Provider
 import com.relaychat.data.credentialScope
 import com.relaychat.network.ChatFailure
@@ -233,7 +234,9 @@ internal fun BuiltInOptionsDialog(viewModel: ChatViewModel, provider: Provider, 
 
 @Composable
 internal fun ModelSettingsDialog(viewModel: ChatViewModel, model: ChatModel, onClose: () -> Unit) {
-    val original = viewModel.resolveModel(model).settings
+    val resolved = viewModel.resolveModel(model)
+    val original = resolved.settings
+    val defaults = defaultModelSettings(resolved.provider, resolved.id)
     val hasOverride = viewModel.providerSettings.override(model) != null
     var input by remember { mutableStateOf(original.inputModalities) }
     var output by remember { mutableStateOf(original.outputModalities) }
@@ -267,10 +270,18 @@ internal fun ModelSettingsDialog(viewModel: ChatViewModel, model: ChatModel, onC
                     "Model fields override provider fields with the same name.",
                     style = MaterialTheme.typography.bodySmall
                 )
-                if (hasOverride) {
+                if (hasOverride || options != defaults) {
                     TextButton(
                         enabled = !saving,
-                        onClick = { viewModel.saveModelSettings(model, null, onClose) { error = it } }
+                        onClick = {
+                            input = defaults.inputModalities
+                            output = defaults.outputModalities
+                            capabilities = defaults.capabilities
+                            context = defaults.contextTokens?.toString().orEmpty()
+                            limit = defaults.maxOutputTokens?.toString().orEmpty()
+                            body = defaults.requestBody
+                            error = null
+                        }
                     ) { Text("Restore defaults") }
                 }
                 error?.let { SettingsError(it) }
@@ -279,7 +290,7 @@ internal fun ModelSettingsDialog(viewModel: ChatViewModel, model: ChatModel, onC
         confirmButton = {
             Button(
                 enabled = !saving,
-                onClick = { viewModel.saveModelSettings(model, options, onClose) { error = it } }
+                onClick = { viewModel.saveModelSettings(model, options.takeUnless { it == defaults }, onClose) { error = it } }
             ) { Text(if (saving) "Saving…" else "Save settings") }
         },
         dismissButton = { TextButton(enabled = !saving, onClick = onClose) { Text("Cancel") } }

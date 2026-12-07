@@ -37,7 +37,7 @@ import com.relaychat.data.ReplySource
 import java.text.NumberFormat
 
 @Composable
-internal fun ReplyReasoning(id: String, reasoning: String?) {
+internal fun ReplyReasoning(id: String, reasoning: String?, textScale: Float) {
     if (reasoning.isNullOrBlank()) return
     var expanded by rememberSaveable(id) { mutableStateOf(false) }
     Column {
@@ -46,7 +46,11 @@ internal fun ReplyReasoning(id: String, reasoning: String?) {
         }
         if (expanded) Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small) {
             SelectionContainer {
-                Text(reasoning, Modifier.fillMaxWidth().padding(12.dp), style = MaterialTheme.typography.bodyMedium)
+                val style = MaterialTheme.typography.bodyMedium
+                Text(
+                    reasoning, Modifier.fillMaxWidth().padding(12.dp),
+                    style = style.copy(fontSize = style.fontSize * textScale, lineHeight = style.lineHeight * textScale)
+                )
             }
         }
     }

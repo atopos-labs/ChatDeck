@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,11 +17,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
@@ -31,12 +26,10 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -56,7 +49,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -313,18 +305,8 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                 onStop = viewModel::stop,
                 onBack = closePage
             )
-            Screen.APPEARANCE -> Column {
-                PageHeader("Appearance", closePage)
-                ChatAppearanceSettings(chatAppearance) {
-                    ThemeChoices(appearance, viewModel::setAppearance)
-                }
-            }
-            Screen.SPEECH -> Column {
-                PageHeader("Speech", closePage)
-                Column(Modifier.verticalScroll(rememberScrollState()).padding(18.dp)) {
-                    SpeechSettings(speech)
-                }
-            }
+            Screen.APPEARANCE -> ChatAppearanceSettings(chatAppearance, appearance, closePage)
+            Screen.SPEECH -> SpeechSettings(speech, closePage)
             Screen.ASSISTANTS -> pageState.SaveableStateProvider(Screen.ASSISTANTS.name) {
                 AssistantsScreen(assistants, viewModel, closePage, openKeys)
             }
@@ -359,10 +341,9 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                 else GenerationPreferences.decode(chat?.assistantOverrides),
                 assistant = assistant,
                 modelOverride = privateSession?.modelOverride ?: chat?.assistantModelOverride ?: viewModel.hasDraftModelOverride,
-                onResetModel = { viewModel.resetAssistantModel(selectedId) },
                 onDismiss = { showChatSettings(false) },
-                onSave = { overrides ->
-                    viewModel.saveChatOverrides(selectedId, overrides)
+                onSave = { overrides, resetModel ->
+                    viewModel.saveChatOverrides(selectedId, overrides, resetModel)
                     showChatSettings(false)
                 }
             )
@@ -421,25 +402,6 @@ private fun RelayLayout(
                         bottom = if (drawer.isOpen) 56.dp else 0.dp
                     )
             )
-        }
-    }
-}
-
-@Composable
-private fun ThemeChoices(selected: AppearanceMode, onSelect: (AppearanceMode) -> Unit) {
-    Text("Theme", style = MaterialTheme.typography.titleMedium)
-    Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.SpaceBetween) {
-        AppearanceMode.entries.forEach { option ->
-            val label = option.name.lowercase().replaceFirstChar { it.uppercase() }
-            Row(
-                Modifier.heightIn(min = 48.dp)
-                    .selectable(option == selected, role = Role.RadioButton, onClick = { onSelect(option) }),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                RadioButton(selected = option == selected, onClick = null)
-                Spacer(Modifier.width(6.dp))
-                Text(label)
-            }
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.relaychat.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,8 +30,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,6 +50,10 @@ import com.relaychat.data.Provider
 import com.relaychat.data.ModelFavorites
 import com.relaychat.data.ProviderProfile
 import com.relaychat.data.normalizeModelId
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
 
 @Composable
 fun ModelPicker(
@@ -72,11 +79,19 @@ fun ModelPicker(
     var editingModel by remember(providerName) { mutableStateOf<ChatModel?>(null) }
     val context = LocalContext.current
     val favoritesStore = remember { ModelFavorites(context) }
-    var favoriteIds by remember(providerName) { mutableStateOf(favoritesStore.load(provider.name)) }
+    val scope = rememberCoroutineScope()
+    var pendingFavorites by remember { mutableStateOf(emptyMap<String, List<String>>()) }
+    var favoritesRevision by remember { mutableIntStateOf(0) }
+    var savingFavorites by remember { mutableStateOf(false) }
+    var favoritesError by remember { mutableStateOf(false) }
+    val savedFavorites = remember(provider.name, favoritesRevision) { favoritesStore.load(provider.name) }
+    val favoriteIds = pendingFavorites[provider.name] ?: savedFavorites
     fun updateFavorites(ids: List<String>) {
-        favoriteIds = ids
-        favoritesStore.save(provider.name, ids)
+        pendingFavorites = if (ids == savedFavorites) pendingFavorites - provider.name
+        else pendingFavorites + (provider.name to ids)
+        favoritesError = false
     }
+    BackHandler(savingFavorites) {}
     val connected = provider in viewModel.configured
     val loading = provider in viewModel.loadingModels
     val modelError = viewModel.modelErrors[provider]
@@ -106,9 +121,9 @@ fun ModelPicker(
             branching -> "Try another model"
             else -> "Choose a model"
         }
-        PageHeader(title, onDismiss) {
+        PageHeader(title, onBack = { if (!savingFavorites) onDismiss() }) {
             if (!managing && choice != null) {
-                TextButton(onClick = { editingModel = choice }) { Text("Model settings") }
+                TextButton(onClick = { editingModel = choice }, enabled = !savingFavorites) { Text("Model settings") }
             }
         }
         LazyColumn(
@@ -189,6 +204,7 @@ fun ModelPicker(
                                 model, model.id == choice?.id, favoriteIndex >= 0,
                                 canMoveUp = visibleIndex > 0,
                                 canMoveDown = visibleIndex >= 0 && visibleIndex < visibleFavorites.lastIndex,
+                                canEditFavorites = !savingFavorites,
                                 onFavorite = {
                                     updateFavorites(if (favoriteIndex >= 0) favoriteIds - model.id else favoriteIds + model.id)
                                 },
@@ -214,6 +230,31 @@ fun ModelPicker(
                 }
             }
         }
+        if (pendingFavorites.isNotEmpty()) {
+            TextButton(
+                onClick = {
+                    val edits = pendingFavorites
+                    savingFavorites = true
+                    favoritesError = false
+                    scope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { favoritesStore.save(edits) }
+                            favoritesRevision++
+                            pendingFavorites = emptyMap()
+                        } catch (_: IOException) {
+                            favoritesError = true
+                        } finally {
+                            savingFavorites = false
+                        }
+                    }
+                },
+                enabled = !savingFavorites,
+                modifier = Modifier.align(Alignment.End).padding(horizontal = 18.dp)
+            ) { Text(if (savingFavorites) "Saving…" else "Save favorites") }
+        }
+        if (favoritesError) {
+            Text("Could not save model favorites.", Modifier.padding(horizontal = 18.dp), color = colors.error)
+        }
         val needsKey = !connected
         Button(
             onClick = {
@@ -221,7 +262,7 @@ fun ModelPicker(
                 else if (managing) editingModel = choice
                 else choice?.let { onSelect?.invoke(it) }
             },
-            enabled = needsKey || choice != null,
+            enabled = !savingFavorites && (needsKey || choice != null),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp).heightIn(min = 48.dp),
             shape = RoundedCornerShape(11.dp)
         ) {
@@ -317,7 +358,7 @@ private fun ProviderMenu(
 @Composable
 private fun ModelRow(
     model: ChatModel, isSelected: Boolean, favorite: Boolean, canMoveUp: Boolean, canMoveDown: Boolean,
-    onFavorite: () -> Unit, onMove: (Int) -> Unit, onClick: () -> Unit
+    canEditFavorites: Boolean, onFavorite: () -> Unit, onMove: (Int) -> Unit, onClick: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
@@ -342,11 +383,11 @@ private fun ModelRow(
                 }
             }
             Column(horizontalAlignment = Alignment.End) {
-                TextButton(onClick = onFavorite) { Text(if (favorite) "Unfavorite" else "Favorite") }
+                TextButton(onClick = onFavorite, enabled = canEditFavorites) { Text(if (favorite) "Unfavorite" else "Favorite") }
                 if (favorite) {
                     Row {
-                        TextButton(onClick = { onMove(-1) }, enabled = canMoveUp) { Text("Up") }
-                        TextButton(onClick = { onMove(1) }, enabled = canMoveDown) { Text("Down") }
+                        TextButton(onClick = { onMove(-1) }, enabled = canEditFavorites && canMoveUp) { Text("Up") }
+                        TextButton(onClick = { onMove(1) }, enabled = canEditFavorites && canMoveDown) { Text("Down") }
                     }
                 }
                 if (isSelected) Text("Selected", style = MaterialTheme.typography.labelMedium, color = colors.primary)

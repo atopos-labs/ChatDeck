@@ -84,23 +84,24 @@ internal fun splitCodeFences(text: String): List<MarkdownPart> {
 }
 
 @Composable
-internal fun MarkdownWithCodeBlocks(text: String, markdown: @Composable (String) -> Unit) {
+internal fun MarkdownWithCodeBlocks(text: String, textScale: Float, markdown: @Composable (String) -> Unit) {
     val parts = remember(text) { splitCodeFences(text) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         parts.forEach { part ->
             when (part) {
                 is MarkdownPart.Prose -> markdown(part.text)
-                is MarkdownPart.Code -> ChatCodeBlock(part)
+                is MarkdownPart.Code -> ChatCodeBlock(part, textScale)
             }
         }
     }
 }
 
 @Composable
-private fun ChatCodeBlock(part: MarkdownPart.Code) {
+private fun ChatCodeBlock(part: MarkdownPart.Code, textScale: Float) {
     var wrapped by remember { mutableStateOf(false) }
     var collapsed by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
+    val codeSize = (13f * textScale).sp
     Surface(shape = RoundedCornerShape(8.dp), color = colors.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
         Column {
             Row(Modifier.fillMaxWidth().padding(start = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -116,9 +117,9 @@ private fun ChatCodeBlock(part: MarkdownPart.Code) {
                     Column(contentModifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
                         lines.forEachIndexed { index, line ->
                             Row {
-                                Text("${index + 1}".padStart(lines.size.toString().length), color = colors.onSurfaceVariant, fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+                                Text("${index + 1}".padStart(lines.size.toString().length), color = colors.onSurfaceVariant, fontFamily = FontFamily.Monospace, fontSize = codeSize)
                                 Spacer(Modifier.width(12.dp))
-                                Text(highlightCode(line, part.language, colors.primary, colors.tertiary, colors.onSurfaceVariant), fontFamily = FontFamily.Monospace, fontSize = 13.sp, softWrap = wrapped)
+                                Text(highlightCode(line, part.language, colors.primary, colors.tertiary, colors.onSurfaceVariant), fontFamily = FontFamily.Monospace, fontSize = codeSize, softWrap = wrapped)
                             }
                         }
                     }

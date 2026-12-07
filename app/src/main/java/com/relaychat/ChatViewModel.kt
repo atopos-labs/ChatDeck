@@ -106,7 +106,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     private val preferences = application.relayPreferences
     private val appName = application.getString(R.string.app_name)
 
-    val appearance = preferences.data
+    val legacyTheme = preferences.data
         .catch { failure -> if (failure is IOException) emit(emptyPreferences()) else throw failure }
         .map { saved ->
             AppearanceMode.entries.firstOrNull { it.name == saved[appearancePreference] } ?: AppearanceMode.LIGHT
@@ -354,16 +354,6 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     private fun attachmentDraftName(chatId: String?) = attachmentPreferencePrefix + (chatId ?: "new")
 
-    fun setAppearance(mode: AppearanceMode) {
-        viewModelScope.launch {
-            try {
-                preferences.edit { it[appearancePreference] = mode.name }
-            } catch (_: IOException) {
-                notice = "Couldn’t save your appearance setting."
-            }
-        }
-    }
-
     fun openChat(id: String) {
         endPrivateChat()
         select(id)
@@ -443,14 +433,20 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     }
 
     internal fun saveAssistant(profile: AssistantProfile, onSaved: () -> Unit, onError: (String) -> Unit) {
-        if (!ready || busy) return
+        if (!ready || busy) {
+            onError("Wait for the current task to finish before saving.")
+            return
+        }
         viewModelScope.launch {
             try {
-                val provider = requireNotNull(providerSettings.provider(profile.providerId)) { "Choose a model." }
-                val id = requireNotNull(provider.normalizeModelId(profile.modelId)) { "Choose a valid model ID." }
+                val normalizedId = providerSettings.provider(profile.providerId)?.normalizeModelId(profile.modelId)
+                val id = normalizedId ?: dao.assistant(profile.id)
+                    ?.takeIf { it.providerId == profile.providerId && it.modelId == profile.modelId }?.modelId
+                    ?: throw IllegalArgumentException("Choose a valid model ID.")
                 val name = profile.name.trim()
                 require(name.isNotEmpty() && name.length <= 80) { "Enter an assistant name up to 80 characters." }
                 dao.saveAssistant(profile.copy(name = name, modelId = id, avatar = profile.avatar.trim()))
+                if (profile.archived) clearArchivedAssistant(profile.id)
                 onSaved()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -462,36 +458,31 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         }
     }
 
-    internal fun setAssistantArchived(id: String, archived: Boolean) = updateChatSettings {
-        dao.setAssistantArchived(id, archived)
-        if (archived) {
-            if (draftAssistantId == id) setDraftAssistant(null)
-            privateChat?.takeIf { it.assistantId == id }?.let {
-                it.assistantId = null
-                it.modelOverride = false
-            }
+    private fun clearArchivedAssistant(id: String) {
+        if (draftAssistantId == id) setDraftAssistant(null)
+        privateChat?.takeIf { it.assistantId == id }?.let {
+            it.assistantId = null
+            it.modelOverride = false
         }
     }
 
-    internal fun saveChatOverrides(id: String?, overrides: GenerationPreferences) {
+    internal fun saveChatOverrides(id: String?, overrides: GenerationPreferences, resetModel: Boolean = false) {
         val checked = overrides.validated()
         privateChat?.let { session ->
             session.overrides = checked
+            if (resetModel) session.modelOverride = false
             return
         }
         if (id == null) {
             draftOverrides = checked
             savedState["draftOverrides"] = checked.encode()
-        } else updateChatSettings { dao.setAssistantOverrides(id, checked.encode()) }
-    }
-
-    internal fun resetAssistantModel(id: String?) {
-        privateChat?.let { session ->
-            session.modelOverride = false
-            return
+            if (resetModel) setDraftModelOverride(null)
+        } else updateChatSettings {
+            database.withTransaction {
+                dao.setAssistantOverrides(id, checked.encode())
+                if (resetModel) dao.resetAssistantModel(id)
+            }
         }
-        if (id == null) setDraftModelOverride(null)
-        else updateChatSettings { dao.resetAssistantModel(id) }
     }
 
     private fun updateChatSettings(save: suspend () -> Unit) {

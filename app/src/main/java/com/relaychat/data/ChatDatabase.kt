@@ -116,9 +116,6 @@ interface ChatDao {
     @Upsert
     suspend fun saveAssistant(profile: AssistantProfile)
 
-    @Query("UPDATE AssistantProfile SET archived = :archived WHERE id = :id")
-    suspend fun setAssistantArchived(id: String, archived: Boolean)
-
     @Query("UPDATE Conversation SET assistantOverrides = :overrides WHERE id = :id")
     suspend fun setAssistantOverrides(id: String, overrides: String?)
 

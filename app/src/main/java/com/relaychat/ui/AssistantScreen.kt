@@ -100,6 +100,7 @@ private fun AssistantEditor(
     var name by rememberSaveable { mutableStateOf(profile?.name.orEmpty()) }
     var avatar by rememberSaveable { mutableStateOf(profile?.avatar.orEmpty()) }
     var background by rememberSaveable { mutableStateOf(profile?.background ?: AssistantBackground.DEFAULT) }
+    var archived by rememberSaveable { mutableStateOf(profile?.archived ?: false) }
     var providerId by rememberSaveable { mutableStateOf(profile?.providerId) }
     var modelId by rememberSaveable { mutableStateOf(profile?.modelId) }
     var modelLabel by rememberSaveable { mutableStateOf(profile?.modelLabel) }
@@ -110,6 +111,7 @@ private fun AssistantEditor(
     val selected = viewModel.providerSettings.provider(providerId.orEmpty())?.let { provider ->
         modelId?.let { ChatModel(provider, it, modelLabel ?: it) }
     }
+    val canSave = selected != null || (profile != null && providerId == profile.providerId && modelId == profile.modelId)
     if (choosingModel) {
         androidx.activity.compose.BackHandler { choosingModel = false }
         ModelPicker(viewModel, selected, branching = false, onDismiss = { choosingModel = false }, onSettings = onProviders) {
@@ -120,10 +122,10 @@ private fun AssistantEditor(
         }
         return
     }
-    androidx.activity.compose.BackHandler(!saving, onBack)
+    androidx.activity.compose.BackHandler { if (!saving) onBack() }
 
     Column(Modifier.fillMaxSize()) {
-        PageHeader(if (profile == null) "New assistant" else "Edit assistant", onBack)
+        PageHeader(if (profile == null) "New assistant" else "Edit assistant", onBack = { if (!saving) onBack() })
         Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(9.dp)
@@ -135,6 +137,11 @@ private fun AssistantEditor(
             OutlinedTextField(avatar, { avatar = it.take(16) }, Modifier.fillMaxWidth(), singleLine = true,
                 label = { Text("Avatar emoji or initials") })
             SettingChoice("Background", background.label, AssistantBackground.entries.map { it.label to it }) { background = it }
+            if (profile != null) {
+                SettingChoice("Status", if (archived) "Archived" else "Active", listOf("Active" to false, "Archived" to true)) {
+                    archived = it
+                }
+            }
             HorizontalDivider()
             GenerationFields(generation)
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -144,18 +151,16 @@ private fun AssistantEditor(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (profile == null) TextButton(onClick = onBack) { Text("Cancel") }
-            else TextButton(onClick = { viewModel.setAssistantArchived(profile.id, !profile.archived); onBack() }, enabled = !saving) {
-                Text(if (profile.archived) "Restore profile" else "Archive profile")
-            }
-            Button(enabled = name.isNotBlank() && selected != null && !saving, onClick = {
-                val model = checkNotNull(selected)
+            TextButton(onClick = onBack, enabled = !saving) { Text("Cancel") }
+            Button(enabled = name.isNotBlank() && canSave && !saving, onClick = {
                 try {
                     val preferences = generation.preferences()
+                    val modelProviderId = requireNotNull(providerId)
+                    val selectedModelId = requireNotNull(modelId)
                     saving = true
                     viewModel.saveAssistant(AssistantProfile(
-                        id, name, model.provider.name, model.id, model.label, avatar, background,
-                        preferences.encode(), profile?.archived ?: false
+                        id, name, modelProviderId, selectedModelId, modelLabel ?: selectedModelId, avatar, background,
+                        preferences.encode(), archived
                     ), onSaved = onBack, onError = { saving = false; error = it })
                 } catch (invalid: IllegalArgumentException) {
                     error = invalid.message
@@ -170,19 +175,22 @@ internal fun ChatSettingsDialog(
     overrides: GenerationPreferences,
     assistant: AssistantProfile?,
     modelOverride: Boolean,
-    onResetModel: () -> Unit,
     onDismiss: () -> Unit,
-    onSave: (GenerationPreferences) -> Unit
+    onSave: (GenerationPreferences, Boolean) -> Unit
 ) {
     val generation = rememberGenerationEditor(overrides)
     var error by rememberSaveable { mutableStateOf<String?>(null) }
+    var resetModel by rememberSaveable { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Chat settings") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 if (modelOverride && assistant != null) {
-                    TextButton(onClick = onResetModel) { Text("Use ${assistant.name}’s model") }
+                    TextButton(onClick = { resetModel = !resetModel }) {
+                        Text(if (resetModel) "Keep current model" else "Use ${assistant.name}’s model")
+                    }
+                    if (resetModel) Text("Save to use ${assistant.name}’s model.")
                 }
                 GenerationFields(generation, assistant?.generation ?: GenerationPreferences())
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -191,7 +199,7 @@ internal fun ChatSettingsDialog(
         confirmButton = {
             Button(onClick = {
                 try {
-                    onSave(generation.preferences())
+                    onSave(generation.preferences(), resetModel)
                 } catch (invalid: IllegalArgumentException) {
                     error = invalid.message
                 }
