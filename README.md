@@ -1,50 +1,86 @@
 # ChatDeck
 
-ChatDeck is a native Android chat client that streams replies directly from the selected provider using an API key you supply.
+ChatDeck is a native Android app for chatting with AI models, running scheduled prompts, and creating images with your own provider account. Choose a model from a built-in catalog or connect a custom HTTPS endpoint. Chats and image history are stored on your device, and model requests go directly to the selected provider.
 
-## Provider presets
+[Get started](#get-started) · [Features](#features) · [Architecture](#architecture) · [Build and test](#build-and-test)
 
-- **Popular providers**, ordered by how often they appear in comparable BYOK clients, include DeepSeek, Groq, Mistral AI, Grok, Qwen, Kimi, SiliconFlow, MiniMax, Z.ai, Together AI, Fireworks AI, NVIDIA NIM, Perplexity, Hugging Face, Cerebras, Vercel AI Gateway, DeepInfra, Cohere, Poe, Xiaomi MiMo, Novita AI, SambaNova Cloud, Pollinations.AI, Hyperbolic, and AI/ML API.
-- **Uncensored model catalogs** include Venice AI, NanoGPT, Chutes, Featherless.ai, Infermatic Core, Infermatic Credits, Arli AI, OpenUncensored, UncensoredLLM, and OpenRouter. The model picker prioritizes model names and IDs that identify these variants.
-- **AnonRouter** uses its standard OpenAI-compatible API-key mode.
-- **OpenAI, Anthropic, and Google Gemini** use their native APIs.
+## Screenshots
 
-The provider preset supplies the API endpoint. Qwen uses Alibaba Model Studio’s Singapore endpoint, SiliconFlow uses its global endpoint, and Hugging Face accepts a token with Inference Providers permission. Infermatic issues a distinct key for its Core and Credits presets.
+| Chat | Chat drawer |
+| --- | --- |
+| <img src="docs/screenshots/chat.png" width="230" alt="ChatDeck conversation with a model selector and a formatted Kyoto itinerary"> | <img src="docs/screenshots/drawer.png" width="230" alt="Chat drawer with search, recent chats, Images, Scheduled prompts, Bookmarks, and Settings"> |
 
-## Try it
+| Scheduled prompts | Images |
+| --- | --- |
+| <img src="docs/screenshots/scheduled-prompts.png" width="230" alt="Scheduled prompts showing daily and weekly tasks with run, edit, pause, and delete actions"> | <img src="docs/screenshots/images.png" width="230" alt="Images workspace with a generation prompt, aspect ratios, quality, and reference image controls"> |
 
-1. Install the debug APK on an Android device or emulator running Android 8.0 (API 26) or newer.
-2. Open ChatDeck and tap **Add API key**, or open **Menu → Settings → Providers**. Choose a provider and paste its API key.
-3. Open **Menu → Settings → Providers** and tap **Models** beside a provider to search its catalog and see capabilities. Star models and tap **Save favorites** to keep them. In chat, tap the model control, select a model, then tap **Use model**. Use **Enter model ID** for a model missing from the list. API requests are billed according to your provider account.
-4. Open a reply’s **Message actions** menu and tap **Try another model** to answer the same prompt in a separate chat. The branch icon next to a prompt opens the same picker.
-5. Open **Menu → Settings → Appearance** to choose a theme, font, or chat text size. Chat text defaults to 60% of the previous default size. Tap **Save** to apply changes.
-6. Open the top-left **Menu** to browse chat history or **Search chats and messages**. Tap a message snippet to jump to that message.
-7. In the chat drawer, open a chat’s menu and tap **Pin chat** to keep it at the top. Use **Unpin chat** from the same menu to return it to the recent list.
-8. Open **Menu → Settings → Back up & restore** to save or restore a ZIP with Android’s document picker and set optional reminders. Backups include chats, messages, message bookmarks, reply versions and response details, assistants, saved attachments, timestamps, custom-provider references, and folders. Restores keep existing chats and assistants. The ZIP excludes API keys, provider profiles, request headers, and request logs.
-9. Open **Menu → Settings → Saved prompts** to manage templates. The composer’s plus menu inserts a saved prompt as editable text. Bookmark a message from its actions menu and find it under **Menu → Bookmarks**.
-10. Save a Tavily API key in **Menu → Settings → Web search** to enable cited web search on models without native search, including AnonRouter. Turn it on in the chat composer. Private chats use native search where available.
-9. Open **Menu → New private chat** for a temporary conversation.
+Screenshots were captured from the Android app with example data.
 
-Install over USB or onto a running emulator with this command.
+## Get started
 
-```sh
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-```
+1. Build the debug APK and install it on Android 8.0 or newer using the [build instructions](#build-and-test).
+2. Open **Menu → Settings → Providers**. Choose a provider, enter its API key, and save. Use **Test connection** to check the setup.
+3. Return to chat, tap the model selector, and choose **Use model**. In **Settings → Models**, search by name or filter by **Images**, **Reasoning**, **Tools**, and **Favorites**. Tap **Save favorites** after changing your starred models.
 
-## Build from source
+ChatDeck uses the quota and billing of your selected API account. Model capabilities and availability depend on the provider and model.
 
-Open the project in Android Studio with JDK 17 or 21. Install Android SDK Platform 35, SDK Build Tools 35.0.0, and Platform Tools. Set `ANDROID_HOME` to the SDK location or let Android Studio create `local.properties`.
+## Features
+
+| Where to look | What you can do |
+| --- | --- |
+| **Chat** | Stream replies, dictate or read messages aloud, and attach several files with a combined size preview. Edit a prompt, switch reply versions, or branch into another model. Open **Find in chat** to step through matches or browse the prompt outline. |
+| **Chat drawer** | Organize conversations with folders, pins, and archives. Search chat titles or indexed message text and jump to a matching turn. |
+| **Scheduled prompts** | Set a one-time, daily, or weekly prompt for a selected model. Run it immediately, pause it, or view its saved reply as a chat. Completion notifications use Android notification permission. |
+| **Images** | Generate from text or edit with up to three reference images. Choose supported aspect ratios and quality settings. Preview, save, share, reuse, or delete creations from the local history. |
+| **Assistants and saved prompts** | Reuse assistants with a model, system prompt, and generation preferences. Insert saved prompts as editable text in the composer. |
+| **Web search** | Use native search on supported models or configure Tavily for cited search in saved chats. |
+| **Appearance and usage** | Adjust the theme, fonts, chat text size, and speech controls. Review usage by date and model, inspect request outcomes, and export filtered activity to CSV. |
+
+Scheduled prompts run on your Android device. Android can defer a run while the device is offline or background work is restricted. The **Run now** action uses the same scheduler.
+
+### Providers and image models
+
+ChatDeck includes native presets for **OpenAI**, **Anthropic**, and **Google Gemini**, plus catalogs such as **DeepSeek**, **OpenRouter**, **Grok**, **Qwen**, **Mistral**, **Groq**, **Poe**, and **AnonRouter**. **Settings → Providers** lists the available presets and lets you add custom HTTPS endpoints with configurable paths, headers, and request fields. Use **Enter model ID** for a model your catalog does not list.
+
+The **Images** workspace supports **OpenAI Images**, **Gemini Interactions**, **OpenRouter Images**, and compatible custom Chat Completions models that return image data inline. Editing and aspect-ratio controls follow the selected model’s capabilities.
+
+## Architecture
+
+![ChatDeck architecture showing the Compose UI, chat and image workflows, WorkManager, local storage, and direct provider requests](docs/architecture.svg)
+
+[Editable Mermaid source](docs/architecture.mmd)
+
+- [`ui/`](app/src/main/java/com/relaychat/ui) contains the Compose screens. [`ChatViewModel`](app/src/main/java/com/relaychat/ChatViewModel.kt) coordinates drafts, attachments, replies, and transient private sessions.
+- [`ChatApi`](app/src/main/java/com/relaychat/network/ChatApi.kt) sends provider-specific requests and normalizes streaming replies. [`ImageStudio`](app/src/main/java/com/relaychat/ImageStudio.kt) manages image requests, previews, and local files.
+- [`PromptScheduler`](app/src/main/java/com/relaychat/PromptScheduler.kt) uses WorkManager to dispatch due prompts. The worker stores replies in Room and lets Android surface completion notifications.
+- [`ChatDatabase`](app/src/main/java/com/relaychat/data/ChatDatabase.kt) holds chats, indexed messages, assistants, schedules, and image records. [`KeyVault`](app/src/main/java/com/relaychat/data/KeyVault.kt) stores encrypted credentials in Android’s no-backup directory with keys managed by Android Keystore.
+
+## Privacy and backups
+
+- **Regular chats.** Chats, drafts, attachments, and usage records stay in app-private storage. The selected model provider receives the content needed to answer, and the provider’s data policies apply to that request.
+- **Private chats.** ChatDeck keeps the conversation and draft in memory and uses temporary storage for attachments. Ending the session discards that state. Android blocks screen capture while the session is open. The provider still receives the content you send.
+- **ZIP backup.** **Settings → Back up & restore** saves chat data, assistants, reply versions, bookmarks, folders, and saved attachments. Restore merges the archive into existing data and keeps the device copy when IDs conflict. The ZIP is readable without a passphrase. Image creations can be exported separately from **Images → History**. See the [backup format](BACKUP-FORMAT.md) for the exact contents and version support.
+
+## Build and test
+
+Use **JDK 17**, **Android SDK Platform 35**, Android SDK Build-Tools, and Platform-Tools. Let Android Studio configure the SDK path or set `ANDROID_HOME` before running Gradle from the repository root.
+
+**macOS and Linux**
 
 ```sh
 ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 ```
 
-The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. The unit tests use a local HTTP server to exercise provider requests, streaming formats, cancellation, and errors.
+**Windows PowerShell**
 
-## Local data
+```powershell
+.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+```
 
-API key files are encrypted with Android Keystore and kept in Android’s no-backup storage. Chats are stored in an app-private Room database. A live chat sends the conversation text to the model provider you choose. ChatDeck has no backend or app account. Provider billing and retention policies apply to those requests.
+Install the resulting APK on a connected device or running emulator.
 
-Private chats stay out of history, search, backups, and the request log. Ending the session or opening another chat discards its messages, draft, and temporary attachments. ChatDeck blocks screenshots during the session and clears any temporary attachment files on the next launch after Android kills the process. The selected provider still receives the messages and attachments you send.
+```sh
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
 
-**Back up & restore** in **Settings** writes a ZIP file to a location you choose. It contains chat titles, messages, saved attachment bytes and descriptors, timestamps, model choices, pins, folders, and custom-provider references, but not API keys, provider settings, request headers, or app preferences. The file isn’t encrypted. Restore uses a merge policy, so existing chats, attachments, and folders are never deleted or overwritten. See [BACKUP-FORMAT.md](BACKUP-FORMAT.md) for the format and its limits.
+Provider tests use local HTTP fixtures for request bodies, streaming events, image responses, and error handling. The [feature checklist](FEATURE_CHECKLIST.md) tracks shipped features and remaining work.

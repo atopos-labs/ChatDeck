@@ -1,0 +1,9 @@
+flowchart TB
+    UI["Android UI · Jetpack Compose"]
+    UI --> Workflows["ChatViewModel · ImageStudio<br/>Scheduled prompts · WorkManager"]
+    Workflows --> API["Network<br/>ChatApi · TavilySearch"]
+    Workflows --> Storage["Local data<br/>Room · DataStore · App-private files"]
+    Workflows --> Vault["Encrypted provider settings<br/>KeyVault · Android Keystore"]
+    API -->|HTTPS| Providers["Selected model provider"]
+    API -->|optional search| Tavily["Tavily"]
+    Storage -->|backup and restore| Backup["ZIP via Android file picker"]
