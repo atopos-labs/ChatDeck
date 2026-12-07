@@ -1,12 +1,23 @@
 package com.relaychat.data
 
+import com.relaychat.network.ChatFailure
+import com.relaychat.network.connectionFailure
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import java.net.SocketTimeoutException
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
 class RequestActivityTest {
+    @Test fun failuresUseStableCategoriesInsteadOfExceptionText() {
+        assertEquals(RequestFailure.AUTHENTICATION, RequestFailure.from(ChatFailure("Provider details", 401)))
+        assertEquals(RequestFailure.RATE_LIMIT, RequestFailure.from(ChatFailure("Provider details", 429)))
+        assertEquals(RequestFailure.PROVIDER, RequestFailure.from(ChatFailure("Provider details", 503)))
+        assertEquals(RequestFailure.TIMEOUT, RequestFailure.from(connectionFailure("Fixture", SocketTimeoutException())))
+        assertEquals(RequestFailure.OTHER, RequestFailure.from(IllegalStateException("Sensitive details")))
+    }
+
     @Test fun totalsDistinguishZeroFromUnknown() {
         val entries = listOf(
             RequestActivity(provider = "OpenAI", model = "model-a", source = RequestSource.CHAT,

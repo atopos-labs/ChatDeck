@@ -49,6 +49,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.relaychat.data.Provider
 import com.relaychat.data.RequestActivity
 import com.relaychat.data.RequestActivityStore
 import com.relaychat.data.RequestSource
@@ -64,14 +65,14 @@ import java.time.format.FormatStyle
 import java.util.Locale
 
 private enum class UsageRange(val label: String) {
-    TODAY("Today"), WEEK("7 days"), MONTH("30 days"), ALL("All"), CUSTOM("Custom")
+    TODAY("Today"), WEEK("7 days"), MONTH("30 days"), ALL("All retained requests"), CUSTOM("Custom")
 }
 
 private enum class UsageTab(val label: String) { OVERVIEW("Overview"), REQUESTS("Requests") }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun RequestActivityScreen(onBack: () -> Unit) {
+fun RequestActivityScreen(onBack: () -> Unit, providerLabels: Map<String, String> = emptyMap()) {
     val context = LocalContext.current
     val store = remember(context) { RequestActivityStore.get(context) }
     val exporter: UsageCsvExport = viewModel()
@@ -101,23 +102,49 @@ fun RequestActivityScreen(onBack: () -> Unit) {
         UsageRange.ALL -> UsageWindow(allStart, today)
         UsageRange.CUSTOM -> UsageWindow(LocalDate.ofEpochDay(customStart), LocalDate.ofEpochDay(customEnd))
     }
-    val models = remember(entries) { entries.map { it.modelKey }.distinct().sorted() }
+    val modelLabels = remember(entries, providerLabels) {
+        entries.associate { entry -> entry.modelKey to "${entry.model} · ${entry.providerLabel(providerLabels)}" }
+    }
+    val models = remember(modelLabels) { modelLabels.keys.sortedBy { modelLabels.getValue(it).lowercase() } }
+    val selectedModelLabel = model?.let { modelLabels[it] ?: "Unavailable model" }
     val filtered = remember(entries, window, zone, model, source) {
         window.filter(entries, zone).filter { (model == null || model == it.modelKey) && (source == null || source == it.source) }
     }
 
     Column(Modifier.fillMaxSize()) {
-        PageHeader("Usage & request log", onBack) {
-            TextButton(enabled = filtered.isNotEmpty() && !exporter.exporting,
-                onClick = { exporter.choose(filtered, window, zone) { createCsv.launch(it) } }) {
-                Text(if (exporter.exporting) "Exporting…" else "Export CSV")
-            }
-        }
+        PageHeader("Usage & request log", onBack)
         TabRow(selectedTabIndex = tab.ordinal, containerColor = MaterialTheme.colorScheme.background) {
             UsageTab.entries.forEach { choice ->
                 Tab(selected = tab == choice, onClick = { tab = choice }, text = { Text(choice.label) })
             }
         }
+        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                Text(window.dateLabel(), style = MaterialTheme.typography.labelMedium)
+                val activeFilters = listOfNotNull(selectedModelLabel, source?.label)
+                if (activeFilters.isNotEmpty()) {
+                    Text(activeFilters.joinToString(" · "), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                    Text("${usageNumber(filtered.size)} ${if (filtered.size == 1) "request" else "requests"}",
+                        style = MaterialTheme.typography.bodySmall)
+                    TextButton(enabled = filtered.isNotEmpty() && !exporter.exporting,
+                        onClick = { exporter.choose(filtered, window, zone) { createCsv.launch(it) } }) {
+                        Text(if (exporter.exporting) "Exporting…" else "Export CSV")
+                    }
+                    if (range != UsageRange.WEEK || model != null || source != null) {
+                        TextButton(onClick = { range = UsageRange.WEEK; model = null; source = null }) {
+                            Text("Reset filters")
+                        }
+                    }
+                }
+                exporter.message?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        HorizontalDivider()
         LazyColumn(
             modifier = Modifier.weight(1f),
             state = listState,
@@ -131,20 +158,14 @@ fun RequestActivityScreen(onBack: () -> Unit) {
                             FilterChip(selected = range == choice, onClick = { range = choice }, label = { Text(choice.label) })
                         }
                     }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(window.dateLabel(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        TextButton(onClick = { showDates = true }) {
-                            Text(if (range == UsageRange.CUSTOM) "Edit dates" else "Custom dates")
-                        }
+                    TextButton(onClick = { showDates = true }) {
+                        Text(if (range == UsageRange.CUSTOM) "Edit custom dates" else "Custom dates")
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        UsageFilter(model ?: "All models", listOf(null) + models, { it ?: "All models" }, Modifier.weight(1f)) { model = it }
+                        UsageFilter(selectedModelLabel ?: "All models", listOf(null) + models,
+                            { it?.let(modelLabels::getValue) ?: "All models" }, Modifier.weight(1f)) { model = it }
                         UsageFilter(source?.label ?: "All sources", listOf(null) + RequestSource.entries,
                             { it?.label ?: "All sources" }, Modifier.weight(1f)) { source = it }
-                    }
-                    exporter.message?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -153,22 +174,16 @@ fun RequestActivityScreen(onBack: () -> Unit) {
                     UsagePanel {
                         Text("No requests in this range", style = MaterialTheme.typography.titleMedium)
                         Text(if (entries.isEmpty()) "Requests appear here after you send a message or test a provider."
-                            else "Choose another range or clear the model and source filters.",
+                            else "Choose another range or reset filters.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (model != null || source != null) TextButton(onClick = { model = null; source = null }) {
-                            Text("Clear filters")
-                        }
                     }
                 }
             } else if (tab == UsageTab.OVERVIEW) {
                 item("overview") {
-                    UsageOverview(filtered, window, zone, onModel = { model = it })
+                    UsageOverview(filtered, window, zone, modelLabels, onModel = { model = it })
                 }
             } else {
-                item("log-title") {
-                    Text("${usageNumber(filtered.size)} requests", style = MaterialTheme.typography.titleMedium)
-                }
-                items(filtered) { entry -> RequestLogRow(entry, zone) }
+                items(filtered) { entry -> RequestLogRow(entry, zone, entry.providerLabel(providerLabels)) }
             }
             item("retention") {
                 Text("This device keeps up to ${usageNumber(RequestActivityStore.MAX_ENTRIES)} recent requests.",
@@ -244,7 +259,7 @@ internal fun UsagePanel(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun RequestLogRow(entry: RequestActivity, zone: ZoneId) {
+private fun RequestLogRow(entry: RequestActivity, zone: ZoneId, providerLabel: String) {
     val colors = MaterialTheme.colorScheme
     val date = entry.localTime(zone).format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT))
     val status = when (entry.status) {
@@ -258,7 +273,10 @@ private fun RequestLogRow(entry: RequestActivity, zone: ZoneId) {
             Text(status, style = MaterialTheme.typography.labelMedium,
                 color = if (entry.status == RequestStatus.ERROR) colors.error else colors.onSurfaceVariant)
         }
-        Text("${entry.provider} · ${entry.source.label} · $date", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        Text("$providerLabel · ${entry.source.label} · $date", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        if (entry.status == RequestStatus.ERROR) {
+            Text(entry.failure?.label ?: "Reason unavailable", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        }
         val input = entry.inputTokens?.let(::usageNumber) ?: "—"
         val output = entry.outputTokens?.let(::usageNumber) ?: "—"
         val elapsed = if (entry.elapsedMs < 1000) "${entry.elapsedMs} ms"
@@ -269,6 +287,10 @@ private fun RequestLogRow(entry: RequestActivity, zone: ZoneId) {
 }
 
 internal val RequestActivity.modelKey: String get() = "$provider / $model"
+
+private fun RequestActivity.providerLabel(customLabels: Map<String, String>): String =
+    customLabels[provider] ?: Provider.entries.firstOrNull { it.name.equals(provider, ignoreCase = true) }?.label
+        ?: if (provider.startsWith("custom_") || provider.startsWith("custom-")) "Removed custom provider" else provider
 
 private val RequestSource.label: String
     get() = when (this) {

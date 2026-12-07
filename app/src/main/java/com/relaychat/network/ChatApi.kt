@@ -11,6 +11,7 @@ import com.relaychat.data.ModelCatalogInfo
 import com.relaychat.data.Provider
 import com.relaychat.data.ProviderProfile
 import com.relaychat.data.Role
+import com.relaychat.data.RequestFailure
 import com.relaychat.data.normalizeModelId
 import com.relaychat.data.requestFields
 import kotlinx.coroutines.channels.awaitClose
@@ -36,7 +37,12 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-class ChatFailure(message: String, val statusCode: Int? = null, internal val retryDelayMs: Long? = null) : IOException(message)
+class ChatFailure(
+    message: String,
+    val statusCode: Int? = null,
+    internal val retryDelayMs: Long? = null,
+    internal val requestFailure: RequestFailure? = null
+) : IOException(message)
 
 class ChatRequestOptions internal constructor(
     internal val headers: Map<String, String> = emptyMap(),
@@ -286,7 +292,7 @@ class ChatApi(
         result.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                result.resumeWithException(ChatFailure("Couldn’t reach ${provider.label}. Check your connection and retry."))
+                result.resumeWithException(connectionFailure(provider.label, e))
             }
 
             override fun onResponse(call: Call, response: Response) {

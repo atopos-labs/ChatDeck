@@ -12,6 +12,7 @@ import com.relaychat.data.ModelSettings
 import com.relaychat.data.Provider
 import com.relaychat.data.ProviderProfile
 import com.relaychat.data.RequestActivity
+import com.relaychat.data.RequestFailure
 import com.relaychat.data.RequestActivityStore
 import com.relaychat.data.RequestSource
 import com.relaychat.data.RequestStatus
@@ -102,15 +103,19 @@ internal class ProviderConfiguration(
     private suspend fun checkConnection(provider: ProviderProfile, key: String?, options: ChatRequestOptions?) {
         val started = SystemClock.elapsedRealtime()
         var status = RequestStatus.ERROR
+        var failureCategory: RequestFailure? = null
         try {
             api.testConnection(provider, key, options)
             status = RequestStatus.SUCCESS
         } catch (cancelled: CancellationException) {
             status = RequestStatus.CANCELLED
             throw cancelled
+        } catch (failure: Exception) {
+            failureCategory = RequestFailure.from(failure)
+            throw failure
         } finally {
             val activity = RequestActivity(provider = provider.name, model = "Catalog", source = RequestSource.TEST,
-                status = status, elapsedMs = SystemClock.elapsedRealtime() - started)
+                status = status, elapsedMs = SystemClock.elapsedRealtime() - started, failure = failureCategory)
             withContext(NonCancellable + Dispatchers.IO) { runCatching { requestActivity.record(activity) } }
         }
     }

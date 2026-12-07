@@ -1,5 +1,6 @@
 package com.relaychat.network
 
+import com.relaychat.data.RequestFailure
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -57,11 +58,14 @@ internal fun httpRetryDelay(code: Int, retryAfter: String?, nowMs: Long = System
 }
 
 internal fun connectionFailure(service: String, cause: IOException, readingReply: Boolean = false): ChatFailure = when (cause) {
-    is SSLException -> ChatFailure("Couldn’t establish a secure connection to $service. Check its endpoint and certificate.")
-    is SocketTimeoutException -> ChatFailure("$service took too long to respond.", retryDelayMs = SHORT_RETRY_DELAY_MS)
+    is SSLException -> ChatFailure("Couldn’t establish a secure connection to $service. Check its endpoint and certificate.",
+        requestFailure = RequestFailure.SECURE_CONNECTION)
+    is SocketTimeoutException -> ChatFailure("$service took too long to respond.", retryDelayMs = SHORT_RETRY_DELAY_MS,
+        requestFailure = RequestFailure.TIMEOUT)
     else -> ChatFailure(
         if (readingReply) "The connection to $service dropped during the reply."
         else "Couldn’t reach $service. Check your connection.",
-        retryDelayMs = SHORT_RETRY_DELAY_MS
+        retryDelayMs = SHORT_RETRY_DELAY_MS,
+        requestFailure = RequestFailure.CONNECTION
     )
 }

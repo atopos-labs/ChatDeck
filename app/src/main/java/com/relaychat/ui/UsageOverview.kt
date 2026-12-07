@@ -61,7 +61,13 @@ private enum class UsageMetric(val label: String) { TOKENS("Tokens"), REQUESTS("
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun UsageOverview(entries: List<RequestActivity>, window: UsageWindow, zone: ZoneId, onModel: (String) -> Unit) {
+internal fun UsageOverview(
+    entries: List<RequestActivity>,
+    window: UsageWindow,
+    zone: ZoneId,
+    modelLabels: Map<String, String>,
+    onModel: (String) -> Unit
+) {
     val summary = remember(entries) { summarizeUsage(entries) }
     val buckets = remember(entries, window, zone) { usageTimeline(entries, window, zone) }
     var metricOverride by rememberSaveable { mutableStateOf<UsageMetric?>(null) }
@@ -110,7 +116,7 @@ internal fun UsageOverview(entries: List<RequestActivity>, window: UsageWindow, 
             }
         }
         if (metric == UsageMetric.REQUESTS || summary.hasTokenCounts) {
-            UsageByModel(entries, metric, inputColor, onModel)
+            UsageByModel(entries, metric, inputColor, modelLabels, onModel)
         }
     }
 }
@@ -219,7 +225,13 @@ private fun UsageBucket.detail(metric: UsageMetric): String {
 }
 
 @Composable
-private fun UsageByModel(entries: List<RequestActivity>, metric: UsageMetric, tint: Color, onModel: (String) -> Unit) {
+private fun UsageByModel(
+    entries: List<RequestActivity>,
+    metric: UsageMetric,
+    tint: Color,
+    modelLabels: Map<String, String>,
+    onModel: (String) -> Unit
+) {
     val values = remember(entries, metric) {
         entries.groupBy { it.modelKey }.map { (model, requests) ->
             model to if (metric == UsageMetric.TOKENS) requestUsage(requests).reportedTokens else requests.size.toLong()
@@ -233,10 +245,11 @@ private fun UsageByModel(entries: List<RequestActivity>, metric: UsageMetric, ti
         Text(if (metric == UsageMetric.TOKENS) "By reported tokens" else "By request count",
             style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         values.take(5).forEach { (model, value) ->
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = "Filter to $model") { onModel(model) }
+            val label = modelLabels.getValue(model)
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = "Filter to $label") { onModel(model) }
                 .padding(vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(model, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(usageNumber(value), style = MaterialTheme.typography.labelMedium)
                 }
                 Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)).background(colors.surfaceVariant)) {

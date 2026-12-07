@@ -1,6 +1,7 @@
 package com.relaychat.data
 
 import android.content.Context
+import com.relaychat.network.ChatFailure
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -11,6 +12,28 @@ import org.json.JSONObject
 enum class RequestSource { CHAT, TITLE, TEST }
 enum class RequestStatus { SUCCESS, ERROR, CANCELLED }
 
+enum class RequestFailure(val label: String) {
+    AUTHENTICATION("Authentication failed"), PAYMENT("Billing or quota"),
+    RATE_LIMIT("Rate limited"), TIMEOUT("Timed out"), CONNECTION("Connection failed"),
+    SECURE_CONNECTION("Secure connection failed"), PROVIDER("Provider unavailable"),
+    REJECTED("Request rejected"), OTHER("Reason unavailable");
+
+    companion object {
+        fun from(failure: Throwable): RequestFailure {
+            val response = failure as? ChatFailure ?: return OTHER
+            return response.requestFailure ?: when (response.statusCode ?: 0) {
+                401, 403 -> AUTHENTICATION
+                402 -> PAYMENT
+                408, 504 -> TIMEOUT
+                429 -> RATE_LIMIT
+                in 500..599 -> PROVIDER
+                in 400..499 -> REJECTED
+                else -> OTHER
+            }
+        }
+    }
+}
+
 data class RequestActivity(
     val timestampMs: Long = System.currentTimeMillis(),
     val provider: String,
@@ -19,7 +42,8 @@ data class RequestActivity(
     val status: RequestStatus,
     val elapsedMs: Long,
     val inputTokens: Long? = null,
-    val outputTokens: Long? = null
+    val outputTokens: Long? = null,
+    val failure: RequestFailure? = null
 )
 
 /** App-private, bounded history. Totals derived from it cover retained entries only. */
@@ -34,7 +58,8 @@ class RequestActivityStore private constructor(context: Context) {
             provider = safeIdentity(activity.provider), model = safeIdentity(activity.model),
             elapsedMs = activity.elapsedMs.coerceAtLeast(0),
             inputTokens = activity.inputTokens?.takeIf { it >= 0 },
-            outputTokens = activity.outputTokens?.takeIf { it >= 0 }
+            outputTokens = activity.outputTokens?.takeIf { it >= 0 },
+            failure = activity.failure.takeIf { activity.status == RequestStatus.ERROR }
         )
         val next = (listOf(clean) + mutableEntries.value).take(MAX_ENTRIES)
         val array = JSONArray()
@@ -43,6 +68,7 @@ class RequestActivityStore private constructor(context: Context) {
                 put("timestamp", entry.timestampMs); put("provider", entry.provider); put("model", entry.model)
                 put("source", entry.source.name); put("status", entry.status.name); put("elapsed", entry.elapsedMs)
                 entry.inputTokens?.let { put("input", it) }; entry.outputTokens?.let { put("output", it) }
+                entry.failure?.let { put("failure", it.name) }
             })
         }
         prefs.edit().putString("entries", array.toString()).apply()
@@ -58,7 +84,8 @@ class RequestActivityStore private constructor(context: Context) {
                     safeIdentity(item.getString("model")), RequestSource.valueOf(item.getString("source")),
                     RequestStatus.valueOf(item.getString("status")), item.getLong("elapsed").coerceAtLeast(0),
                     if (item.has("input")) item.getLong("input").takeIf { it >= 0 } else null,
-                    if (item.has("output")) item.getLong("output").takeIf { it >= 0 } else null)
+                    if (item.has("output")) item.getLong("output").takeIf { it >= 0 } else null,
+                    item.optString("failure").let { value -> RequestFailure.entries.firstOrNull { it.name == value } })
             } catch (_: Exception) { null }
         }
     } catch (_: Exception) { emptyList() }
