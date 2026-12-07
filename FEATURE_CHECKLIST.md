@@ -41,7 +41,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 - [x] **P1** Select and delete multiple conversations at once.
 - [ ] Bookmark and unbookmark individual messages and browse them in one place.
 - [x] **P1** Index local messages for full-text search with relevance, newest-first, and oldest-first sorting.
-- [ ] **P1** Filter chat and message search by assistant.
+- [x] **P1** Filter chat and message search by assistant.
 - [ ] Show a message map that jumps to turns in a long conversation.
 
 ### Composer and background work
@@ -94,9 +94,9 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 
 ### Reusable assistants
 
-- [ ] **P1** Create reusable assistant profiles with their own model, system prompt, avatar, background, and tools.
-- [ ] **P1** Configure temperature, top-p, output limits, reasoning effort, and streaming per assistant.
-- [ ] **P1** Override assistant settings for an individual conversation.
+- [x] **P1** Create reusable assistant profiles with their own model, system prompt, avatar, background, and tools.
+- [x] **P1** Configure temperature, top-p, output limits, reasoning effort, and streaming per assistant.
+- [x] **P1** Override assistant settings for an individual conversation.
 - [ ] Set separate models and prompts for title generation, follow-up suggestions, translation, OCR, and memory tasks.
 
 ### Prompt customization
