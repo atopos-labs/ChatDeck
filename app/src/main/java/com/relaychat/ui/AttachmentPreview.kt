@@ -1,6 +1,8 @@
 package com.relaychat.ui
 
 import android.graphics.Bitmap
+import android.content.ActivityNotFoundException
+import android.net.Uri
 import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -38,22 +40,44 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 
 @Composable
-internal fun AttachMenu(enabled: Boolean, onAttach: (android.net.Uri) -> Unit) {
+internal fun AttachMenu(enabled: Boolean, onAttach: (Uri) -> Unit) {
     var menuOpen by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(onAttach) }
     val photo = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { it?.let(onAttach) }
-    Box {
-        GlyphButton(GlyphShape.PLUS, "Add attachment", { menuOpen = true }, enabled = enabled)
-        DropdownMenu(expanded = menuOpen && enabled, onDismissRequest = { menuOpen = false }) {
-            DropdownMenuItem(text = { Text("Photo library") }, onClick = {
-                menuOpen = false
-                photo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            })
-            DropdownMenuItem(text = { Text("Browse files") }, onClick = {
-                menuOpen = false
-                files.launch(arrayOf("*/*"))
-            })
+    CameraCapture(onAttach, onError = { error = it }) { launchCamera ->
+        Box {
+            GlyphButton(GlyphShape.PLUS, "Add attachment", { menuOpen = true }, enabled = enabled)
+            DropdownMenu(expanded = menuOpen && enabled, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(text = { Text("Photo library") }, onClick = {
+                    menuOpen = false
+                    try {
+                        photo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    } catch (_: ActivityNotFoundException) {
+                        error = "No photo picker is available."
+                    }
+                })
+                DropdownMenuItem(text = { Text("Take photo") }, onClick = {
+                    menuOpen = false
+                    launchCamera()
+                })
+                DropdownMenuItem(text = { Text("Browse files") }, onClick = {
+                    menuOpen = false
+                    try {
+                        files.launch(arrayOf("*/*"))
+                    } catch (_: ActivityNotFoundException) {
+                        error = "No file picker is available."
+                    }
+                })
+            }
         }
+    }
+    error?.let { message ->
+        AlertDialog(
+            onDismissRequest = { error = null },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { error = null }) { Text("OK") } }
+        )
     }
 }
 
