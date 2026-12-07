@@ -68,6 +68,10 @@ internal class ProviderConfiguration(
 
     fun override(model: ChatModel): ModelSettings? = modelSettings[model.provider.name]?.get(model.id)
 
+    fun configuredCustomModels(): List<ChatModel> = configured.flatMap { provider ->
+        modelSettings[provider.name].orEmpty().map { (id, settings) -> ChatModel(provider, id, id, settings) }
+    }
+
     fun resolveModel(model: ChatModel): ChatModel {
         val provider = provider(model.provider.name) ?: model.provider
         return model.copy(provider = provider, settings = override(model) ?: defaultModelSettings(provider, model.id))

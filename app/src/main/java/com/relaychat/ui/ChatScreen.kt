@@ -1013,7 +1013,7 @@ private fun Markdown(text: String, appearance: ChatAppearance) {
 }
 
 @Composable
-private fun ReplyDots(label: String) {
+internal fun ReplyDots(label: String) {
     val color = MaterialTheme.colorScheme.primary
     val pulse by rememberInfiniteTransition(label = "Reply activity").animateFloat(
         initialValue = 0.35f, targetValue = 1f,

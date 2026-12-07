@@ -9,7 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Only non-content request metadata belongs here. Token counts are null when unreported. */
-enum class RequestSource { CHAT, TITLE, TEST, SCHEDULED_PROMPT }
+enum class RequestSource { CHAT, TITLE, TEST, SCHEDULED_PROMPT, IMAGE }
 enum class RequestStatus { SUCCESS, ERROR, CANCELLED }
 
 enum class RequestFailure(val label: String) {

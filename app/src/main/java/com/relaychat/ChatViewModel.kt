@@ -120,6 +120,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     private val requestActivity = RequestActivityStore.get(application)
     internal val recentModels = RecentModels(application)
     internal val providerSettings = ProviderConfiguration(vault, api, requestActivity)
+    internal val imageStudio = ImageStudio(application, api, providerSettings, requestActivity, viewModelScope)
     private val preferences = application.relayPreferences
     private val appName = application.getString(R.string.app_name)
 

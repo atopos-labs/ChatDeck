@@ -84,6 +84,7 @@ fun ChatDrawer(
     onSettings: () -> Unit,
     onBookmarks: () -> Unit,
     onScheduledPrompts: () -> Unit,
+    onImages: () -> Unit,
     onNewChat: () -> Unit,
     onNewPrivateChat: (() -> Unit)?,
     onOpen: (String) -> Unit,
@@ -387,8 +388,11 @@ fun ChatDrawer(
         if (!keyboardVisible) {
             HorizontalDivider(color = colors.outlineVariant)
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-                TextButton(onClick = { focus.clearFocus(); onScheduledPrompts() }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    ActionLabel(GlyphShape.CLOCK, "Scheduled prompts")
+                TextButton(onClick = { focus.clearFocus(); onImages() }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                    ActionLabel(GlyphShape.IMAGE, "Images")
+                }
+                TextButton(onClick = { focus.clearFocus(); onScheduledPrompts() }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                    Text("Scheduled prompts")
                 }
             }
             BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {

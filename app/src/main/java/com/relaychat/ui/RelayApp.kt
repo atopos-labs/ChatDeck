@@ -71,7 +71,7 @@ import kotlinx.coroutines.launch
 
 private enum class Screen {
     CHAT, SETTINGS, API_KEYS, PROVIDER_MODELS, MODEL_PICKER, MODELS, BACKUP, APPEARANCE, ASSISTANTS, SPEECH, REQUEST_ACTIVITY,
-    ACTIVE_TASKS, SAVED_PROMPTS, BOOKMARKS, WEB_SEARCH, SCHEDULED_PROMPTS
+    ACTIVE_TASKS, SAVED_PROMPTS, BOOKMARKS, WEB_SEARCH, SCHEDULED_PROMPTS, IMAGES
 }
 
 @Composable
@@ -283,6 +283,12 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                                 screen = Screen.SCHEDULED_PROMPTS
                             }
                         },
+                        onImages = {
+                            scope.launch {
+                                drawer.close()
+                                screen = Screen.IMAGES
+                            }
+                        },
                         onNewChat = newChat,
                         onNewPrivateChat = ({
                             guardPrivateExit {
@@ -444,6 +450,9 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                 ScheduledPromptsScreen(viewModel, model.takeIf { privateSession == null },
                     onOpenChat = { openChat(it, null) }, chatIds = conversations.mapTo(hashSetOf()) { it.id },
                     onProviders = openKeys, onBack = closePage)
+            }
+            Screen.IMAGES -> pageState.SaveableStateProvider(Screen.IMAGES.name) {
+                ImagesScreen(viewModel, onProviders = openKeys, onBack = closePage)
             }
             Screen.WEB_SEARCH -> WebSearchSettings(viewModel, closePage)
             Screen.BOOKMARKS -> {

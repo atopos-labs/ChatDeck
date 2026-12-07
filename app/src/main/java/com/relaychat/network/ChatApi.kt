@@ -13,6 +13,7 @@ import com.relaychat.data.ProviderProfile
 import com.relaychat.data.Role
 import com.relaychat.data.RequestFailure
 import com.relaychat.data.normalizeModelId
+import com.relaychat.data.objects
 import com.relaychat.data.requestFields
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.trySendBlocking
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -63,6 +65,44 @@ class ChatApi(
     }.toMap()
 ) {
     private val client = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+    private val imageClient by lazy {
+        // Use a fresh connection for each billable image request.
+        this.client.newBuilder().connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+            .readTimeout(4, TimeUnit.MINUTES).callTimeout(5, TimeUnit.MINUTES).build()
+    }
+
+    internal suspend fun generateImage(target: StudioModel, key: String?, image: StudioRequest, options: ChatRequestOptions?): ByteArray {
+        val provider = target.model.provider
+        if (!provider.enabled) throw ChatFailure("Enable ${provider.label} in Settings first.")
+        if (image.references.isNotEmpty() && !target.edits) throw ChatFailure("This model does not accept reference images.")
+        require(image.references.size <= MAX_IMAGE_REFERENCES && image.references.sumOf { it.bytes.size } <= MAX_IMAGE_BYTES)
+        val endpoint = when (target.route) {
+            ImageRoute.OPENAI -> url(Provider.OPENAI)
+                .addPathSegments(if (image.references.isEmpty()) "images/generations" else "images/edits").build()
+            ImageRoute.GEMINI -> url(Provider.GEMINI).addPathSegment("interactions").build()
+            ImageRoute.OPENROUTER -> url(Provider.OPENROUTER).addPathSegment("images").build()
+            ImageRoute.CUSTOM_CHAT -> (provider as CustomProvider).endpoint(provider.chatPath)
+        }
+        val call = request(provider, key, endpoint, options).apply {
+            if (target.route == ImageRoute.GEMINI) header("Api-Revision", "2026-05-20")
+        }.post(imageRequestBody(target, image, options?.body.orEmpty())).build()
+        val json = readJson(provider, call, imageClient, MAX_IMAGE_JSON_BYTES, "image response")
+        return imageFromResponse(target.route, json)
+    }
+
+    internal suspend fun routerImageModels(key: String?, options: ChatRequestOptions?): List<StudioModel> {
+        val provider = Provider.OPENROUTER
+        val endpoint = url(provider).addPathSegments("images/models").build()
+        val json = readJson(provider, request(provider, key, endpoint, options).build(),
+            maxBytes = 4L * 1024 * 1024, description = "image model list")
+        return json.optJSONArray("data").objects().mapNotNull { row ->
+            val id = provider.normalizeModelId(row.optString("id")) ?: return@mapNotNull null
+            val params = row.optJSONArray("supported_parameters")
+            val supported = if (params == null) emptySet() else (0 until params.length()).mapTo(hashSetOf()) { params.optString(it) }
+            StudioModel(ChatModel(provider, id, row.optString("name").ifBlank { id }), ImageRoute.OPENROUTER,
+                edits = "input_references" in supported, aspect = "aspect_ratio" in supported)
+        }
+    }
 
     suspend fun connect(provider: Provider, key: String, options: ChatRequestOptions? = null): List<ChatModel> {
         checkKey(provider, key, options)
@@ -287,8 +327,11 @@ class ChatApi(
             }
         }
 
-    private suspend fun readJson(provider: ProviderProfile, request: Request): JSONObject = suspendCancellableCoroutine { result ->
-        val call = client.newCall(request)
+    private suspend fun readJson(
+        provider: ProviderProfile, request: Request, http: OkHttpClient = client,
+        maxBytes: Long? = null, description: String = "model list"
+    ): JSONObject = suspendCancellableCoroutine { result ->
+        val call = http.newCall(request)
         result.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -299,13 +342,20 @@ class ChatApi(
                 try {
                     val data = response.use {
                         if (!it.isSuccessful) throw httpFailure(provider, it.code)
-                        JSONObject(requireNotNull(it.body).string())
+                        val body = requireNotNull(it.body)
+                        if (maxBytes == null) JSONObject(body.string()) else {
+                            val source = body.source()
+                            if (body.contentLength() > maxBytes || source.request(maxBytes + 1)) {
+                                throw ChatFailure("The ${provider.label} $description is too large.")
+                            }
+                            JSONObject(source.readUtf8())
+                        }
                     }
                     result.resume(data)
                 } catch (failure: ChatFailure) {
                     result.resumeWithException(failure)
                 } catch (_: Exception) {
-                    result.resumeWithException(ChatFailure("Couldn’t read the model list from ${provider.label}."))
+                    result.resumeWithException(ChatFailure("Couldn’t read the $description from ${provider.label}."))
                 }
             }
         })

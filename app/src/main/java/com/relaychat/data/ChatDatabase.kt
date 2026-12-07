@@ -92,6 +92,15 @@ data class MessageSearchHit(
 
 @Dao
 interface ChatDao {
+    @Query("SELECT * FROM ImageCreation ORDER BY createdAt DESC, id")
+    fun observeImageCreations(): Flow<List<ImageCreation>>
+
+    @Insert
+    suspend fun insertImageCreation(image: ImageCreation)
+
+    @Query("DELETE FROM ImageCreation WHERE id IN (:ids)")
+    suspend fun deleteImageCreations(ids: List<String>)
+
     @Query("SELECT * FROM ScheduledPrompt ORDER BY enabled DESC, nextAt IS NULL, nextAt, title COLLATE NOCASE, id")
     fun observeScheduledPrompts(): Flow<List<ScheduledPrompt>>
 
@@ -234,8 +243,8 @@ interface ChatDao {
 }
 
 @Database(
-    entities = [Conversation::class, Message::class, MessageSearchIndex::class, ReplyAlternative::class, AssistantProfile::class, SavedPrompt::class, ScheduledPrompt::class],
-    version = 12,
+    entities = [Conversation::class, Message::class, MessageSearchIndex::class, ReplyAlternative::class, AssistantProfile::class, SavedPrompt::class, ScheduledPrompt::class, ImageCreation::class],
+    version = 13,
     exportSchema = false
 )
 abstract class ChatDatabase : RoomDatabase() {
@@ -324,13 +333,23 @@ abstract class ChatDatabase : RoomDatabase() {
                 )""".trimIndent())
             }
         }
+        private val migration12To13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""CREATE TABLE IF NOT EXISTS ImageCreation (
+                    id TEXT NOT NULL PRIMARY KEY, prompt TEXT NOT NULL, providerId TEXT NOT NULL,
+                    providerLabel TEXT NOT NULL, modelId TEXT NOT NULL, modelLabel TEXT NOT NULL,
+                    aspect TEXT NOT NULL, quality TEXT NOT NULL, mimeType TEXT NOT NULL,
+                    width INTEGER NOT NULL, height INTEGER NOT NULL, createdAt INTEGER NOT NULL
+                )""".trimIndent())
+            }
+        }
 
         fun get(context: Context): ChatDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext,
                 ChatDatabase::class.java,
                 "relay-chat.db"
-            ).addMigrations(migration1To2, migration2To3, migration3To4, migration4To5, migration5To6, migration6To7, migration7To8, migration8To9, migration9To10, migration10To11, migration11To12)
+            ).addMigrations(migration1To2, migration2To3, migration3To4, migration4To5, migration5To6, migration6To7, migration7To8, migration8To9, migration9To10, migration10To11, migration11To12, migration12To13)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) { installMessageSearchIndex(db) }
                 }).build().also { instance = it }
