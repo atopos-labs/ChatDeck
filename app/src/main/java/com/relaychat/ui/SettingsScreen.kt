@@ -318,14 +318,10 @@ fun ProviderMark(provider: Provider) {
         Modifier.size(32.dp).background(colors.primaryContainer, RoundedCornerShape(8.dp)),
         contentAlignment = Alignment.Center
     ) {
-        if (provider == Provider.DEMO) {
-            Glyph(GlyphShape.DECK, colors.primary, 19.dp)
-        } else {
-            Text(
-                provider.label.first().uppercase(),
-                color = colors.primary,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-            )
-        }
+        Text(
+            provider.label.first().uppercase(),
+            color = colors.primary,
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+        )
     }
 }

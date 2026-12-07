@@ -54,7 +54,6 @@ internal class StreamEvents(private val provider: Provider) {
             ChatProtocol.MESSAGES -> anthropic(json, event.name)
             ChatProtocol.GEMINI -> gemini(json)
             ChatProtocol.CHAT_COMPLETIONS -> chatCompletions(json)
-            ChatProtocol.LOCAL -> error("Demo has no stream events")
         }.filter { it.isNotEmpty() }
         emittedText = emittedText || pieces.isNotEmpty()
         return pieces

@@ -44,12 +44,11 @@ import com.relaychat.R
 import com.relaychat.data.ChatModel
 import com.relaychat.data.ChatProtocol
 import com.relaychat.data.Provider
-import com.relaychat.data.demoModel
 
 @Composable
 fun ModelPicker(
     viewModel: ChatViewModel,
-    selected: ChatModel,
+    selected: ChatModel?,
     branching: Boolean,
     onDismiss: () -> Unit,
     onSettings: () -> Unit,
@@ -57,15 +56,12 @@ fun ModelPicker(
 ) {
     val colors = MaterialTheme.colorScheme
     var provider by rememberSaveable {
-        val start = if (selected == demoModel && viewModel.configured.isNotEmpty()) {
-            liveProviders.firstOrNull { it in viewModel.configured } ?: Provider.DEMO
-        } else selected.provider
+        val start = selected?.provider ?: liveProviders.firstOrNull { it in viewModel.configured } ?: Provider.OPENAI
         mutableStateOf(start)
     }
     var search by rememberSaveable(provider) { mutableStateOf("") }
     var custom by rememberSaveable(provider) { mutableStateOf(false) }
     var choiceId by rememberSaveable(provider) { mutableStateOf<String?>(null) }
-    val demo = provider == Provider.DEMO
     val connected = provider in viewModel.configured
     val loading = provider in viewModel.loadingModels
     val modelError = viewModel.modelErrors[provider]
@@ -75,10 +71,9 @@ fun ModelPicker(
         it.label.contains(query, ignoreCase = true) || it.id.contains(query, ignoreCase = true)
     }.sortedByDescending { provider.offersUncensoredModels && it.isUncensoredVariant }
     val choice = when {
-        demo -> demoModel
         !connected -> null
         choiceId != null -> catalog.firstOrNull { it.id == choiceId }
-        selected.provider == provider -> selected
+        selected?.provider == provider -> selected
         else -> null
     }
 
@@ -104,7 +99,6 @@ fun ModelPicker(
                 ProviderMenu(provider, viewModel.configured) { provider = it }
             }
             when {
-                demo -> item("demo") { ModelRow(demoModel, true) { choiceId = demoModel.id } }
                 !connected -> item("missingKey") {
                     Text("Add an API key for " + provider.label + " to use its models.", color = colors.onSurfaceVariant)
                 }
@@ -157,7 +151,7 @@ fun ModelPicker(
                 }
             }
         }
-        val needsKey = !demo && !connected
+        val needsKey = !connected
         Button(
             onClick = { if (needsKey) onSettings() else choice?.let(onSelect) },
             enabled = needsKey || choice != null,
@@ -189,7 +183,7 @@ private fun ProviderMenu(
 ) {
     val colors = MaterialTheme.colorScheme
     var expanded by remember { mutableStateOf(false) }
-    val providers = listOf(Provider.DEMO) + liveProviders.sortedByDescending { it in configured }
+    val providers = liveProviders.sortedByDescending { it in configured }
 
     Box(Modifier.fillMaxWidth()) {
         Surface(
@@ -249,10 +243,10 @@ private fun ModelRow(model: ChatModel, isSelected: Boolean, onClick: () -> Unit)
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Column(Modifier.weight(1f)) {
-                Text(if (model == demoModel) "Demo model" else model.label, style = MaterialTheme.typography.titleMedium)
-                if (model == demoModel || model.id != model.label) {
+                Text(model.label, style = MaterialTheme.typography.titleMedium)
+                if (model.id != model.label) {
                     Text(
-                        if (model == demoModel) "Sample replies on this device" else model.id,
+                        model.id,
                         style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant
                     )
                 }

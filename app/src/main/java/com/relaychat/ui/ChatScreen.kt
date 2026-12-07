@@ -14,7 +14,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -68,7 +67,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -77,7 +75,6 @@ import com.relaychat.R
 import com.relaychat.data.ChatModel
 import com.relaychat.data.Message
 import com.relaychat.data.MessageStatus
-import com.relaychat.data.Provider
 import com.relaychat.data.Role as MessageRole
 import io.noties.markwon.AbstractMarkwonPlugin
 import io.noties.markwon.Markwon
@@ -87,7 +84,7 @@ import io.noties.markwon.ext.tables.TablePlugin
 
 @Composable
 fun ChatScreen(
-    model: ChatModel,
+    model: ChatModel?,
     title: String?,
     loadingChat: Boolean,
     messages: List<Message>,
@@ -96,12 +93,12 @@ fun ChatScreen(
     draft: String,
     busy: Boolean,
     canStop: Boolean,
+    hasApiKeys: Boolean,
     needsKey: Boolean,
     onDraft: (String) -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
     onRetry: () -> Unit,
-    onPrompt: (String) -> Unit,
     onNewChat: () -> Unit,
     onHistory: () -> Unit,
     onSettings: () -> Unit,
@@ -110,7 +107,7 @@ fun ChatScreen(
 ) {
     val focus = LocalFocusManager.current
     val colors = MaterialTheme.colorScheme
-    val demo = model.provider == Provider.DEMO
+    val canReply = model != null && !needsKey
 
     Column(Modifier.fillMaxSize()) {
         ChatHeader(title != null, busy, onHistory, onNewChat)
@@ -118,7 +115,7 @@ fun ChatScreen(
             focus.clearFocus()
             onPickModel()
         }
-        if (needsKey) {
+        if (needsKey && model != null) {
             Surface(
                 Modifier.padding(start = 18.dp, end = 18.dp, top = 8.dp),
                 color = colors.primaryContainer,
@@ -131,24 +128,28 @@ fun ChatScreen(
                     }
                 }
             }
+        } else if (model == null && messages.isNotEmpty()) {
+            Text(
+                "Choose a model to continue this chat.",
+                Modifier.padding(start = 18.dp, end = 18.dp, top = 8.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.onSurfaceVariant
+            )
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 loadingChat -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     ReplyDots("Loading chat")
                 }
-                messages.isEmpty() -> Welcome(demo, !busy && !needsKey, onSettings) {
-                    focus.clearFocus()
-                    onPrompt(it)
-                }
-                else -> ConversationThread(title, messages, searchTargetMessageId, liveReply, busy, onRetry, onBranch)
+                messages.isEmpty() -> Welcome(model != null, hasApiKeys, onSettings)
+                else -> ConversationThread(title, messages, searchTargetMessageId, liveReply, busy, canReply, onRetry, onBranch)
             }
         }
         Composer(
             draft = draft,
             busy = busy,
             canStop = canStop,
-            ready = !loadingChat && !needsKey,
+            ready = !loadingChat && canReply,
             onDraft = onDraft,
             onSend = { focus.clearFocus(); onSend() },
             onStop = onStop
@@ -198,9 +199,8 @@ private fun ChatHeader(hasChat: Boolean, busy: Boolean, onHistory: () -> Unit, o
 }
 
 @Composable
-private fun ModelControl(model: ChatModel, enabled: Boolean, onClick: () -> Unit) {
+private fun ModelControl(model: ChatModel?, enabled: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val demo = model.provider == Provider.DEMO
     Surface(
         onClick = onClick,
         enabled = enabled,
@@ -216,94 +216,54 @@ private fun ModelControl(model: ChatModel, enabled: Boolean, onClick: () -> Unit
         ) {
             Glyph(GlyphShape.DECK, colors.primary)
             Text(
-                if (demo) "Demo model" else model.label,
+                model?.label ?: "Choose a model",
                 Modifier.weight(1f),
                 maxLines = 2, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.titleMedium
             )
-            Text(
-                if (demo) "Offline" else model.provider.label,
-                style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 120.dp)
-            )
-            Glyph(GlyphShape.DOWN, colors.onSurfaceVariant, 17.dp, "Choose a model")
+            if (model != null) {
+                Text(
+                    model.provider.label,
+                    style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 120.dp)
+                )
+            }
+            Glyph(GlyphShape.DOWN, colors.onSurfaceVariant, 17.dp)
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Welcome(demo: Boolean, enabled: Boolean, onSettings: () -> Unit, onPrompt: (String) -> Unit) {
+private fun Welcome(hasModel: Boolean, hasApiKeys: Boolean, onSettings: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val needsSetup = !hasModel && !hasApiKeys
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 18.dp)
     ) {
         Text("Start a chat", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
         Spacer(Modifier.height(5.dp))
         Text(
-            if (demo) "Try a sample prompt in the offline demo." else "Write a message or try a sample prompt.",
+            when {
+                needsSetup -> "Add an API key, then choose a model."
+                !hasModel -> "Choose a model to start chatting."
+                else -> "Write a message to begin."
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = colors.onSurfaceVariant
         )
-        Spacer(Modifier.height(18.dp))
-        Surface(
-            shape = RoundedCornerShape(13.dp),
-            border = BorderStroke(1.dp, colors.outline),
-            color = colors.surface
-        ) {
-            Column {
-                starters.forEachIndexed { index, (prompt, icon) ->
-                    if (index > 0) HorizontalDivider(color = colors.outlineVariant)
-                    Surface(onClick = { onPrompt(prompt) }, enabled = enabled, color = colors.surface) {
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Box(
-                                Modifier.size(30.dp).background(colors.primaryContainer, RoundedCornerShape(7.dp)),
-                                contentAlignment = Alignment.Center
-                            ) { Glyph(icon, colors.primary, 18.dp) }
-                            Text(
-                                prompt, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
-                                color = if (enabled) colors.onSurface else colors.onSurfaceVariant
-                            )
-                            Glyph(GlyphShape.RIGHT, colors.onSurfaceVariant, 16.dp)
-                        }
-                    }
-                }
-            }
-        }
-        if (demo) {
-            Spacer(Modifier.height(16.dp))
-            HorizontalDivider(color = colors.outlineVariant)
-            FlowRow(
-                Modifier.fillMaxWidth().padding(top = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
+        if (needsSetup) {
+            Spacer(Modifier.height(14.dp))
+            Button(
+                onClick = onSettings,
+                modifier = Modifier.heightIn(min = 48.dp),
+                shape = RoundedCornerShape(11.dp)
             ) {
-                Column(Modifier.align(Alignment.CenterVertically).padding(vertical = 5.dp)) {
-                    Text("Live replies", style = MaterialTheme.typography.titleMedium)
-                    Text("Use your own provider key", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                }
-                TextButton(
-                    onClick = onSettings, modifier = Modifier.align(Alignment.CenterVertically).heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 5.dp)
-                ) {
-                    Glyph(GlyphShape.KEY, colors.primary, 18.dp)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Add API key", textDecoration = TextDecoration.Underline)
-                }
+                ActionLabel(GlyphShape.KEY, "Add API key")
             }
         }
     }
 }
-
-private val starters = listOf(
-    "Plan a rainy weekend" to GlyphShape.RAIN,
-    "Explain what an API is" to GlyphShape.CODE,
-    "Write a thank-you note" to GlyphShape.NOTE
-)
 
 @Composable
 private fun Composer(
@@ -373,6 +333,7 @@ private fun ConversationThread(
     searchTargetMessageId: String?,
     liveReply: LiveReply?,
     busy: Boolean,
+    canRetry: Boolean,
     onRetry: () -> Unit,
     onBranch: (Message) -> Unit
 ) {
@@ -419,7 +380,7 @@ private fun ConversationThread(
                 Modifier.border(1.dp, outline, RoundedCornerShape(13.dp)).padding(8.dp)
             } else Modifier
             Box(highlight) {
-                MessageItem(message, live?.text ?: message.text, !busy, index == messages.lastIndex, onRetry, onBranch)
+                MessageItem(message, live?.text ?: message.text, !busy, index == messages.lastIndex, canRetry, onRetry, onBranch)
             }
         }
         item { Spacer(Modifier.height(2.dp)) }
@@ -433,6 +394,7 @@ private fun MessageItem(
     text: String,
     idle: Boolean,
     isLast: Boolean,
+    canRetry: Boolean,
     onRetry: () -> Unit,
     onBranch: (Message) -> Unit
 ) {
@@ -493,7 +455,7 @@ private fun MessageItem(
                     }
                 }
                 ReplyAction(GlyphShape.BRANCH, "Try another model", idle) { onBranch(message) }
-                if (isLast) ReplyAction(GlyphShape.RETRY, "Retry", idle, onRetry)
+                if (isLast) ReplyAction(GlyphShape.RETRY, "Retry", idle && canRetry, onRetry)
             }
         }
     }

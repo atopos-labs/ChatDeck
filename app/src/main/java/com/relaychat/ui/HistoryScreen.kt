@@ -51,6 +51,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.relaychat.data.Conversation
 import com.relaychat.data.MessageSearchHit
 import com.relaychat.data.Role
+import com.relaychat.data.model
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
@@ -72,6 +73,7 @@ fun HistoryScreen(
     onOpen: (String) -> Unit,
     onOpenMessage: (String, String) -> Unit,
     onRename: (String, String) -> Unit,
+    onSetPinned: (String, Boolean) -> Unit,
     onDelete: (String) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -176,12 +178,18 @@ fun HistoryScreen(
                     item(key = "titles-heading") { HistoryHeading("Chat titles") }
                 }
                 items(titleMatches, key = { it.id }) { chat ->
-                    HistoryRow(chat, chat.id == activeId, busy, {
-                        focus.clearFocus()
-                        onOpen(chat.id)
-                    }, {
-                        renameId = chat.id
-                    }, { deleteId = chat.id })
+                    HistoryRow(
+                        chat = chat,
+                        active = chat.id == activeId,
+                        busy = busy,
+                        onOpen = {
+                            focus.clearFocus()
+                            onOpen(chat.id)
+                        },
+                        onPinToggle = { onSetPinned(chat.id, !chat.pinned) },
+                        onRename = { renameId = chat.id },
+                        onDelete = { deleteId = chat.id }
+                    )
                 }
             }
         }
@@ -281,6 +289,7 @@ private fun HistoryRow(
     active: Boolean,
     busy: Boolean,
     onOpen: () -> Unit,
+    onPinToggle: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -301,7 +310,14 @@ private fun HistoryRow(
                     if (active) colors.surface else colors.surfaceVariant, RoundedCornerShape(11.dp)
                 ),
                 contentAlignment = Alignment.Center
-            ) { Glyph(GlyphShape.CHAT, colors.primary, 18.dp) }
+            ) {
+                Glyph(
+                    if (chat.pinned) GlyphShape.PIN else GlyphShape.CHAT,
+                    colors.primary,
+                    18.dp,
+                    description = if (chat.pinned) "Pinned chat" else null
+                )
+            }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
                 Text(chat.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
@@ -309,7 +325,7 @@ private fun HistoryRow(
                     chat.updatedAt, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS
                 )
                 Text(
-                    "${chat.modelLabel}  ·  $relativeDate",
+                    "${chat.model?.label ?: "No model selected"}  ·  $relativeDate",
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant
                 )
@@ -317,6 +333,11 @@ private fun HistoryRow(
             Box {
                 GlyphButton(GlyphShape.MORE, "Chat options", { menu = true })
                 DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(
+                        text = { Text(if (chat.pinned) "Unpin chat" else "Pin chat") },
+                        leadingIcon = { Glyph(GlyphShape.PIN, colors.onSurfaceVariant, 18.dp) },
+                        onClick = { menu = false; onPinToggle() }
+                    )
                     DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; onRename() })
                     DropdownMenuItem(
                         text = { Text("Delete", color = colors.error) },

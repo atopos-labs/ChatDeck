@@ -1,6 +1,6 @@
 # ChatDeck
 
-ChatDeck is a native Android chat client that streams replies directly from the selected provider using an API key you supply. Demo mode includes three sample prompts and works offline.
+ChatDeck is a native Android chat client that streams replies directly from the selected provider using an API key you supply.
 
 ## Provider presets
 
@@ -14,12 +14,12 @@ The provider preset supplies the API endpoint. Qwen uses Alibaba Model Studio’
 ## Try it
 
 1. Install the debug APK on an Android device or emulator running Android 8.0 (API 26) or newer.
-2. Open ChatDeck and tap a starter prompt to try Demo mode.
-3. Tap **Add API key** on the welcome screen, or open **Chats → API keys**. Choose a provider and paste its API key.
-4. Tap the model name, select a model, then tap **Use model**. Use **Enter model ID** for a model missing from the list. API requests are billed according to your provider account.
-5. Tap **Try another model** under a reply to answer the same prompt in a separate chat. The branch icon next to a prompt opens the same picker.
-6. Open **Chats → Appearance** to choose Light, Dark, or System. System follows Android’s theme setting.
-7. Use **Search chats and messages** in **Chats**. Tap a message snippet to jump to that message.
+2. Open ChatDeck and tap **Add API key**, or open **Chats → API keys**. Choose a provider and paste its API key.
+3. Tap the model control, select a model, then tap **Use model**. Use **Enter model ID** for a model missing from the list. API requests are billed according to your provider account.
+4. Tap **Try another model** under a reply to answer the same prompt in a separate chat. The branch icon next to a prompt opens the same picker.
+5. Open **Chats → Appearance** to choose Light, Dark, or System. System follows Android’s theme setting.
+6. Use **Search chats and messages** in **Chats**. Tap a message snippet to jump to that message.
+7. In **Chats**, open a chat’s menu and tap **Pin chat** to keep it at the top. Use **Unpin chat** from the same menu to return it to the recent list.
 
 Install over USB or onto a running emulator with this command.
 

@@ -52,7 +52,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.relaychat.AppearanceMode
 import com.relaychat.ChatViewModel
-import com.relaychat.data.demoModel
 import com.relaychat.data.model
 
 private enum class Screen { CHAT, HISTORY, API_KEYS, MODEL_PICKER }
@@ -63,7 +62,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode) {
     val selectedId by viewModel.selectedId.collectAsStateWithLifecycle()
     val transcript by viewModel.transcript.collectAsStateWithLifecycle()
     val chat = conversations.firstOrNull { it.id == selectedId }
-    val model = chat?.model ?: viewModel.draftModel
+    val model = if (selectedId == null) viewModel.draftModel else chat?.model
     var screen by rememberSaveable { mutableStateOf(Screen.CHAT) }
     var keysFrom by rememberSaveable { mutableStateOf(Screen.CHAT) }
     var branchMessageId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -120,12 +119,12 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode) {
                         draft = viewModel.draft,
                         busy = viewModel.busy,
                         canStop = viewModel.canStop,
-                        needsKey = model != demoModel && model.provider !in viewModel.configured,
+                        hasApiKeys = viewModel.configured.isNotEmpty(),
+                        needsKey = model != null && model.provider !in viewModel.configured,
                         onDraft = viewModel::updateDraft,
                         onSend = viewModel::send,
                         onStop = viewModel::stop,
                         onRetry = viewModel::retry,
-                        onPrompt = { viewModel.updateDraft(it); viewModel.send() },
                         onNewChat = newChat,
                         onHistory = { screen = Screen.HISTORY },
                         onSettings = openKeys,
@@ -145,6 +144,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode) {
                             onOpen = { openChat(it, null) },
                             onOpenMessage = { chatId, messageId -> openChat(chatId, messageId) },
                             onRename = viewModel::rename,
+                            onSetPinned = viewModel::setPinned,
                             onDelete = viewModel::delete
                         )
                     }

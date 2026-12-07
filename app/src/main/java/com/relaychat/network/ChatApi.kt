@@ -7,10 +7,8 @@ import com.relaychat.data.Provider
 import com.relaychat.data.Role
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.trySendBlocking
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -122,8 +120,8 @@ class ChatApi(
         return models.distinctBy { it.id }.sortedBy { it.label.lowercase() }
     }
 
-    fun stream(model: ChatModel, key: String?, turns: List<ChatTurn>): Flow<String> {
-        if (model.provider == Provider.DEMO) return demoReply(turns.last().text)
+    fun stream(model: ChatModel, key: String, turns: List<ChatTurn>): Flow<String> {
+        require(model.provider.baseUrl != null) { "Select a live model before sending a message." }
         return callbackFlow {
             val provider = model.provider
             val url = url(provider).apply {
@@ -134,11 +132,10 @@ class ChatApi(
                     ChatProtocol.GEMINI -> addPathSegment("models")
                         .addPathSegment("${model.id}:streamGenerateContent")
                         .addQueryParameter("alt", "sse")
-                    ChatProtocol.LOCAL -> error("Demo uses the local reply")
                 }
             }.build()
             val call = client.newCall(
-                request(provider, requireNotNull(key), url)
+                request(provider, key, url)
                     .header("Accept", "text/event-stream")
                     .post(payload(model, turns).toString().toRequestBody(JSON))
                     .build()
@@ -187,7 +184,6 @@ class ChatApi(
                     header("anthropic-version", "2023-06-01")
                 }
                 ChatProtocol.GEMINI -> header("x-goog-api-key", key)
-                ChatProtocol.LOCAL -> error("Demo has no API key")
             }
         }
 
@@ -226,7 +222,6 @@ class ChatApi(
             } == true && id.startsWith("gemini-") && geminiNonChatModels.none { it in id }
             ChatProtocol.CHAT_COMPLETIONS -> compatibleTextModel(item, id)
             ChatProtocol.MESSAGES -> true
-            ChatProtocol.LOCAL -> false
         }
     }
 
@@ -312,7 +307,6 @@ private fun payload(model: ChatModel, turns: List<ChatTurn>): JSONObject {
         ChatProtocol.CHAT_COMPLETIONS -> body.put("model", model.id).put("messages", messages).put("stream", true)
             .apply { if (model.provider == Provider.MINIMAX) put("reasoning_split", true) }
         ChatProtocol.GEMINI -> body.put("contents", messages)
-        ChatProtocol.LOCAL -> error("Demo has no request body")
     }
 }
 
@@ -324,31 +318,5 @@ private fun mergeConsecutiveTurns(turns: List<ChatTurn>): List<ChatTurn> = build
         } else {
             add(turn)
         }
-    }
-}
-
-private fun demoReply(prompt: String): Flow<String> = flow {
-    val reply = when {
-        prompt.contains("rainy weekend", ignoreCase = true) ->
-            "## A low-key rainy weekend\n\n" +
-                "**Saturday:** Make a slow breakfast, then visit a museum or browse a bookstore. " +
-                "In the evening, pick a film and cook something warm.\n\n" +
-                "**Sunday:** Try a new recipe, put on a favorite album, and take a short walk " +
-                "if the rain lets up. Set aside an hour to get ready for the week."
-        prompt.contains("api", ignoreCase = true) ->
-            "## What’s an API?\n\nAn API is an agreed way for one program to ask another program " +
-                "for information or an action. A weather app might ask for a forecast like this:\n\n" +
-                "```http\nGET /forecast?city=Oslo\n```\n\n" +
-                "The weather service sends back a structured reply the app can display."
-        prompt.contains("thank-you", ignoreCase = true) ->
-            "Hi [Name],\n\nThanks for taking the time to help me today. I really appreciated " +
-                "your advice and the care you put into walking me through it.\n\n" +
-                "I hope I can return the favor sometime.\n\nBest,\n[Your name]"
-        else -> "You’re chatting in **Demo**. Try one of the example prompts, or add an API key " +
-            "in **Settings** to get a live answer from your chosen provider."
-    }
-    for (chunk in reply.chunked(13)) {
-        delay(26)
-        emit(chunk)
     }
 }

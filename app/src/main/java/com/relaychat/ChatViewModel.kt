@@ -22,7 +22,6 @@ import com.relaychat.data.Message
 import com.relaychat.data.MessageStatus
 import com.relaychat.data.Provider
 import com.relaychat.data.Role
-import com.relaychat.data.demoModel
 import com.relaychat.data.model
 import com.relaychat.network.ChatApi
 import com.relaychat.network.ChatFailure
@@ -82,7 +81,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     var draft by mutableStateOf("")
         private set
-    var draftModel by mutableStateOf(demoModel)
+    var draftModel by mutableStateOf<ChatModel?>(null)
         private set
     var busy by mutableStateOf(false)
         private set
@@ -164,7 +163,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     }
 
     fun selectModel(model: ChatModel) {
-        if (busy || !ready) return
+        if (busy || !ready || !canUse(model)) return
         val id = selectedId.value
         rememberModel(model)
         if (id != null) {
@@ -185,13 +184,16 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         val prompt = draft.trim()
         if (prompt.isEmpty() || !ready || busy) return
         val chatId = selectedId.value
-        val defaultModel = draftModel
+        val model = (if (chatId == null) draftModel else conversations.value.firstOrNull { it.id == chatId }?.model)
+            ?: return
+        if (!canUse(model)) return
         draft = ""
         startReply(onPreparationFailure = { if (draft.isEmpty()) draft = prompt }) {
             val now = System.currentTimeMillis()
             val chat = chatId?.let { dao.conversation(it) ?: error("Missing chat") }
-                ?: Conversation(uuid(), titleFrom(prompt), defaultModel.provider, defaultModel.id, defaultModel.label, now)
+                ?: Conversation(uuid(), titleFrom(prompt), model.provider, model.id, model.label, now)
                     .also { dao.insert(it) }
+            check(canUse(chat.model))
             val history = dao.messages(chat.id)
             val user = Message(uuid(), chat.id, history.size, Role.USER, prompt)
             val assistant = blankReply(chat.id, history.size + 1)
@@ -204,8 +206,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     fun retry() {
         if (!ready || busy) return
         val id = selectedId.value ?: return
+        if (!canUse(conversations.value.firstOrNull { it.id == id }?.model)) return
         startReply {
             val chat = dao.conversation(id) ?: error("Missing chat")
+            check(canUse(chat.model))
             val history = dao.messages(id)
             val last = history.lastOrNull()?.takeIf { it.role == Role.ASSISTANT } ?: error("Missing reply")
             val assistant = last.copy(text = "", status = MessageStatus.STREAMING, error = null)
@@ -216,7 +220,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     }
 
     fun branch(chatId: String, messageId: String, model: ChatModel) {
-        if (!ready || busy) return
+        if (!ready || busy || !canUse(model)) return
         startReply {
             val history = dao.messages(chatId)
             val chosen = history.indexOfFirst { it.id == messageId }
@@ -249,6 +253,18 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 dao.rename(id, name.trim().take(100))
             } catch (_: Exception) {
                 notice = "$appName couldn’t rename this chat."
+            }
+        }
+    }
+
+    fun setPinned(id: String, pinned: Boolean) {
+        viewModelScope.launch {
+            try {
+                dao.setPinned(id, pinned)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                notice = if (pinned) "Couldn’t pin this chat." else "Couldn’t unpin this chat."
             }
         }
     }
@@ -301,7 +317,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 configured = configured + provider
                 modelErrors = modelErrors - provider
                 models = if (available == null) models - provider else models + (provider to available)
-                if (draftModel == demoModel) available?.preferred(provider)?.let(::rememberModel)
+                if (draftModel == null) available?.preferred(provider)?.let(::rememberModel)
                 onSaved()
             } catch (failure: ChatFailure) {
                 keyError = failure.message
@@ -325,7 +341,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 configured = configured - provider
                 models = models - provider
                 modelErrors = modelErrors - provider
-                if (draftModel.provider == provider) rememberModel(demoModel)
+                if (draftModel?.provider == provider) rememberModel(null)
             } catch (failure: CancellationException) {
                 throw failure
             } catch (_: Exception) {
@@ -367,8 +383,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         var error: String? = null
         var savedAt = android.os.SystemClock.elapsedRealtime()
         try {
-            val model = reply.chat.model
-            val key = if (model.provider == Provider.DEMO) null else loadKey(model.provider)
+            val model = checkNotNull(reply.chat.model)
+            val key = loadKey(model.provider)
             val turns = reply.history.filter {
                 it.role == Role.USER || it.status == MessageStatus.COMPLETE
             }.map { ChatTurn(it.role, it.text) }
@@ -413,14 +429,23 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         savedState["selectedChat"] = id
     }
 
-    private fun rememberModel(model: ChatModel) {
+    private fun canUse(model: ChatModel?): Boolean =
+        model != null && model.provider in configured
+
+    private fun rememberModel(model: ChatModel?) {
         draftModel = model
         viewModelScope.launch {
             try {
                 preferences.edit { saved ->
-                    saved[defaultProviderPreference] = model.provider.name
-                    saved[defaultModelPreference] = model.id
-                    saved[defaultLabelPreference] = model.label
+                    if (model == null) {
+                        saved.remove(defaultProviderPreference)
+                        saved.remove(defaultModelPreference)
+                        saved.remove(defaultLabelPreference)
+                    } else {
+                        saved[defaultProviderPreference] = model.provider.name
+                        saved[defaultModelPreference] = model.id
+                        saved[defaultLabelPreference] = model.label
+                    }
                 }
             } catch (_: IOException) {
                 notice = "$appName couldn’t save the default model."
