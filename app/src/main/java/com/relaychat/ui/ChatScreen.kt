@@ -152,6 +152,8 @@ internal fun ChatScreen(
     webSearchMode: WebSearchMode?,
     onConfigureSearch: (() -> Unit)?,
     onWebSearchChange: (Boolean) -> Unit,
+    sendError: String?,
+    onDismissSendError: () -> Unit,
     notices: @Composable () -> Unit
 ) {
     val focus = LocalFocusManager.current
@@ -221,6 +223,21 @@ internal fun ChatScreen(
             }
         }
         notices()
+        if (sendError != null) {
+            Surface(
+                Modifier.fillMaxWidth().padding(horizontal = 17.dp, vertical = 4.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                color = colors.errorContainer, contentColor = colors.onErrorContainer, shape = RoundedCornerShape(10.dp)
+            ) {
+                Row(Modifier.padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(vertical = 7.dp)) {
+                        Text("Send failed", style = MaterialTheme.typography.titleSmall)
+                        Text(sendError, style = MaterialTheme.typography.bodySmall)
+                    }
+                    GlyphButton(GlyphShape.CLOSE, "Dismiss send error", onDismissSendError, tint = colors.onErrorContainer)
+                }
+            }
+        }
         Composer(
             draft = draft,
             attachments = attachments,
@@ -742,7 +759,7 @@ private fun MessageItem(
         ReplyReasoning(message.id, metadata.reasoning, messageStyle)
         if (answer.isNotEmpty()) MarkdownWithCodeBlocks(answer, appearance.textSizeSp) { Markdown(it, appearance) }
         when (message.status) {
-            MessageStatus.STREAMING -> ReplyDots("Waiting for reply")
+            MessageStatus.STREAMING -> ReplyDots(if (live?.retrying == true) "Retrying request" else "Waiting for reply")
             MessageStatus.STOPPED -> Text(
                 "Reply stopped", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant
             )

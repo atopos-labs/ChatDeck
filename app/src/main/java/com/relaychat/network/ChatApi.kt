@@ -33,7 +33,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-class ChatFailure(message: String, val statusCode: Int? = null) : IOException(message)
+class ChatFailure(message: String, val statusCode: Int? = null, internal val retryDelayMs: Long? = null) : IOException(message)
 
 class ChatRequestOptions internal constructor(
     internal val headers: Map<String, String> = emptyMap(),
@@ -202,18 +202,18 @@ class ChatApi(
             val call = client.newCall(
                 request(provider, key, url, options)
                     .header("Accept", if (streaming) "text/event-stream" else "application/json")
-                    .post(body.toString().toRequestBody(JSON))
+                    .post(body.toString().toRequestBody(JSON).singleAttempt())
                     .build()
             )
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
-                    close(ChatFailure("Couldn’t reach ${provider.label}. Check your connection and retry."))
+                    close(connectionFailure(provider.label, e))
                 }
 
                 override fun onResponse(call: Call, response: Response) {
                     try {
                         response.use {
-                            if (!it.isSuccessful) throw httpFailure(provider, it.code)
+                            if (!it.isSuccessful) throw httpFailure(provider, it.code, it.header("Retry-After"))
                             val source = it.body?.source() ?: throw ChatFailure("The provider sent an empty response.")
                             val events = StreamEvents(provider, readTrailingUsage)
                             val consume = consume@{ event: ServerEvent ->
@@ -235,8 +235,8 @@ class ChatApi(
                         close()
                     } catch (failure: ChatFailure) {
                         close(failure)
-                    } catch (_: IOException) {
-                        close(ChatFailure("The connection dropped during the reply. You can retry."))
+                    } catch (failure: IOException) {
+                        close(connectionFailure(provider.label, failure, readingReply = true))
                     } catch (_: Exception) {
                         close(ChatFailure("The provider returned an unreadable reply. You can retry."))
                     }
@@ -356,19 +356,21 @@ class ChatApi(
     }
 }
 
-private fun httpFailure(provider: ProviderProfile, code: Int): ChatFailure = ChatFailure(
+private fun httpFailure(provider: ProviderProfile, code: Int, retryAfter: String? = null): ChatFailure = ChatFailure(
     when (code) {
         400, 422 -> "${provider.label} rejected the request. Try a different model or a shorter conversation."
         401, 403 -> "${provider.label} denied access. Check your API key and model permissions."
         402 -> "${provider.label} requires more credits for this request. Check your provider balance."
         404 -> "${provider.label} couldn’t find this model. Choose another model and retry."
         413 -> "This conversation is too long for the provider. Start a new chat with a shorter prompt."
+        408, 504 -> "${provider.label} timed out. Try again shortly."
         429 -> "${provider.label} limited this request. Check your quota or billing, or try again shortly."
         in 300..399 -> "${provider.label} redirected the request. Check the API paths in Settings."
         in 500..599 -> "${provider.label} is temporarily unavailable. Try again shortly."
         else -> "${provider.label} returned HTTP $code. You can retry."
     },
-    statusCode = code
+    statusCode = code,
+    retryDelayMs = httpRetryDelay(code, retryAfter)
 )
 
 private fun payload(

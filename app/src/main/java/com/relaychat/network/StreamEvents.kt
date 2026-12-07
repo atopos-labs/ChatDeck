@@ -83,7 +83,7 @@ internal class StreamEvents(
     fun checkComplete() {
         terminalError?.let { throw ChatFailure(it) }
         if (tokenLimit) throw ChatFailure("The model reached its output limit. The partial reply was saved.")
-        if (!finished) throw ChatFailure("The reply ended early. You can retry.")
+        if (!finished) throw ChatFailure("The reply ended early. You can retry.", retryDelayMs = SHORT_RETRY_DELAY_MS)
         if (!emittedText) throw ChatFailure("The model returned no text. Try a different prompt or model.")
     }
 
@@ -375,12 +375,12 @@ internal class StreamEvents(
         val error = json.optJSONObject("error") ?: json
         val type = error.optString("code").ifBlank { error.optString("type") }
         return when (type) {
-            "429", "rate_limit_exceeded", "rate_limit_error", "insufficient_quota" ->
-                ChatFailure("${provider.label} limited this request. Check your quota or billing, or retry shortly.")
-            "402", "insufficient_credits" ->
+            "429", "rate_limit_exceeded", "rate_limit_error" ->
+                ChatFailure("${provider.label} limited this request. Check your quota or retry shortly.", retryDelayMs = SHORT_RETRY_DELAY_MS)
+            "402", "insufficient_credits", "insufficient_quota" ->
                 ChatFailure("${provider.label} requires more credits for this request. Check your provider balance.")
             "500", "502", "503", "overloaded_error", "server_error" ->
-                ChatFailure("${provider.label} is temporarily unavailable. Try again shortly.")
+                ChatFailure("${provider.label} is temporarily unavailable. Try again shortly.", retryDelayMs = SHORT_RETRY_DELAY_MS)
             else -> ChatFailure("${provider.label} couldn’t finish this reply. You can retry.")
         }
     }

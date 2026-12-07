@@ -332,6 +332,8 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                     webSearchMode = model?.searchMode(viewModel.tavilyConfigured, privateChat = privateSession != null),
                     onConfigureSearch = openWebSearch.takeIf { privateSession == null },
                     onWebSearchChange = viewModel::updateWebSearch,
+                    sendError = viewModel.sendIssue?.takeIf { it.chatId == (privateSession?.id ?: selectedId) }?.reason,
+                    onDismissSendError = viewModel::clearSendIssue,
                     notices = { if (!drawerVisible) SnackbarHost(snackbars, Modifier.padding(horizontal = 12.dp)) }
                 )
             }

@@ -49,14 +49,14 @@ internal class TavilySearch(
         val request = Request.Builder().url(endpoint)
             .header("Authorization", "Bearer $key")
             .header("Accept", "application/json")
-            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .post(body.toString().toRequestBody("application/json".toMediaType()).singleAttempt())
             .build()
         return suspendCancellableCoroutine { result ->
             val call = client.newCall(request)
             result.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
-                    result.resumeWithException(ChatFailure("Couldn’t reach Tavily. Retry or turn off Tavily search."))
+                    result.resumeWithException(connectionFailure("Tavily", e))
                 }
 
                 override fun onResponse(call: Call, response: Response) {
@@ -64,17 +64,21 @@ internal class TavilySearch(
                         val hits = response.use { reply ->
                             if (!reply.isSuccessful) throw when (reply.code) {
                                 401, 403 -> ChatFailure("Check your Tavily API key in Settings.", reply.code)
-                                429, 432, 433 -> ChatFailure("Tavily’s search limit was reached. Retry later or turn off search.", reply.code)
-                                else -> ChatFailure("Tavily search failed. Retry or turn off search.", reply.code)
+                                429, 432, 433 -> ChatFailure("Tavily’s search limit was reached. Retry later or turn off search.",
+                                    reply.code, httpRetryDelay(reply.code, reply.header("Retry-After")))
+                                else -> ChatFailure("Tavily search failed. Retry or turn off search.",
+                                    reply.code, httpRetryDelay(reply.code, reply.header("Retry-After")))
                             }
-                            val source = reply.body?.source() ?: throw IOException("Missing response body")
-                            if (source.request(256L * 1024 + 1)) throw IOException("Search response is too large")
+                            val source = reply.body?.source() ?: throw ChatFailure("Tavily sent an empty response.")
+                            if (source.request(256L * 1024 + 1)) throw ChatFailure("Tavily’s response was too large to read.")
                             parseSearchHits(JSONObject(source.readUtf8()))
                         }
                         if (hits.isEmpty()) throw ChatFailure("Tavily found no usable sources. Try another query or turn off search.")
                         result.resume(hits)
                     } catch (failure: ChatFailure) {
                         result.resumeWithException(failure)
+                    } catch (failure: IOException) {
+                        result.resumeWithException(connectionFailure("Tavily", failure, readingReply = true))
                     } catch (_: Exception) {
                         result.resumeWithException(ChatFailure("Couldn’t read the Tavily search results."))
                     }
