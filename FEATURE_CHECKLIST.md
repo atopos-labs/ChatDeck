@@ -38,7 +38,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 - [ ] **P1** Create, rename, and delete chat folders, and move chats between them.
 - [ ] Move a chat to a different assistant.
 - [ ] Sort conversations by creation time or latest activity.
-- [ ] **P1** Select and delete multiple conversations at once.
+- [x] **P1** Select and delete multiple conversations at once.
 - [ ] Bookmark and unbookmark individual messages and browse them in one place.
 - [x] **P1** Index local messages for full-text search with relevance, newest-first, and oldest-first sorting.
 - [ ] **P1** Filter chat and message search by assistant.
@@ -142,7 +142,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 
 ### Backup, import, and recovery
 
-- [ ] **P0** Export and restore local ZIP backups.
+- [x] **P0** Export and restore local ZIP backups.
 - [ ] Back up and restore through WebDAV.
 - [ ] Back up and restore through S3-compatible storage.
 - [ ] Offer backup reminders.
