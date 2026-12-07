@@ -256,6 +256,17 @@ internal fun ModelSettingsDialog(viewModel: ChatViewModel, model: ChatModel, onC
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(model.label, style = MaterialTheme.typography.titleMedium)
+                val reported = remember(resolved.catalogInfo) {
+                    val inputs = resolved.catalogInfo?.inputs.orEmpty()
+                    listOfNotNull(inputs.takeIf { it.isNotEmpty() }?.let { "Inputs ${it.joinToString()}" }) +
+                        resolved.catalogDetails(reportedOnly = true)
+                }
+                if (reported.isNotEmpty()) {
+                    Text("Provider-reported capabilities", style = MaterialTheme.typography.labelMedium)
+                    Text(reported.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Text("No capability details provided.", style = MaterialTheme.typography.bodySmall)
+                }
                 SettingsChips("Inputs", ModelModality.entries, input, !saving) { input = it }
                 SettingsChips("Outputs", ModelModality.entries, output, !saving) { output = it }
                 SettingsChips("Capabilities", ModelCapability.entries, capabilities, !saving) { capabilities = it }

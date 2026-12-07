@@ -64,6 +64,7 @@ class ModelPickerTest {
         assertTrue(details.any { it.endsWith("context tokens") })
         assertTrue(details.any { it.endsWith("max output tokens") })
         assertTrue(text.catalogDetails().isEmpty())
+        assertTrue(configured.catalogDetails(reportedOnly = true).isEmpty())
     }
 
     private fun model(id: String, title: String, vararg media: ModelModality) = ChatModel(

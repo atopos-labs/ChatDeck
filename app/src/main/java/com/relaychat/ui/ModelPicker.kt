@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.relaychat.ChatViewModel
 import com.relaychat.R
+import com.relaychat.data.CatalogFeature
 import com.relaychat.data.ChatModel
 import com.relaychat.data.Provider
 import com.relaychat.data.ModelCapability
@@ -134,7 +135,7 @@ fun ModelPicker(
         !connected -> null
         choiceId != null -> availableById[choiceId]?.let(viewModel::resolveModel)
             ?: manualModelId?.takeIf { it == choiceId }?.let { viewModel.resolveModel(ChatModel(provider, it, it)) }
-        current?.provider?.name == provider.name -> current
+        current?.provider?.name == provider.name -> availableById[current.id]
         else -> null
     }
 
@@ -446,21 +447,20 @@ private fun ModelRow(
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                 }
-                val inputs = model.catalogInfo?.inputs.orEmpty()
-                val inputLabel = when {
-                    inputs.isNotEmpty() -> "Inputs ${inputs.joinToString(", ")}"
-                    catalogOnly -> "Input details unavailable"
-                    else -> model.inputSummary()
-                }
-                Text(inputLabel, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                if (showConfiguredInputs && inputs.isNotEmpty()) {
-                    Text("Configured inputs ${model.inputSummary()}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                }
                 if (showDetails) {
+                    val listedInputs = model.catalogInfo?.inputs.orEmpty()
+                    if (listedInputs.isNotEmpty()) {
+                        Text("Reported inputs ${listedInputs.joinToString()}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    }
+                    if (!catalogOnly && (listedInputs.isEmpty() || showConfiguredInputs)) {
+                        Text("Chat inputs ${model.inputSummary()}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    }
                     val details = remember(model.settings, model.catalogInfo) { model.catalogDetails() }
                     if (details.isNotEmpty()) {
                         Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     }
+                } else {
+                    Text(model.inputSummary(), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
                 if (catalogOnly) Text("Catalog only", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                 if (fitsAttachments) {
@@ -537,20 +537,26 @@ internal fun ChatModel.inputSummary(): String {
     return inputs.joinToString(" · ") { it.inputLabel }.ifBlank { "Input support unavailable" }
 }
 
-internal fun ChatModel.catalogDetails(): List<String> = buildList {
-    val capabilities = settings.capabilities + catalogInfo?.capabilities.orEmpty()
+internal fun ChatModel.catalogDetails(reportedOnly: Boolean = false): List<String> = buildList {
+    val configured = settings.takeUnless { reportedOnly }
+    val capabilities = configured?.capabilities.orEmpty() + catalogInfo?.capabilities.orEmpty()
     if (ModelCapability.REASONING in capabilities) add("Reasoning")
     if (ModelCapability.TOOLS in capabilities) add("Tools")
+    val features = catalogInfo?.features.orEmpty()
+    if (CatalogFeature.STREAMING in features) add("Streaming")
+    if (CatalogFeature.WEB_ACCESS in features) add("Provider web access")
+    if (CatalogFeature.STRUCTURED_OUTPUTS in features) add("Structured outputs")
+    if (CatalogFeature.CODE_EXECUTION in features) add("Provider code execution")
     val listedOutputs = catalogInfo?.outputs.orEmpty()
     if (listedOutputs.isNotEmpty()) {
         add("Outputs ${listedOutputs.joinToString()}")
-    } else if (settings.outputModalities.any { it != ModelModality.TEXT }) {
-        add("Configured outputs ${settings.outputModalities.joinToString { it.name.lowercase() }}")
+    } else if (configured != null && configured.outputModalities.any { it != ModelModality.TEXT }) {
+        add("Configured outputs ${configured.outputModalities.joinToString { it.name.lowercase() }}")
     }
     val numbers = NumberFormat.getIntegerInstance()
-    (catalogInfo?.contextTokens ?: settings.contextTokens)?.let { add("${numbers.format(it)} context tokens") }
+    (catalogInfo?.contextTokens ?: configured?.contextTokens)?.let { add("${numbers.format(it)} context tokens") }
     catalogInfo?.inputTokens?.let { add("${numbers.format(it)} max input tokens") }
-    (catalogInfo?.outputTokens ?: settings.maxOutputTokens)?.let { add("${numbers.format(it)} max output tokens") }
+    (catalogInfo?.outputTokens ?: configured?.maxOutputTokens)?.let { add("${numbers.format(it)} max output tokens") }
 }
 
 internal fun modelHeaderLabel(name: String, fits: (String) -> Boolean): String {

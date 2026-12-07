@@ -183,8 +183,11 @@ data class ModelCatalogInfo(
     val capabilities: Set<ModelCapability>,
     val contextTokens: Int?,
     val inputTokens: Int?,
-    val outputTokens: Int?
+    val outputTokens: Int?,
+    val features: Set<CatalogFeature> = emptySet()
 )
+
+enum class CatalogFeature { STREAMING, WEB_ACCESS, STRUCTURED_OUTPUTS, CODE_EXECUTION }
 
 private val uncensoredName = Regex("uncensored|abliterat|heretic|dolphin-mistral-24b-venice-edition", RegexOption.IGNORE_CASE)
 

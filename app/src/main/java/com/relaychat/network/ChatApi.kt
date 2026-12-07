@@ -3,6 +3,7 @@ package com.relaychat.network
 import com.relaychat.data.ChatModel
 import com.relaychat.data.ChatProtocol
 import com.relaychat.data.ChatTurn
+import com.relaychat.data.CatalogFeature
 import com.relaychat.data.CustomProvider
 import com.relaychat.data.GenerationPreferences
 import com.relaychat.data.ModelCapability
@@ -114,7 +115,7 @@ class ChatApi(
                 val label = labelFields.firstNotNullOfOrNull { field ->
                     (item.opt(field) as? String)?.takeIf(String::isNotBlank)
                 } ?: id
-                models.add(ChatModel(provider, id, label, catalogInfo = if (includeAll) catalogInfo(item, chat) else null))
+                models.add(ChatModel(provider, id, label, catalogInfo = catalogInfo(item, chat)))
             }
             nextPage = when {
                 provider == Provider.COHERE -> page.optString("next_page_token")
@@ -326,7 +327,7 @@ class ChatApi(
         val chatCapability = item.optJSONObject("capabilities")?.opt("completion_chat")
         if (chatCapability == false) return false
 
-        val type = item.optString("type").lowercase()
+        val type = item.optString("model_type").ifBlank { item.optString("type") }.lowercase()
         if (type in nonChatTypes || type.split('-', '_').any { it in nonChatIdParts }) return false
 
         val architecture = item.optJSONObject("architecture")
@@ -363,23 +364,52 @@ class ChatApi(
 private fun catalogInfo(item: JSONObject, chatCompatible: Boolean): ModelCatalogInfo {
     val topProvider = item.optJSONObject("top_provider")
     val capabilities = item.optJSONObject("capabilities")
+    val serverTools = capabilities?.optJSONObject("server_tools")
     val flags = catalogLabels(item.optJSONArray("supported_parameters"))
+    val type = item.optString("model_type").lowercase()
+    val inputs = catalogLabels(item.catalogModalities("input"))
+    val outputs = catalogLabels(item.catalogModalities("output"))
+    val vision = capabilities.reportsSupport("vision") || capabilities.reportsSupport("image_input")
+    val pdf = capabilities.reportsSupport("pdf_input")
     return ModelCatalogInfo(
         chatCompatible = chatCompatible,
-        inputs = catalogLabels(item.catalogModalities("input")),
-        outputs = catalogLabels(item.catalogModalities("output")),
-        capabilities = buildSet {
-            if ("tools" in flags || "tool_choice" in flags || capabilities?.opt("tools") == true ||
-                capabilities?.opt("function_calling") == true) add(ModelCapability.TOOLS)
-            if ("reasoning" in flags || "reasoning_effort" in flags || capabilities?.opt("reasoning") == true ||
-                item.opt("thinking") == true) add(ModelCapability.REASONING)
+        inputs = inputs.ifEmpty {
+            buildList {
+                if (type == "text" || chatCompatible && (vision || pdf)) add("text")
+                if (vision) add("image")
+                if (pdf) add("pdf")
+            }
         },
-        contextTokens = item.tokenLimit("context_length") ?: topProvider?.tokenLimit("context_length"),
-        inputTokens = item.tokenLimit("inputTokenLimit"),
+        outputs = outputs.ifEmpty {
+            when {
+                capabilities.reportsSupport("embeddings") || type == "embedding" -> listOf("embeddings")
+                type == "text" -> listOf("text")
+                type == "image" -> listOf("image")
+                type == "tts" -> listOf("audio")
+                else -> emptyList()
+            }
+        },
+        capabilities = buildSet {
+            if ("tools" in flags || "tool_choice" in flags || capabilities.reportsSupport("tools") ||
+                capabilities.reportsSupport("function_calling") || capabilities.reportsSupport("server_tools")) add(ModelCapability.TOOLS)
+            if ("reasoning" in flags || "reasoning_effort" in flags || capabilities.reportsSupport("reasoning") ||
+                capabilities.reportsSupport("thinking") || item.opt("thinking") == true) add(ModelCapability.REASONING)
+        },
+        contextTokens = item.tokenLimit("context_length") ?: item.tokenLimit("context_window") ?: topProvider?.tokenLimit("context_length"),
+        inputTokens = item.tokenLimit("inputTokenLimit") ?: item.tokenLimit("max_input_tokens"),
         outputTokens = item.tokenLimit("outputTokenLimit") ?: topProvider?.tokenLimit("max_completion_tokens")
-            ?: item.tokenLimit("max_completion_tokens")
+            ?: item.tokenLimit("max_completion_tokens") ?: item.tokenLimit("max_output_tokens") ?: item.tokenLimit("max_tokens"),
+        features = buildSet {
+            if (capabilities.reportsSupport("streaming")) add(CatalogFeature.STREAMING)
+            if (capabilities.reportsSupport("web") || serverTools.reportsSupport("web_search")) add(CatalogFeature.WEB_ACCESS)
+            if (capabilities.reportsSupport("structured_outputs")) add(CatalogFeature.STRUCTURED_OUTPUTS)
+            if (serverTools.reportsSupport("code_execution")) add(CatalogFeature.CODE_EXECUTION)
+        }
     )
 }
+
+private fun JSONObject?.reportsSupport(key: String): Boolean =
+    this?.opt(key) == true || this?.optJSONObject(key)?.opt("supported") == true
 
 private fun JSONObject.catalogModalities(direction: String): JSONArray? {
     val field = "${direction}_modalities"

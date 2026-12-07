@@ -3,10 +3,14 @@ package com.relaychat
 import com.relaychat.data.ChatModel
 import com.relaychat.data.AttachmentInput
 import com.relaychat.data.ChatTurn
+import com.relaychat.data.CatalogFeature
+import com.relaychat.data.ModelCapability
+import com.relaychat.data.ModelModality
 import com.relaychat.data.Provider
 import com.relaychat.data.Role
 import com.relaychat.network.ChatApi
 import com.relaychat.network.ChatFailure
+import com.relaychat.ui.catalogDetails
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -367,7 +371,57 @@ class ChatApiTest {
             ]}
         """.trimIndent()))
         val models = api.listModels(Provider.POLLINATIONS, "pollinations-test")
-        assertEquals(listOf(ChatModel(Provider.POLLINATIONS, "vendor/chat", "Chat")), models)
+        val model = models.single()
+        assertEquals("vendor/chat", model.id)
+        assertEquals("Chat", model.label)
+        assertEquals(listOf("text", "image"), requireNotNull(model.catalogInfo).inputs)
+        assertFalse(model.supportsInput(ModelModality.IMAGE))
+    }
+
+    @Test
+    fun anonRouterChatCatalogRetainsReportedCapabilitiesAndFiltersMediaRoutes() = runBlocking {
+        val api = ChatApi(endpoints = mapOf(Provider.ANONROUTER to server.url("/v1/")))
+        server.enqueue(MockResponse().setBody("""
+            {"data":[
+              {"id":"vendor/chat","display_name":"Routing Fixture","model_type":"text",
+               "context_window":65536,"max_output_tokens":4096,
+               "capabilities":{"vision":true,"tools":true,"streaming":true,"web":true,"reasoning":{"supported":true}}},
+              {"id":"vendor/art","model_type":"image"},
+              {"id":"vendor/voice","model_type":"tts"}
+            ]}
+        """.trimIndent()))
+
+        val model = api.listModels(Provider.ANONROUTER, "fixture").single()
+        val catalog = requireNotNull(model.catalogInfo)
+
+        assertEquals("Routing Fixture", model.label)
+        assertEquals(listOf("text", "image"), catalog.inputs)
+        assertEquals(listOf("text"), catalog.outputs)
+        assertEquals(65536, catalog.contextTokens)
+        assertEquals(4096, catalog.outputTokens)
+        assertEquals(setOf(ModelCapability.TOOLS, ModelCapability.REASONING), catalog.capabilities)
+        assertEquals(setOf(CatalogFeature.WEB_ACCESS, CatalogFeature.STREAMING), catalog.features)
+        assertTrue(model.catalogDetails(reportedOnly = true).containsAll(listOf("Reasoning", "Tools", "Streaming", "Provider web access", "Outputs text")))
+        assertFalse(model.supportsInput(ModelModality.IMAGE))
+        assertEquals("/v1/models", server.takeRequest().path)
+    }
+
+    @Test
+    fun claudeCatalogReadsNestedFlagsAndTokenLimits() = runBlocking {
+        server.enqueue(MockResponse().setBody("""
+            {"data":[{"id":"claude-fixture","display_name":"Claude Fixture","max_input_tokens":200000,"max_tokens":8192,
+              "capabilities":{"image_input":{"supported":true},"pdf_input":{"supported":true},
+               "thinking":{"supported":false},"structured_outputs":{"supported":true},
+               "server_tools":{"supported":true,"web_search":{"supported":true},"code_execution":{"supported":false}}}}]}
+        """.trimIndent()))
+
+        val catalog = requireNotNull(api.listModels(Provider.ANTHROPIC, "fixture").single().catalogInfo)
+
+        assertEquals(listOf("text", "image", "pdf"), catalog.inputs)
+        assertEquals(200000, catalog.inputTokens)
+        assertEquals(8192, catalog.outputTokens)
+        assertEquals(setOf(ModelCapability.TOOLS), catalog.capabilities)
+        assertEquals(setOf(CatalogFeature.WEB_ACCESS, CatalogFeature.STRUCTURED_OUTPUTS), catalog.features)
     }
 
     @Test
@@ -391,7 +445,7 @@ class ChatApiTest {
         assertEquals(listOf("text", "image"), chat.inputs)
         assertEquals(32000, chat.contextTokens)
         assertEquals(4096, chat.outputTokens)
-        assertEquals(setOf(com.relaychat.data.ModelCapability.REASONING, com.relaychat.data.ModelCapability.TOOLS), chat.capabilities)
+        assertEquals(setOf(ModelCapability.REASONING, ModelCapability.TOOLS), chat.capabilities)
         assertFalse(embed.chatCompatible)
         assertEquals(listOf("embeddings"), embed.outputs)
     }
