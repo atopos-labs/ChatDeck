@@ -71,7 +71,7 @@ import kotlinx.coroutines.launch
 
 private enum class Screen {
     CHAT, SETTINGS, API_KEYS, PROVIDER_MODELS, MODEL_PICKER, MODELS, BACKUP, APPEARANCE, ASSISTANTS, SPEECH, REQUEST_ACTIVITY,
-    ACTIVE_TASKS, SAVED_PROMPTS, BOOKMARKS, WEB_SEARCH
+    ACTIVE_TASKS, SAVED_PROMPTS, BOOKMARKS, WEB_SEARCH, SCHEDULED_PROMPTS
 }
 
 @Composable
@@ -144,6 +144,13 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
             screen = Screen.BACKUP
             scope.launch { drawer.close() }
             viewModel.acknowledgeBackupPage()
+        }
+    }
+    LaunchedEffect(viewModel.schedulesRequested) {
+        if (viewModel.schedulesRequested) {
+            screen = Screen.SCHEDULED_PROMPTS
+            drawer.close()
+            viewModel.acknowledgeSchedules()
         }
     }
 
@@ -268,6 +275,12 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                             scope.launch {
                                 drawer.close()
                                 screen = Screen.BOOKMARKS
+                            }
+                        },
+                        onScheduledPrompts = {
+                            scope.launch {
+                                drawer.close()
+                                screen = Screen.SCHEDULED_PROMPTS
                             }
                         },
                         onNewChat = newChat,
@@ -427,6 +440,11 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                 AssistantsScreen(assistants, viewModel, closePage, openKeys)
             }
             Screen.SAVED_PROMPTS -> SavedPromptsScreen(savedPrompts, viewModel, closePage)
+            Screen.SCHEDULED_PROMPTS -> pageState.SaveableStateProvider(Screen.SCHEDULED_PROMPTS.name) {
+                ScheduledPromptsScreen(viewModel, model.takeIf { privateSession == null },
+                    onOpenChat = { openChat(it, null) }, chatIds = conversations.mapTo(hashSetOf()) { it.id },
+                    onProviders = openKeys, onBack = closePage)
+            }
             Screen.WEB_SEARCH -> WebSearchSettings(viewModel, closePage)
             Screen.BOOKMARKS -> {
                 val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle(initialValue = emptyList())

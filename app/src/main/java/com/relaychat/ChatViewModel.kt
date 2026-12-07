@@ -158,6 +158,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         private set
     internal var backupPageRequested by mutableStateOf(false)
         private set
+    internal var schedulesRequested by mutableStateOf(false)
+        private set
     internal var privateChat by mutableStateOf<PrivateChatSession?>(null)
         private set
     private var rememberedModel by mutableStateOf<ChatModel?>(null)
@@ -293,6 +295,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     internal fun requestBackupPage() { backupPageRequested = true }
 
     internal fun acknowledgeBackupPage() { backupPageRequested = false }
+
+    internal fun requestSchedules() { schedulesRequested = true }
+
+    internal fun acknowledgeSchedules() { schedulesRequested = false }
 
     internal fun updateDraft(value: String, privateId: String?) {
         val session = privateChat

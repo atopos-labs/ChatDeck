@@ -55,6 +55,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 - [ ] Generate suggested follow-up questions.
 - [ ] Queue messages while a reply is generating.
 - [x] **P1** Show active background work in a task panel and surface reply progress in Android notifications.
+- [x] Run prompts on a one-time, daily, or weekly schedule, save replies as chats, and notify when they finish.
 - [ ] Offer a floating quick-reply overlay during background generation.
 
 ### Rich responses and sharing

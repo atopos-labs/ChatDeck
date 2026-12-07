@@ -92,6 +92,21 @@ data class MessageSearchHit(
 
 @Dao
 interface ChatDao {
+    @Query("SELECT * FROM ScheduledPrompt ORDER BY enabled DESC, nextAt IS NULL, nextAt, title COLLATE NOCASE, id")
+    fun observeScheduledPrompts(): Flow<List<ScheduledPrompt>>
+
+    @Query("SELECT * FROM ScheduledPrompt WHERE enabled OR queuedRun IS NOT NULL")
+    suspend fun activeScheduledPrompts(): List<ScheduledPrompt>
+
+    @Query("SELECT * FROM ScheduledPrompt WHERE id = :id")
+    suspend fun scheduledPrompt(id: String): ScheduledPrompt?
+
+    @Upsert
+    suspend fun saveScheduledPrompt(prompt: ScheduledPrompt)
+
+    @Query("DELETE FROM ScheduledPrompt WHERE id = :id AND runningToken IS NULL")
+    suspend fun deleteScheduledPrompt(id: String): Int
+
     @Query("SELECT * FROM Conversation ORDER BY pinned DESC, updatedAt DESC, id")
     fun observeConversations(): Flow<List<Conversation>>
 
@@ -219,8 +234,8 @@ interface ChatDao {
 }
 
 @Database(
-    entities = [Conversation::class, Message::class, MessageSearchIndex::class, ReplyAlternative::class, AssistantProfile::class, SavedPrompt::class],
-    version = 11,
+    entities = [Conversation::class, Message::class, MessageSearchIndex::class, ReplyAlternative::class, AssistantProfile::class, SavedPrompt::class, ScheduledPrompt::class],
+    version = 12,
     exportSchema = false
 )
 abstract class ChatDatabase : RoomDatabase() {
@@ -298,13 +313,24 @@ abstract class ChatDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE Conversation ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
             }
         }
+        private val migration11To12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""CREATE TABLE IF NOT EXISTS ScheduledPrompt (
+                    id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, prompt TEXT NOT NULL,
+                    providerId TEXT NOT NULL, modelId TEXT NOT NULL, modelLabel TEXT NOT NULL,
+                    firstAt INTEGER NOT NULL, zone TEXT NOT NULL, cadence TEXT NOT NULL,
+                    nextAt INTEGER, enabled INTEGER NOT NULL, runningToken TEXT, lastRunAt INTEGER,
+                    lastChatId TEXT, lastError TEXT, queuedRun TEXT
+                )""".trimIndent())
+            }
+        }
 
         fun get(context: Context): ChatDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext,
                 ChatDatabase::class.java,
                 "relay-chat.db"
-            ).addMigrations(migration1To2, migration2To3, migration3To4, migration4To5, migration5To6, migration6To7, migration7To8, migration8To9, migration9To10, migration10To11)
+            ).addMigrations(migration1To2, migration2To3, migration3To4, migration4To5, migration5To6, migration6To7, migration7To8, migration8To9, migration9To10, migration10To11, migration11To12)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) { installMessageSearchIndex(db) }
                 }).build().also { instance = it }

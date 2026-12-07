@@ -298,6 +298,7 @@ private val RequestSource.label: String
         RequestSource.CHAT -> "Chat replies"
         RequestSource.TITLE -> "Chat titles"
         RequestSource.TEST -> "Connection tests"
+        RequestSource.SCHEDULED_PROMPT -> "Scheduled prompts"
     }
 
 internal fun UsageWindow.dateLabel(withYear: Boolean = true): String {

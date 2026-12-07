@@ -72,6 +72,10 @@ class MainActivity : ComponentActivity() {
             chatViewModel.requestBackupPage()
             return
         }
+        if (intent?.action == OPEN_SCHEDULES_ACTION) {
+            chatViewModel.requestSchedules()
+            return
+        }
         runCatching { parseSharedInput(intent) }.getOrNull()?.let(chatViewModel::acceptSharedInput)
     }
 }

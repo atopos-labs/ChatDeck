@@ -83,6 +83,7 @@ fun ChatDrawer(
     onClose: () -> Unit,
     onSettings: () -> Unit,
     onBookmarks: () -> Unit,
+    onScheduledPrompts: () -> Unit,
     onNewChat: () -> Unit,
     onNewPrivateChat: (() -> Unit)?,
     onOpen: (String) -> Unit,
@@ -385,6 +386,11 @@ fun ChatDrawer(
         }
         if (!keyboardVisible) {
             HorizontalDivider(color = colors.outlineVariant)
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+                TextButton(onClick = { focus.clearFocus(); onScheduledPrompts() }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    ActionLabel(GlyphShape.CLOCK, "Scheduled prompts")
+                }
+            }
             BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
                 val textOnly = maxWidth / density.fontScale < 240.dp
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
