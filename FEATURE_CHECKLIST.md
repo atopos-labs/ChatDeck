@@ -47,6 +47,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 ### Composer and background work
 
 - [x] **P0** Save a separate draft for each conversation and restore it after restart.
+- [x] Retry temporary send failures once before reply text arrives and return unsent prompts to the draft.
 - [x] Save reusable quick messages and insert them into the composer.
 - [x] **P1** Generate and regenerate chat titles using an AI model.
 - [ ] Generate suggested follow-up questions.
@@ -158,6 +159,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 - [x] **P1** Show usage totals and trends by date range, model, and source.
 - [x] **P1** Show per-message token counts, generation speed, and timing in a compact, expandable stats row.
 - [x] **P1** Provide a request log viewer.
+- [x] Export the filtered usage and request log as CSV.
 - [ ] Support a per-app network proxy and custom User-Agent.
 - [ ] Add configurable automatic request retry.
 

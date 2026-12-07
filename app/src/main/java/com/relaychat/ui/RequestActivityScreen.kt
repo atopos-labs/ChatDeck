@@ -1,5 +1,7 @@
 package com.relaychat.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.relaychat.data.RequestActivity
 import com.relaychat.data.RequestActivityStore
 import com.relaychat.data.RequestSource
@@ -71,6 +74,10 @@ private enum class UsageTab(val label: String) { OVERVIEW("Overview"), REQUESTS(
 fun RequestActivityScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val store = remember(context) { RequestActivityStore.get(context) }
+    val exporter: UsageCsvExport = viewModel()
+    val createCsv = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        exporter.save(uri, context.contentResolver)
+    }
     val entries by store.entries.collectAsStateWithLifecycle()
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now(zone)
@@ -100,7 +107,12 @@ fun RequestActivityScreen(onBack: () -> Unit) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        PageHeader("Usage & request log", onBack)
+        PageHeader("Usage & request log", onBack) {
+            TextButton(enabled = filtered.isNotEmpty() && !exporter.exporting,
+                onClick = { exporter.choose(filtered, window, zone) { createCsv.launch(it) } }) {
+                Text(if (exporter.exporting) "Exporting…" else "Export CSV")
+            }
+        }
         TabRow(selectedTabIndex = tab.ordinal, containerColor = MaterialTheme.colorScheme.background) {
             UsageTab.entries.forEach { choice ->
                 Tab(selected = tab == choice, onClick = { tab = choice }, text = { Text(choice.label) })
@@ -130,6 +142,9 @@ fun RequestActivityScreen(onBack: () -> Unit) {
                         UsageFilter(model ?: "All models", listOf(null) + models, { it ?: "All models" }, Modifier.weight(1f)) { model = it }
                         UsageFilter(source?.label ?: "All sources", listOf(null) + RequestSource.entries,
                             { it?.label ?: "All sources" }, Modifier.weight(1f)) { source = it }
+                    }
+                    exporter.message?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
