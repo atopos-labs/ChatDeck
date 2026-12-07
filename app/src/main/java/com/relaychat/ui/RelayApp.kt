@@ -170,6 +170,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                             conversations = conversations,
                             activeId = selectedId,
                             busy = viewModel.busy,
+                            generatingTitleFor = viewModel.generatingTitleFor,
                             searchMessages = viewModel::searchMessages,
                             onBack = closePage,
                             onSettings = openKeys,
@@ -179,6 +180,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                             onOpen = { openChat(it, null) },
                             onOpenMessage = { chatId, messageId -> openChat(chatId, messageId) },
                             onRename = viewModel::rename,
+                            onGenerateTitle = viewModel::generateTitle,
                             onSetPinned = viewModel::setPinned,
                             onDelete = viewModel::delete,
                             onDeleteMany = viewModel::deleteConversations

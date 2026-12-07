@@ -135,6 +135,9 @@ interface ChatDao {
     @Query("UPDATE Conversation SET title = :title WHERE id = :id")
     suspend fun rename(id: String, title: String)
 
+    @Query("UPDATE Conversation SET title = :title WHERE id = :id AND title = :previousTitle")
+    suspend fun renameIfCurrent(id: String, previousTitle: String, title: String): Int
+
     @Query("UPDATE Conversation SET pinned = :pinned WHERE id = :id")
     suspend fun setPinned(id: String, pinned: Boolean)
 

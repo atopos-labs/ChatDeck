@@ -69,6 +69,7 @@ fun HistoryScreen(
     conversations: List<Conversation>,
     activeId: String?,
     busy: Boolean,
+    generatingTitleFor: String?,
     searchMessages: (String, Int, MessageSearchSort) -> Flow<List<MessageSearchHit>>,
     onBack: () -> Unit,
     onSettings: () -> Unit,
@@ -78,6 +79,7 @@ fun HistoryScreen(
     onOpen: (String) -> Unit,
     onOpenMessage: (String, String) -> Unit,
     onRename: (String, String) -> Unit,
+    onGenerateTitle: (String) -> Unit,
     onSetPinned: (String, Boolean) -> Unit,
     onDelete: (String) -> Unit,
     onDeleteMany: (Set<String>) -> Unit
@@ -270,6 +272,8 @@ fun HistoryScreen(
                         onMove = { moveChat = chat.id },
                         onPinToggle = { onSetPinned(chat.id, !chat.pinned) },
                         onRename = { renameId = chat.id },
+                        generatingTitle = generatingTitleFor == chat.id,
+                        onGenerateTitle = ({ onGenerateTitle(chat.id) }).takeIf { !busy && generatingTitleFor == null },
                         onDelete = { deleteId = chat.id }
                     )
                 }
@@ -421,6 +425,8 @@ private fun HistoryRow(
     onMove: () -> Unit,
     onPinToggle: () -> Unit,
     onRename: () -> Unit,
+    generatingTitle: Boolean,
+    onGenerateTitle: (() -> Unit)?,
     onDelete: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -471,6 +477,11 @@ private fun HistoryRow(
                     )
                     DropdownMenuItem(text = { Text("Move to folder") }, onClick = { menu = false; onMove() })
                     DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; onRename() })
+                    DropdownMenuItem(
+                        text = { Text(if (generatingTitle) "Generating title…" else "Generate title") },
+                        enabled = onGenerateTitle != null,
+                        onClick = { menu = false; onGenerateTitle?.invoke() }
+                    )
                     DropdownMenuItem(
                         text = { Text("Delete", color = colors.error) },
                         onClick = { menu = false; onDelete() },

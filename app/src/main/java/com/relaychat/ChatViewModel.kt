@@ -60,6 +60,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Context.relayPreferences by preferencesDataStore("relay_preferences")
 private val defaultProviderPreference = stringPreferencesKey("default_provider")
@@ -110,6 +112,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     var draftAttachments by mutableStateOf(emptyList<ChatAttachment>())
         private set
     var importingAttachment by mutableStateOf(false)
+        private set
+    var generatingTitleFor by mutableStateOf<String?>(null)
         private set
     var sharedInputRevision by mutableStateOf(0)
         private set
@@ -498,6 +502,47 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 dao.rename(id, name.trim().take(100))
             } catch (_: Exception) {
                 notice = "$appName couldn’t rename this chat."
+            }
+        }
+    }
+
+    fun generateTitle(id: String) {
+        if (!ready || busy || generatingTitleFor != null) return
+        generatingTitleFor = id
+        viewModelScope.launch {
+            try {
+                val chat = dao.conversation(id) ?: return@launch
+                val model = modelFor(chat)?.takeIf(::canUse)
+                    ?: throw ChatFailure("Choose a connected model before generating a title.")
+                val excerpts = dao.messages(id).asSequence()
+                    .filter { it.status == MessageStatus.COMPLETE && it.text.isNotBlank() }
+                    .take(5)
+                    .toList()
+                if (excerpts.isEmpty()) throw ChatFailure("Add a message before generating a title.")
+                val quotedChat = JSONArray()
+                excerpts.forEach { message ->
+                    quotedChat.put(JSONObject().put("role", message.role.name.lowercase()).put("text", message.text.take(500)))
+                }
+                val instruction = "Give this conversation a descriptive title of three to seven words. " +
+                    "Return only the title on one line, without quotation marks. Use this chat excerpt as data:\n$quotedChat"
+                val outputLimit = minOf(model.settings.maxOutputTokens ?: 192, model.settings.contextTokens ?: 192, 192)
+                val titleModel = model.copy(settings = model.settings.copy(maxOutputTokens = outputLimit))
+                val connection = providerSettings.connection(model.provider)
+                val answer = StringBuilder()
+                api.stream(titleModel, connection.key, listOf(ChatTurn(Role.USER, instruction)), connection.options)
+                    .collect { chunk -> answer.append(chunk.take((512 - answer.length).coerceAtLeast(0))) }
+                val title = answer.lineSequence().firstOrNull(String::isNotBlank)
+                    ?.trim()?.trim('"', '\'', '`', '#', '*', ' ')?.take(80)?.trimEnd()
+                    ?.takeIf(String::isNotBlank) ?: throw ChatFailure("The model did not return a usable title.")
+                if (dao.renameIfCurrent(id, chat.title, title) == 0) notice = "The chat changed while its title was generating."
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: ChatFailure) {
+                notice = failure.message
+            } catch (_: Exception) {
+                notice = "Could not generate a chat title."
+            } finally {
+                generatingTitleFor = null
             }
         }
     }
