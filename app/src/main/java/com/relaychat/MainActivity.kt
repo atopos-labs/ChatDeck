@@ -1,6 +1,7 @@
 package com.relaychat
 
 import android.graphics.Color
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -12,14 +13,17 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.ViewModelProvider
 import com.relaychat.ui.RelayApp
 import com.relaychat.ui.RelayTheme
 import com.relaychat.ui.rememberChatAppearance
 
 class MainActivity : ComponentActivity() {
+    private val chatViewModel: ChatViewModel by lazy { ViewModelProvider(this)[ChatViewModel::class.java] }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) receiveShare(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
@@ -29,7 +33,6 @@ class MainActivity : ComponentActivity() {
         }
         val systemBars = WindowCompat.getInsetsController(window, window.decorView)
         setContent {
-            val chatViewModel: ChatViewModel = viewModel()
             val appearance by chatViewModel.appearance.collectAsStateWithLifecycle()
             val chatAppearance = rememberChatAppearance()
             val dark = when (appearance) {
@@ -45,5 +48,15 @@ class MainActivity : ComponentActivity() {
                 RelayApp(chatViewModel, appearance, chatAppearance)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        receiveShare(intent)
+    }
+
+    private fun receiveShare(intent: Intent?) {
+        runCatching { parseSharedInput(intent) }.getOrNull()?.let(chatViewModel::acceptSharedInput)
     }
 }

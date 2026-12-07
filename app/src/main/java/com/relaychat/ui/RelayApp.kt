@@ -72,6 +72,16 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
     val speech = rememberChatSpeechController()
     val lifecycleOwner = LocalLifecycleOwner.current
     val colors = MaterialTheme.colorScheme
+    var handledShare by rememberSaveable { mutableStateOf(0) }
+
+    LaunchedEffect(viewModel.sharedInputRevision) {
+        val revision = viewModel.sharedInputRevision
+        if (revision > 0 && revision != handledShare) {
+            handledShare = revision
+            searchTargetMessageId = null
+            screen = Screen.CHAT
+        }
+    }
 
     LaunchedEffect(viewModel.notice) {
         viewModel.notice?.let {

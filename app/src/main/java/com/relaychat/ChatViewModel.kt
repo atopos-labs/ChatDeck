@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -41,6 +42,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asSharedFlow
@@ -103,6 +105,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         private set
     var importingAttachment by mutableStateOf(false)
         private set
+    var sharedInputRevision by mutableStateOf(0)
+        private set
     private var rememberedModel by mutableStateOf<ChatModel?>(null)
     val draftModel: ChatModel?
         get() = rememberedModel?.let(::resolveModel)
@@ -139,6 +143,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     private var replyJob: Job? = null
     private val drafts = mutableMapOf<String, String>()
     private val attachmentDrafts = mutableMapOf<String, List<ChatAttachment>>()
+    private val sharedInputs = Channel<SharedInput>(capacity = 4)
     private val _completedReplies = MutableSharedFlow<CompletedReply>(extraBufferCapacity = 1)
     val completedReplies = _completedReplies.asSharedFlow()
     private val modelJobs = mutableMapOf<ProviderProfile, Job>()
@@ -179,6 +184,24 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 notice = "$appName couldn’t open your local chat storage."
             }
         }
+        viewModelScope.launch {
+            for (input in sharedInputs) {
+                snapshotFlow { ready && !busy && !importingAttachment }.first { it }
+                select(null)
+                sharedInputRevision++
+                val text = input.text
+                if (text != null) {
+                    val combined = if (draft.isBlank()) text else "$draft\n\n$text"
+                    saveDraft(null, combined.take(MAX_PROMPT_CHARS))
+                    if (combined.length > MAX_PROMPT_CHARS) notice = "Shared text exceeded the draft limit."
+                }
+                if (input.uris.isNotEmpty()) importAttachments(null, input.uris)
+            }
+        }
+    }
+
+    internal fun acceptSharedInput(input: SharedInput) {
+        if (sharedInputs.trySend(input).isFailure) notice = "ChatDeck is already importing shared items."
     }
 
     fun updateDraft(value: String) {
@@ -207,29 +230,35 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     fun attach(uri: Uri) {
         if (!ready || busy || importingAttachment) return
         val id = selectedId.value
+        viewModelScope.launch { importAttachments(id, listOf(uri)) }
+    }
+
+    private suspend fun importAttachments(id: String?, uris: List<Uri>) {
         val name = attachmentDraftName(id)
-        if (attachmentDrafts[name].orEmpty().size >= AttachmentStore.MAX_FILES) {
-            notice = "Attach up to ${AttachmentStore.MAX_FILES} files per message."
-            return
-        }
         importingAttachment = true
-        viewModelScope.launch {
-            try {
-                val attachment = withContext(Dispatchers.IO) { attachmentStore.import(uri) }
-                if (id != null && dao.conversation(id) == null) {
-                    withContext(Dispatchers.IO) { attachmentStore.remove(attachment) }
-                    return@launch
+        try {
+            for (uri in uris) {
+                if (attachmentDrafts[name].orEmpty().size >= AttachmentStore.MAX_FILES) {
+                    notice = "Attach up to ${AttachmentStore.MAX_FILES} files per message."
+                    break
                 }
-                saveAttachmentDraft(id, attachmentDrafts[name].orEmpty() + attachment)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: IOException) {
-                notice = failure.message ?: "Could not attach this file."
-            } catch (_: Exception) {
-                notice = "Could not attach this file."
-            } finally {
-                importingAttachment = false
+                try {
+                    val attachment = withContext(Dispatchers.IO) { attachmentStore.import(uri) }
+                    if (id != null && dao.conversation(id) == null) {
+                        withContext(Dispatchers.IO) { attachmentStore.remove(attachment) }
+                        break
+                    }
+                    saveAttachmentDraft(id, attachmentDrafts[name].orEmpty() + attachment)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: IOException) {
+                    notice = failure.message ?: "Could not attach this file."
+                } catch (_: Exception) {
+                    notice = "Could not attach this file."
+                }
             }
+        } finally {
+            importingAttachment = false
         }
     }
 
