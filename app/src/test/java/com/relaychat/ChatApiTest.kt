@@ -407,26 +407,6 @@ class ChatApiTest {
     }
 
     @Test
-    fun anonRouterPublicDescriptionsUseExactIdsWithoutCredentials() = runBlocking {
-        val api = ChatApi(anonRouterCatalogUrl = server.url("/v1/catalog/models"))
-        server.enqueue(MockResponse().setBody("""
-            {"models":[
-              {"id":"vendor/chat","description":"A provider description with two paragraphs.\n\nSecond paragraph."},
-              {"id":"vendor/other","shortDescription":"A short description."},
-              {"id":"vendor/empty","description":false}
-            ]}
-        """.trimIndent()))
-
-        assertEquals(mapOf(
-            "vendor/chat" to "A provider description with two paragraphs.\n\nSecond paragraph.",
-            "vendor/other" to "A short description."
-        ), api.anonRouterDescriptions())
-        val request = server.takeRequest()
-        assertEquals("/v1/catalog/models", request.path)
-        assertNull(request.getHeader("Authorization"))
-    }
-
-    @Test
     fun claudeCatalogReadsNestedFlagsAndTokenLimits() = runBlocking {
         server.enqueue(MockResponse().setBody("""
             {"data":[{"id":"claude-fixture","display_name":"Claude Fixture","max_input_tokens":200000,"max_tokens":8192,
@@ -449,7 +429,7 @@ class ChatApiTest {
         val api = ChatApi(endpoints = mapOf(Provider.OPENROUTER to server.url("/v1/")))
         server.enqueue(MockResponse().setBody("""
             {"data":[
-              {"id":"vendor/chat","name":"Vision Chat","context_length":32000,"description":"A model that accepts text and images.",
+              {"id":"vendor/chat","name":"Vision Chat","context_length":32000,
                "architecture":{"input_modalities":["text","image"],"output_modalities":["text"]},
                "supported_parameters":["tools","reasoning"],"top_provider":{"max_completion_tokens":4096}},
               {"id":"vendor/embed","name":"Embed","input_modalities":["text"],"output_modalities":["embeddings"]}
@@ -465,7 +445,6 @@ class ChatApiTest {
         assertEquals(listOf("text", "image"), chat.inputs)
         assertEquals(32000, chat.contextTokens)
         assertEquals(4096, chat.outputTokens)
-        assertEquals("A model that accepts text and images.", chat.description)
         assertEquals(setOf(ModelCapability.REASONING, ModelCapability.TOOLS), chat.capabilities)
         assertFalse(embed.chatCompatible)
         assertEquals(listOf("embeddings"), embed.outputs)

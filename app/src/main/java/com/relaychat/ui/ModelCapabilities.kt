@@ -14,7 +14,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.relaychat.data.ChatModel
 import java.text.NumberFormat
@@ -54,7 +53,7 @@ internal fun ChatModel.modelTokenSummary(): String = buildList {
 }.joinToString(" · ")
 
 @Composable
-internal fun ModelProviderReport(model: ChatModel, state: ModelCatalogState, description: String?, compactDescription: Boolean) {
+internal fun ModelProviderReport(model: ChatModel, state: ModelCatalogState) {
     val info = model.catalogInfo
     val featureLabels = model.reportedFeatureLabels()
     val numbers = NumberFormat.getIntegerInstance()
@@ -62,11 +61,6 @@ internal fun ModelProviderReport(model: ChatModel, state: ModelCatalogState, des
         it.contextTokens != null || it.inputTokens != null || it.outputTokens != null
     } == true
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (description != null) {
-            Text("About this model", style = MaterialTheme.typography.titleSmall)
-            Text(description, style = MaterialTheme.typography.bodyMedium,
-                maxLines = if (compactDescription) 3 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
-        }
         Text("Provider capabilities", style = MaterialTheme.typography.titleSmall)
         if (!reported) {
             Text(model.reportedCapabilities(state), style = MaterialTheme.typography.bodySmall,

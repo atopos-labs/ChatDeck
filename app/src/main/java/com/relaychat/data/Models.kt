@@ -184,8 +184,7 @@ data class ModelCatalogInfo(
     val contextTokens: Int?,
     val inputTokens: Int?,
     val outputTokens: Int?,
-    val features: Set<CatalogFeature> = emptySet(),
-    val description: String? = null
+    val features: Set<CatalogFeature> = emptySet()
 )
 
 enum class CatalogFeature { STREAMING, WEB_ACCESS, STRUCTURED_OUTPUTS, CODE_EXECUTION }

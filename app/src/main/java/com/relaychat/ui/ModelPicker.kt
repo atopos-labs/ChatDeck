@@ -167,10 +167,7 @@ fun ModelPicker(
             else -> ModelCatalogState.NOT_LOADED
         }
     }
-    val refresh = {
-        browseRefresh++
-        if (!browsing) viewModel.refreshModels(provider)
-    }
+    val refresh = { if (browsing) browseRefresh++ else viewModel.refreshModels(provider) }
     val current = selected?.let(viewModel::resolveModel)
     val recent = remember(provider.name) { viewModel.recentModels.load(provider) }
     val availableById = (catalog + listOfNotNull(current?.takeIf { it.provider.name == provider.name }) + recent +
@@ -242,11 +239,6 @@ fun ModelPicker(
             }
         } else if (connected && provider !in viewModel.models) viewModel.refreshModels(provider)
     }
-    val needsAnonRouterDescriptions = managing && ((provider == Provider.ANONROUTER && connected) ||
-        (allFavorites && favoritesFor(Provider.ANONROUTER).isNotEmpty()))
-    LaunchedEffect(needsAnonRouterDescriptions, browseRefresh) {
-        if (needsAnonRouterDescriptions) viewModel.loadAnonRouterDescriptions()
-    }
 
     val renderModel: @Composable (ChatModel) -> Unit = { model ->
         val ids = favoritesFor(model.provider)
@@ -262,7 +254,6 @@ fun ModelPicker(
             providerConfigured = model.provider in viewModel.configured,
             catalogOnly = catalogOnly(model),
             catalogState = catalogState(model.provider),
-            description = if (managing) viewModel.modelDescription(model) else null,
             onDetails = { viewingModel = model },
             onFavorite = { updateFavorites(model.provider, if (favorite) ids - model.id else ids + model.id) },
             onClick = {
@@ -581,7 +572,7 @@ private fun ModelRow(
     model: ChatModel, isSelected: Boolean, favorite: Boolean, fitsAttachments: Boolean,
     canEditFavorites: Boolean, showDetails: Boolean, showProvider: Boolean, providerConfigured: Boolean,
     catalogOnly: Boolean, catalogState: ModelCatalogState,
-    description: String?, onDetails: () -> Unit, onFavorite: () -> Unit, onClick: () -> Unit
+    onDetails: () -> Unit, onFavorite: () -> Unit, onClick: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val darkSurface = colors.surface.luminance() < 0.5f
@@ -644,10 +635,6 @@ private fun ModelRow(
             }
             if (showDetails) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (description != null) {
-                        val preview = remember(description) { description.replace(Regex("\\s+"), " ") }
-                        Text(preview, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
                     val badges = remember(model.catalogInfo) { model.modelSummaryBadges() }
                     val tokens = remember(model.catalogInfo) { model.modelTokenSummary() }
                     ModelCapabilityBadges(badges)

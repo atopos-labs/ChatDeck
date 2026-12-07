@@ -285,7 +285,7 @@ internal fun ModelSettingsDialog(
             ) {
                 Text(model.label, style = MaterialTheme.typography.titleMedium)
                 ModelIdentity(resolved)
-                ModelProviderReport(resolved, catalogState, viewModel.modelDescription(resolved), compactDescription = !readOnly)
+                ModelProviderReport(resolved, catalogState)
                 if (catalogOnly) {
                     Text("This catalog model cannot be used in chat.", style = MaterialTheme.typography.bodySmall)
                 }
