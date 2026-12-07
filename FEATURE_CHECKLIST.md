@@ -155,7 +155,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 ### Usage stats and diagnostics
 
 - [x] **P1** Show usage totals and trends by date range, model, and source.
-- [x] **P1** Show per-message token counts, generation speed, and timing when available.
+- [x] **P1** Show per-message token counts, generation speed, and timing in a compact, expandable stats row.
 - [x] **P1** Provide a request log viewer.
 - [ ] Support a per-app network proxy and custom User-Agent.
 - [ ] Add configurable automatic request retry.

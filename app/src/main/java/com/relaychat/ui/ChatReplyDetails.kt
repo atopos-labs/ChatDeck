@@ -3,10 +3,14 @@ package com.relaychat.ui
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
@@ -19,8 +23,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.relaychat.data.MessageStatus
@@ -49,6 +57,7 @@ internal fun ReplyDetails(id: String, metadata: ReplyMetadata, status: MessageSt
     val context = LocalContext.current
     val detailsColor = MaterialTheme.colorScheme.onSurfaceVariant
     var toolsExpanded by rememberSaveable(id) { mutableStateOf(false) }
+    var statsExpanded by rememberSaveable(id) { mutableStateOf(false) }
     var linkError by remember { mutableStateOf(false) }
     val metrics = remember(metadata.usage, metadata.elapsedMillis, metadata.firstTextMillis, status) {
         buildList {
@@ -104,7 +113,34 @@ internal fun ReplyDetails(id: String, metadata: ReplyMetadata, status: MessageSt
         if (linkError) Text("No browser is available to open this link.", color = MaterialTheme.colorScheme.error)
     }
     if (metrics.isNotEmpty() && status != MessageStatus.STREAMING) {
-        Text(metrics, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = detailsColor)
+        val tokens = metadata.usage?.totalTokens?.let { "${number(it)} tokens" }
+        val summary = listOfNotNull("Stats", tokens, metadata.elapsedMillis?.let(::duration)).joinToString(" · ")
+        Column {
+            Row(
+                Modifier.padding(top = 2.dp)
+                    .clip(MaterialTheme.shapes.small)
+                    .clickable(role = Role.Button, onClickLabel = if (statsExpanded) "Hide reply stats" else "Show reply stats") {
+                        statsExpanded = !statsExpanded
+                    }
+                    .heightIn(min = 28.dp)
+                    .padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    summary, Modifier.weight(1f, fill = false),
+                    style = MaterialTheme.typography.labelSmall, color = detailsColor,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                Box(Modifier.rotate(if (statsExpanded) 180f else 0f)) {
+                    Glyph(GlyphShape.DOWN, detailsColor, 12.dp)
+                }
+            }
+            if (statsExpanded) {
+                Text(metrics, Modifier.padding(start = 4.dp, end = 4.dp, bottom = 4.dp),
+                    style = MaterialTheme.typography.bodySmall, color = detailsColor)
+            }
+        }
     }
 }
 
