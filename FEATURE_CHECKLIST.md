@@ -51,7 +51,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 - [x] **P1** Generate and regenerate chat titles using an AI model.
 - [ ] Generate suggested follow-up questions.
 - [ ] Queue messages while a reply is generating.
-- [ ] **P1** Show active background work in a task panel and surface reply progress in Android notifications.
+- [x] **P1** Show active background work in a task panel and surface reply progress in Android notifications.
 - [ ] Offer a floating quick-reply overlay during background generation.
 
 ### Rich responses and sharing
