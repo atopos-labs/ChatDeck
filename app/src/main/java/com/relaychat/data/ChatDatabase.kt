@@ -16,6 +16,7 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Update
+import androidx.room.Upsert
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteQuery
@@ -31,7 +32,10 @@ data class Conversation(
     val updatedAt: Long,
     @ColumnInfo(defaultValue = "0") val pinned: Boolean = false,
     val createdAt: Long? = null,
-    val customProviderId: String? = null
+    val customProviderId: String? = null,
+    val assistantId: String? = null,
+    val assistantOverrides: String? = null,
+    @ColumnInfo(defaultValue = "0") val assistantModelOverride: Boolean = false
 )
 
 val Conversation.model: ChatModel?
@@ -102,6 +106,24 @@ interface ChatDao {
     @RawQuery(observedEntities = [Message::class, Conversation::class, MessageSearchIndex::class])
     fun observeIndexedMessageSearch(query: SupportSQLiteQuery): Flow<List<MessageSearchHit>>
 
+    @Query("SELECT * FROM AssistantProfile ORDER BY archived, name COLLATE NOCASE, id")
+    fun observeAssistants(): Flow<List<AssistantProfile>>
+
+    @Query("SELECT * FROM AssistantProfile WHERE id = :id")
+    suspend fun assistant(id: String): AssistantProfile?
+
+    @Upsert
+    suspend fun saveAssistant(profile: AssistantProfile)
+
+    @Query("UPDATE AssistantProfile SET archived = :archived WHERE id = :id")
+    suspend fun setAssistantArchived(id: String, archived: Boolean)
+
+    @Query("UPDATE Conversation SET assistantOverrides = :overrides WHERE id = :id")
+    suspend fun setAssistantOverrides(id: String, overrides: String?)
+
+    @Query("UPDATE Conversation SET assistantModelOverride = 0 WHERE id = :id AND assistantId IS NOT NULL")
+    suspend fun resetAssistantModel(id: String)
+
     @Query("SELECT * FROM Message WHERE conversationId = :chatId ORDER BY position")
     suspend fun messages(chatId: String): List<Message>
 
@@ -151,7 +173,11 @@ interface ChatDao {
     suspend fun recoverInterruptedReplies()
 }
 
-@Database(entities = [Conversation::class, Message::class, MessageSearchIndex::class, ReplyAlternative::class], version = 7, exportSchema = false)
+@Database(
+    entities = [Conversation::class, Message::class, MessageSearchIndex::class, ReplyAlternative::class, AssistantProfile::class],
+    version = 8,
+    exportSchema = false
+)
 abstract class ChatDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
 
@@ -178,7 +204,6 @@ abstract class ChatDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE Conversation ADD COLUMN customProviderId TEXT")
             }
         }
-
         private val migration5To6 = object : Migration(5, 6) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("CREATE VIRTUAL TABLE IF NOT EXISTS `MessageSearchIndex` USING FTS4(`text` TEXT NOT NULL, tokenize=unicode61)")
@@ -196,12 +221,27 @@ abstract class ChatDatabase : RoomDatabase() {
             }
         }
 
+        private val migration7To8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE Conversation ADD COLUMN assistantId TEXT")
+                db.execSQL("ALTER TABLE Conversation ADD COLUMN assistantOverrides TEXT")
+                db.execSQL("ALTER TABLE Conversation ADD COLUMN assistantModelOverride INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    """CREATE TABLE IF NOT EXISTS AssistantProfile (
+                        id TEXT NOT NULL PRIMARY KEY, name TEXT NOT NULL, providerId TEXT NOT NULL,
+                        modelId TEXT NOT NULL, modelLabel TEXT NOT NULL, avatar TEXT NOT NULL,
+                        background TEXT NOT NULL, generationData TEXT, archived INTEGER NOT NULL DEFAULT 0
+                    )""".trimIndent()
+                )
+            }
+        }
+
         fun get(context: Context): ChatDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext,
                 ChatDatabase::class.java,
                 "relay-chat.db"
-            ).addMigrations(migration1To2, migration2To3, migration3To4, migration4To5, migration5To6, migration6To7)
+            ).addMigrations(migration1To2, migration2To3, migration3To4, migration4To5, migration5To6, migration6To7, migration7To8)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) { installMessageSearchIndex(db) }
                 }).build().also { instance = it }

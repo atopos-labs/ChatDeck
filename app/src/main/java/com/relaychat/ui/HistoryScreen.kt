@@ -51,6 +51,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.relaychat.data.ChatFolders
+import com.relaychat.data.AssistantProfile
+import com.relaychat.data.AssistantFilter
 import com.relaychat.data.Conversation
 import com.relaychat.data.model
 import com.relaychat.data.MessageSearchHit
@@ -67,13 +69,15 @@ private val snippetWhitespace = Regex("\\s+")
 @Composable
 fun HistoryScreen(
     conversations: List<Conversation>,
+    assistants: List<AssistantProfile>,
     activeId: String?,
     busy: Boolean,
     generatingTitleFor: String?,
-    searchMessages: (String, Int, MessageSearchSort) -> Flow<List<MessageSearchHit>>,
+    searchMessages: (String, Int, MessageSearchSort, AssistantFilter?) -> Flow<List<MessageSearchHit>>,
     onBack: () -> Unit,
     onSettings: () -> Unit,
     onAppearance: () -> Unit,
+    onAssistants: () -> Unit,
     onBackup: () -> Unit,
     onNewChat: () -> Unit,
     onOpen: (String) -> Unit,
@@ -99,7 +103,16 @@ fun HistoryScreen(
     var confirmBulk by remember { mutableStateOf(false) }
     var sortCreated by rememberSaveable { mutableStateOf(false) }
     var folderMenu by remember { mutableStateOf(false) }
-    val scoped = conversations.filter { folderFilter == null || folderState.assignments[it.id] == folderFilter }
+    var assistantFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    val assistantId = assistantFilter?.takeUnless(String::isEmpty)
+    val assistantsById = remember(assistants) { assistants.associateBy { it.id } }
+    val assistantsByChat = remember(conversations, assistantsById) {
+        conversations.mapNotNull { chat -> chat.assistantId?.let(assistantsById::get)?.let { chat.id to it } }.toMap()
+    }
+    val scoped = conversations.filter {
+        (folderFilter == null || folderState.assignments[it.id] == folderFilter) &&
+            (assistantFilter == null || it.assistantId == assistantId)
+    }
     val scopedIds = remember(scoped) { scoped.mapTo(hashSetOf()) { it.id } }
     var search by rememberSaveable { mutableStateOf("") }
     var messageSort by rememberSaveable { mutableStateOf(MessageSearchSort.RELEVANCE) }
@@ -112,11 +125,12 @@ fun HistoryScreen(
     }).sortedWith(compareByDescending<Conversation> { it.pinned }
         .thenByDescending { if (sortCreated) it.createdAt else it.updatedAt }
         .thenBy { it.id })
-    val messageMatches: List<MessageSearchHit>? = if (query.isEmpty()) emptyList() else key(query, messageSort) {
+    val messageMatches: List<MessageSearchHit>? = if (query.isEmpty()) emptyList() else key(query, messageSort, assistantFilter) {
         val matches = remember(searchMessages) {
             flow<List<MessageSearchHit>?> {
                 delay(180)
-                emitAll(searchMessages(query, MESSAGE_RESULT_LIMIT + 1, messageSort))
+                val filter = assistantFilter?.let { AssistantFilter(assistantId) }
+                emitAll(searchMessages(query, MESSAGE_RESULT_LIMIT + 1, messageSort, filter))
             }
         }
         matches.collectAsStateWithLifecycle(initialValue = null).value
@@ -154,14 +168,22 @@ fun HistoryScreen(
                     ActionLabel(GlyphShape.APPEARANCE, "Appearance")
                 }
             }
-            OutlinedButton(
-                onClick = onBackup,
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp),
-                shape = RoundedCornerShape(11.dp),
-                colors = ButtonDefaults.outlinedButtonColors(containerColor = colors.surface, contentColor = colors.onSurface),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+            Row(
+                Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                ActionLabel(GlyphShape.BACKUP, "Back up & restore")
+                OutlinedButton(
+                    onClick = onBackup,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(11.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                ) { Text("Back up & restore") }
+                OutlinedButton(
+                    onClick = onAssistants,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(11.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                ) { ActionLabel(GlyphShape.DECK, "Assistants") }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) {
@@ -184,6 +206,14 @@ fun HistoryScreen(
                     TextButton(onClick = { sortCreated = !sortCreated }) { Text(if (sortCreated) "Created" else "Updated") }
                 }
                 TextButton(onClick = { selectMode = !selectMode; selected = emptySet() }) { Text(if (selectMode) "Cancel" else "Select") }
+            }
+            if (assistants.isNotEmpty()) {
+                val selectedAssistant = assistantId?.let(assistantsById::get)
+                val current = selectedAssistant?.name ?: if (assistantFilter == "") "No assistant" else "All assistants"
+                SettingChoice("Filter by assistant", current, listOf("All assistants" to null, "No assistant" to "") +
+                    assistants.map { (if (it.archived) "${it.name} (archived)" else it.name) to it.id }) {
+                    assistantFilter = it
+                }
             }
             if (selectMode) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -240,7 +270,7 @@ fun HistoryScreen(
                 if (visibleMessageMatches.isNotEmpty()) {
                     item(key = "messages-heading") { HistoryHeading("Messages") }
                     items(visibleMessageMatches.take(MESSAGE_RESULT_LIMIT), key = { "message:" + it.messageId }) { match ->
-                        MessageResult(match, query) {
+                        MessageResult(match, query, assistantsByChat[match.conversationId]?.name) {
                             focus.clearFocus()
                             onOpenMessage(match.conversationId, match.messageId)
                         }
@@ -261,6 +291,7 @@ fun HistoryScreen(
                 items(titleMatches, key = { it.id }) { chat ->
                     HistoryRow(
                         chat = chat,
+                        assistant = assistantsByChat[chat.id],
                         active = chat.id == activeId,
                         busy = busy,
                         onOpen = {
@@ -373,7 +404,7 @@ private fun HistoryHeading(title: String) {
 }
 
 @Composable
-private fun MessageResult(match: MessageSearchHit, query: String, onOpen: () -> Unit) {
+private fun MessageResult(match: MessageSearchHit, query: String, assistantName: String?, onOpen: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val snippet = buildAnnotatedString {
         if (match.clippedBefore) append("…")
@@ -404,7 +435,7 @@ private fun MessageResult(match: MessageSearchHit, query: String, onOpen: () -> 
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(match.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                 Text(
-                    if (match.role == Role.USER) "You" else "ChatDeck",
+                    if (match.role == Role.USER) "You" else assistantName ?: "ChatDeck",
                     style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant
                 )
                 Text(snippet, maxLines = 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
@@ -417,6 +448,7 @@ private fun MessageResult(match: MessageSearchHit, query: String, onOpen: () -> 
 @Composable
 private fun HistoryRow(
     chat: Conversation,
+    assistant: AssistantProfile?,
     active: Boolean,
     busy: Boolean,
     onOpen: () -> Unit,
@@ -461,8 +493,13 @@ private fun HistoryRow(
                 val relativeDate = DateUtils.getRelativeTimeSpanString(
                     chat.updatedAt, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS
                 )
+                val modelLabel = when {
+                    assistant != null && !chat.assistantModelOverride -> assistant.modelLabel
+                    chat.customProviderId != null -> chat.modelLabel
+                    else -> chat.model?.label ?: "No model selected"
+                }
                 Text(
-                    "${if (chat.customProviderId != null) chat.modelLabel else chat.model?.label ?: "No model selected"}  ·  $relativeDate",
+                    listOfNotNull(assistant?.name, modelLabel, relativeDate).joinToString("  ·  "),
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant
                 )

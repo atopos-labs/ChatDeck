@@ -8,6 +8,9 @@ import kotlinx.coroutines.flow.Flow
 /** Search order uses message creation time, falling back to the conversation timestamp for older imports. */
 enum class MessageSearchSort { RELEVANCE, NEWEST, OLDEST }
 
+/** Use an absent filter for all chats, or a null assistant ID for unassigned chats. */
+data class AssistantFilter(val id: String?)
+
 /** Keep the FTS table synchronized even for bulk deletes and foreign-key cascades. */
 internal fun installMessageSearchIndex(db: SupportSQLiteDatabase) {
     db.execSQL("CREATE TRIGGER IF NOT EXISTS message_search_insert AFTER INSERT ON Message BEGIN INSERT INTO MessageSearchIndex(rowid, text) VALUES (new.rowid, new.text); END")
@@ -17,7 +20,12 @@ internal fun installMessageSearchIndex(db: SupportSQLiteDatabase) {
 }
 
 /** Quote every token and bind the complete MATCH expression; user input is never FTS syntax. */
-internal fun messageSearchQuery(term: String, limit: Int, sort: MessageSearchSort): SupportSQLiteQuery {
+internal fun messageSearchQuery(
+    term: String,
+    limit: Int,
+    sort: MessageSearchSort,
+    assistantFilter: AssistantFilter? = null
+): SupportSQLiteQuery {
     val tokens = Regex("[\\p{L}\\p{N}]+", RegexOption.IGNORE_CASE).findAll(term).map { it.value }.toList()
     val match = tokens.joinToString(" AND ") { "\"$it*\"" }
     val candidates = if (tokens.isEmpty()) {
@@ -40,6 +48,7 @@ internal fun messageSearchQuery(term: String, limit: Int, sort: MessageSearchSor
                      ELSE 0 END AS occurrences
             FROM candidates x JOIN Message m ON m.rowid = x.rowid
             JOIN Conversation c ON c.id = m.conversationId
+            WHERE ? OR c.assistantId IS ?
         ), located AS (
             SELECT *, CASE WHEN hit > 0 THEN hit ELSE max(1, instr(lower(body), lower(?))) END AS start,
                    CASE WHEN hit > 0 THEN length(?) ELSE length(?) END AS matchLength
@@ -51,10 +60,12 @@ internal fun messageSearchQuery(term: String, limit: Int, sort: MessageSearchSor
                start + matchLength + 48 <= length(body) AS clippedAfter
         FROM located WHERE ? <> '' ORDER BY $order LIMIT ?
     """.trimIndent()
-    val args = mutableListOf<Any>()
+    val args = mutableListOf<Any?>()
     if (tokens.isNotEmpty()) args.add(match)
     args.add(term)
     repeat(4) { args.add(term) }
+    args.add(if (assistantFilter == null) 1 else 0)
+    args.add(assistantFilter?.id)
     args.add(tokens.firstOrNull() ?: term)
     args.add(term)
     args.add(tokens.firstOrNull() ?: term)
@@ -63,5 +74,9 @@ internal fun messageSearchQuery(term: String, limit: Int, sort: MessageSearchSor
     return SimpleSQLiteQuery(sql, args.toTypedArray())
 }
 
-fun ChatDao.searchMessages(term: String, limit: Int, sort: MessageSearchSort = MessageSearchSort.RELEVANCE): Flow<List<MessageSearchHit>> =
-    observeIndexedMessageSearch(messageSearchQuery(term.trim(), limit, sort))
+fun ChatDao.searchMessages(
+    term: String,
+    limit: Int,
+    sort: MessageSearchSort = MessageSearchSort.RELEVANCE,
+    assistantFilter: AssistantFilter? = null
+): Flow<List<MessageSearchHit>> = observeIndexedMessageSearch(messageSearchQuery(term.trim(), limit, sort, assistantFilter))

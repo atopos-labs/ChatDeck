@@ -14,6 +14,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
@@ -78,6 +79,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.relaychat.ChatViewModel
 import com.relaychat.LiveReply
+import com.relaychat.data.AssistantBackground
 import com.relaychat.R
 import com.relaychat.data.ChatAttachment
 import com.relaychat.data.ChatModel
@@ -95,6 +97,8 @@ import io.noties.markwon.ext.tables.TablePlugin
 fun ChatScreen(
     model: ChatModel?,
     appearance: ChatAppearance,
+    assistantBackground: AssistantBackground?,
+    assistantControl: @Composable () -> Unit,
     title: String?,
     loadingChat: Boolean,
     messages: List<Message>,
@@ -140,6 +144,7 @@ fun ChatScreen(
             focus.clearFocus()
             onPickModel()
         }
+        assistantControl()
         model?.settings?.contextTokens?.takeIf { it > 0 }?.let { limit ->
             ChatContextMeter(limit, messages, draft, attachments)
         }
@@ -168,7 +173,7 @@ fun ChatScreen(
                 color = colors.onSurfaceVariant
             )
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        Box(Modifier.weight(1f).fillMaxWidth().background(assistantThreadColor(assistantBackground))) {
             when {
                 loadingChat -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     ReplyDots("Loading chat")

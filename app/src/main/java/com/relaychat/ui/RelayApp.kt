@@ -53,20 +53,26 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.relaychat.AppearanceMode
 import com.relaychat.ChatViewModel
+import com.relaychat.data.GenerationPreferences
 
-private enum class Screen { CHAT, HISTORY, API_KEYS, MODEL_PICKER, BACKUP, APPEARANCE }
+private enum class Screen { CHAT, HISTORY, API_KEYS, MODEL_PICKER, BACKUP, APPEARANCE, ASSISTANTS }
 
 @Composable
 fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearance: ChatAppearanceState) {
     val conversations by viewModel.conversations.collectAsStateWithLifecycle()
+    val assistants by viewModel.assistants.collectAsStateWithLifecycle()
     val selectedId by viewModel.selectedId.collectAsStateWithLifecycle()
     val transcript by viewModel.transcript.collectAsStateWithLifecycle()
     val chat = conversations.firstOrNull { it.id == selectedId }
+    val assistantId = if (selectedId == null) viewModel.draftAssistantId else chat?.assistantId
+    val assistant = assistants.firstOrNull { it.id == assistantId }
     val model = if (selectedId == null) viewModel.draftModel else chat?.let(viewModel::modelFor)
     var screen by rememberSaveable { mutableStateOf(Screen.CHAT) }
     var keysFrom by rememberSaveable { mutableStateOf(Screen.CHAT) }
     var branchMessageId by rememberSaveable { mutableStateOf<String?>(null) }
     var searchTargetMessageId by rememberSaveable { mutableStateOf<String?>(null) }
+    var chatSettingsOpen by rememberSaveable(selectedId) { mutableStateOf(false) }
+    var assistantsFrom by rememberSaveable { mutableStateOf(Screen.CHAT) }
     val pageState = rememberSaveableStateHolder()
     val snackbars = remember { SnackbarHostState() }
     val speech = rememberChatSpeechController()
@@ -108,11 +114,16 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
         keysFrom = screen
         screen = Screen.API_KEYS
     }
+    val openAssistants = {
+        assistantsFrom = screen
+        screen = Screen.ASSISTANTS
+    }
     val closePage = {
         if (screen == Screen.MODEL_PICKER) branchMessageId = null
         screen = when (screen) {
             Screen.API_KEYS -> keysFrom
             Screen.BACKUP, Screen.APPEARANCE -> Screen.HISTORY
+            Screen.ASSISTANTS -> assistantsFrom
             else -> Screen.CHAT
         }
     }
@@ -136,6 +147,18 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                     Screen.CHAT -> ChatScreen(
                         model = model,
                         appearance = chatAppearance.value,
+                        assistantBackground = assistant?.background,
+                        assistantControl = {
+                            AssistantControl(
+                                assistant = assistant,
+                                choices = assistants,
+                                canAssign = selectedId == null,
+                                enabled = viewModel.ready && !viewModel.busy && (selectedId == null || chat != null),
+                                onAssign = viewModel::selectAssistant,
+                                onManage = openAssistants,
+                                onSettings = { chatSettingsOpen = true }
+                            )
+                        },
                         title = chat?.title,
                         loadingChat = !viewModel.ready || (selectedId != null && transcript.chatId != selectedId),
                         messages = if (transcript.chatId == selectedId) transcript.messages else emptyList(),
@@ -168,6 +191,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                     Screen.HISTORY -> pageState.SaveableStateProvider(Screen.HISTORY.name) {
                         HistoryScreen(
                             conversations = conversations,
+                            assistants = assistants,
                             activeId = selectedId,
                             busy = viewModel.busy,
                             generatingTitleFor = viewModel.generatingTitleFor,
@@ -175,6 +199,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                             onBack = closePage,
                             onSettings = openKeys,
                             onAppearance = { screen = Screen.APPEARANCE },
+                            onAssistants = openAssistants,
                             onBackup = { screen = Screen.BACKUP },
                             onNewChat = newChat,
                             onOpen = { openChat(it, null) },
@@ -192,6 +217,9 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                         ChatAppearanceSettings(chatAppearance) {
                             ThemeChoices(appearance, viewModel::setAppearance)
                         }
+                    }
+                    Screen.ASSISTANTS -> pageState.SaveableStateProvider(Screen.ASSISTANTS.name) {
+                        AssistantsScreen(assistants, viewModel, closePage, openKeys)
                     }
                     Screen.BACKUP -> pageState.SaveableStateProvider(Screen.BACKUP.name) {
                         BackupScreen(onBack = closePage)
@@ -219,6 +247,19 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                 SnackbarHost(snackbars, Modifier.align(Alignment.BottomCenter).padding(horizontal = 12.dp))
             }
         }
+    }
+    if (screen == Screen.CHAT && chatSettingsOpen) {
+        ChatSettingsDialog(
+            overrides = if (selectedId == null) viewModel.draftOverrides else GenerationPreferences.decode(chat?.assistantOverrides),
+            assistant = assistant,
+            modelOverride = chat?.assistantModelOverride ?: viewModel.hasDraftModelOverride,
+            onResetModel = { viewModel.resetAssistantModel(selectedId) },
+            onDismiss = { chatSettingsOpen = false },
+            onSave = { overrides ->
+                viewModel.saveChatOverrides(selectedId, overrides)
+                chatSettingsOpen = false
+            }
+        )
     }
 }
 

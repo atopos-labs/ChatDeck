@@ -4,6 +4,7 @@ import com.relaychat.data.ChatModel
 import com.relaychat.data.ChatProtocol
 import com.relaychat.data.ChatTurn
 import com.relaychat.data.CustomProvider
+import com.relaychat.data.GenerationPreferences
 import com.relaychat.data.Provider
 import com.relaychat.data.ProviderProfile
 import com.relaychat.data.Role
@@ -35,8 +36,11 @@ class ChatFailure(message: String, val statusCode: Int? = null) : IOException(me
 
 class ChatRequestOptions internal constructor(
     internal val headers: Map<String, String> = emptyMap(),
-    internal val body: String = ""
-)
+    internal val body: String = "",
+    internal val generation: GenerationPreferences = GenerationPreferences()
+) {
+    internal fun withGeneration(preferences: GenerationPreferences) = ChatRequestOptions(headers, body, preferences)
+}
 
 class ChatApi(
     client: OkHttpClient = OkHttpClient.Builder()
@@ -159,24 +163,28 @@ class ChatApi(
         require(model.provider.baseUrl != null) { "Select a live model before sending a message." }
         return callbackFlow {
             val provider = model.provider
+            val generation = options?.generation ?: GenerationPreferences()
+            val streaming = generation.streaming != false
             if (!provider.enabled) throw ChatFailure("Enable ${provider.label} in Settings to send a message.")
             val url = when (provider) {
-                is CustomProvider -> provider.endpoint(provider.chatPath, model.id)
+                is CustomProvider -> provider.endpoint(provider.chatPath, model.id, streaming)
                 is Provider -> url(provider).apply {
                     when (provider.protocol) {
                         ChatProtocol.RESPONSES -> addPathSegment("responses")
                         ChatProtocol.MESSAGES -> addPathSegment("messages")
                         ChatProtocol.CHAT_COMPLETIONS -> addPathSegments("chat/completions")
-                        ChatProtocol.GEMINI -> addPathSegment("models")
-                            .addPathSegment("${model.id}:streamGenerateContent")
-                            .addQueryParameter("alt", "sse")
+                        ChatProtocol.GEMINI -> {
+                            val method = if (streaming) "streamGenerateContent" else "generateContent"
+                            addPathSegment("models").addPathSegment("${model.id}:$method")
+                            if (streaming) addQueryParameter("alt", "sse")
+                        }
                     }
                 }.build()
             }
             val call = client.newCall(
                 request(provider, key, url, options)
-                    .header("Accept", "text/event-stream")
-                    .post(payload(model, turns, options?.body.orEmpty()).toString().toRequestBody(JSON))
+                    .header("Accept", if (streaming) "text/event-stream" else "application/json")
+                    .post(payload(model, turns, options?.body.orEmpty(), generation).toString().toRequestBody(JSON))
                     .build()
             )
             call.enqueue(object : Callback {
@@ -190,12 +198,14 @@ class ChatApi(
                             if (!it.isSuccessful) throw httpFailure(provider, it.code)
                             val source = it.body?.source() ?: throw ChatFailure("The provider sent an empty response.")
                             val events = StreamEvents(provider)
-                            readEvents(source) { event ->
+                            val consume = consume@{ event: ServerEvent ->
                                 events.consume(event).forEach { delta ->
-                                    if (trySendBlocking(delta).isFailure) return@readEvents false
+                                    if (trySendBlocking(delta).isFailure) return@consume false
                                 }
                                 !events.finished
                             }
+                            if (streaming) readEvents(source, consume)
+                            else readCompleteReply(provider.protocol, JSONObject(source.readUtf8()), consume)
                             events.checkComplete()
                         }
                         close()
@@ -337,13 +347,22 @@ private fun httpFailure(provider: ProviderProfile, code: Int): ChatFailure = Cha
     statusCode = code
 )
 
-private fun payload(model: ChatModel, turns: List<ChatTurn>, providerBody: String): JSONObject {
+private fun payload(
+    model: ChatModel,
+    turns: List<ChatTurn>,
+    providerBody: String,
+    generation: GenerationPreferences
+): JSONObject {
     val messages = JSONArray()
     val body = requestFields(providerBody)
     val modelFields = requestFields(model.settings.requestBody)
     modelFields.keys().forEach { field -> body.put(field, modelFields.get(field)) }
-    val maxOutput = model.settings.maxOutputTokens
+    val maxOutput = generation.maxOutputTokens ?: model.settings.maxOutputTokens
     val protocol = model.provider.protocol
+    val streaming = generation.streaming != false
+    if (protocol == ChatProtocol.CHAT_COMPLETIONS && !generation.systemPrompt.isNullOrBlank()) {
+        messages.put(JSONObject().put("role", "system").put("content", generation.systemPrompt))
+    }
     for (turn in mergeConsecutiveTurns(turns)) {
         val role = when {
             turn.role == Role.USER -> "user"
@@ -362,10 +381,10 @@ private fun payload(model: ChatModel, turns: List<ChatTurn>, providerBody: Strin
     }
     return when (protocol) {
         ChatProtocol.RESPONSES -> body.put("model", model.id).put("input", messages)
-            .put("stream", true).put("store", false).put("max_output_tokens", maxOutput)
+            .put("stream", streaming).put("store", false).put("max_output_tokens", maxOutput)
         ChatProtocol.MESSAGES -> body.put("model", model.id).put("messages", messages)
-            .put("stream", true).put("max_tokens", maxOutput ?: minOf(model.settings.contextTokens ?: 4096, 4096))
-        ChatProtocol.CHAT_COMPLETIONS -> body.put("model", model.id).put("messages", messages).put("stream", true)
+            .put("stream", streaming).put("max_tokens", maxOutput ?: minOf(model.settings.contextTokens ?: 4096, 4096))
+        ChatProtocol.CHAT_COMPLETIONS -> body.put("model", model.id).put("messages", messages).put("stream", streaming)
             .put("max_tokens", maxOutput)
             .apply { if (model.provider == Provider.MINIMAX) put("reasoning_split", true) }
         ChatProtocol.GEMINI -> body.put("contents", messages).apply {
@@ -374,7 +393,7 @@ private fun payload(model: ChatModel, turns: List<ChatTurn>, providerBody: Strin
                 put("generationConfig", config.put("maxOutputTokens", maxOutput))
             }
         }
-    }
+    }.apply { applyGenerationPreferences(model, generation) }
 }
 
 private fun contentParts(protocol: ChatProtocol, turn: ChatTurn): JSONArray = JSONArray().apply {

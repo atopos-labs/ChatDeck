@@ -45,14 +45,18 @@ data class CustomProvider(
         return copy(label = cleanLabel, baseUrl = url.toString().trimEnd('/') + "/", modelsPath = modelPath, chatPath = sendPath)
     }
 
-    internal fun endpoint(path: String, modelId: String? = null): HttpUrl {
+    internal fun endpoint(path: String, modelId: String? = null, streaming: Boolean = true): HttpUrl {
         val base = requireNotNull(validatedBaseUrl(baseUrl))
         val builder = if (path.startsWith('/')) base.newBuilder().encodedPath("/") else base.newBuilder()
         if (protocol == ChatProtocol.GEMINI && modelId != null) require(normalizeModelId(modelId) == modelId)
-        path.removePrefix("/").split('/').forEach { segment ->
+        val geminiChat = modelId != null && protocol == ChatProtocol.GEMINI
+        val requestPath = if (geminiChat && !streaming && path.endsWith(":streamGenerateContent")) {
+            path.removeSuffix(":streamGenerateContent") + ":generateContent"
+        } else path
+        requestPath.removePrefix("/").split('/').forEach { segment ->
             builder.addPathSegment(if (modelId == null) segment else segment.replace("{model}", modelId))
         }
-        if (modelId != null && protocol == ChatProtocol.GEMINI) builder.addQueryParameter("alt", "sse")
+        if (geminiChat && streaming) builder.addQueryParameter("alt", "sse")
         return builder.build()
     }
 
