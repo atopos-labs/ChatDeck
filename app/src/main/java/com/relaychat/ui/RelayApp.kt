@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
@@ -30,6 +31,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -81,8 +83,10 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
     val savedTranscript by viewModel.transcript.collectAsStateWithLifecycle()
     val privateSession = viewModel.privateChat
     val chat = if (privateSession == null) conversations.firstOrNull { it.id == selectedId } else null
-    val transcript = if (privateSession == null) savedTranscript.takeIf { it.chatId == selectedId }
+    val storedTranscript = if (privateSession == null) savedTranscript.takeIf { it.chatId == selectedId }
     else key(privateSession.id) { privateSession.transcript.collectAsStateWithLifecycle().value }
+    val editPreview = viewModel.promptEditPreview?.takeIf { it.chatId == storedTranscript?.chatId }
+    val transcript = editPreview?.copy(alternatives = storedTranscript?.alternatives.orEmpty()) ?: storedTranscript
     val attachments = privateSession?.draftAttachments ?: viewModel.draftAttachments
     val historyAttachments = remember(transcript?.messages) {
         transcript?.messages.orEmpty().asSequence().filter { it.role == Role.USER }
@@ -107,6 +111,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
     var searchJump by rememberSaveable { mutableIntStateOf(0) }
     var savedSettingsOpen by rememberSaveable(selectedId) { mutableStateOf(false) }
     var privateSettingsOpen by remember(privateSession?.id) { mutableStateOf(false) }
+    var confirmPrivateExit by remember(privateSession?.id) { mutableStateOf<(() -> Unit)?>(null) }
     val chatSettingsOpen = if (privateSession == null) savedSettingsOpen else privateSettingsOpen
     val showChatSettings: (Boolean) -> Unit = { open ->
         if (privateSession == null) savedSettingsOpen = open else privateSettingsOpen = open
@@ -194,25 +199,43 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
             else -> Screen.CHAT
         }
     }
-    val openChat: (String, String?) -> Unit = { chatId, messageId ->
-        searchTargetMessageId = messageId
-        if (messageId != null) searchJump++
-        viewModel.openChat(chatId)
-        screen = Screen.CHAT
-    }
-    val newChat = {
-        searchTargetMessageId = null
-        viewModel.newChat()
-        screen = Screen.CHAT
-    }
-    val endPrivateChat = {
-        focus.clearFocus()
-        viewModel.endPrivateChat()
-        screen = Screen.CHAT
-    }
     val closeDrawer: () -> Unit = {
         focus.clearFocus()
         scope.launch { drawer.close() }
+    }
+    val guardPrivateExit: (() -> Unit) -> Unit = { proceed ->
+        val hasPrivateContent = privateSession != null && (
+            privateSession.draft.isNotEmpty() || privateSession.draftAttachments.isNotEmpty() ||
+                privateSession.transcript.value.messages.isNotEmpty() || viewModel.busy || viewModel.importingAttachment
+        )
+        if (hasPrivateContent) {
+            focus.clearFocus()
+            confirmPrivateExit = proceed
+        } else proceed()
+    }
+    val openChat: (String, String?) -> Unit = { chatId, messageId ->
+        guardPrivateExit {
+            searchTargetMessageId = messageId
+            if (messageId != null) searchJump++
+            viewModel.openChat(chatId)
+            screen = Screen.CHAT
+            closeDrawer()
+        }
+    }
+    val newChat = {
+        guardPrivateExit {
+            searchTargetMessageId = null
+            viewModel.newChat()
+            screen = Screen.CHAT
+            closeDrawer()
+        }
+    }
+    val endPrivateChat = {
+        guardPrivateExit {
+            focus.clearFocus()
+            viewModel.endPrivateChat()
+            screen = Screen.CHAT
+        }
     }
     BackHandler(screen != Screen.CHAT || (privateSession != null && !drawerVisible)) {
         if (screen == Screen.CHAT) endPrivateChat() else closePage()
@@ -246,18 +269,17 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                                 screen = Screen.BOOKMARKS
                             }
                         },
-                        onNewChat = { newChat(); closeDrawer() },
+                        onNewChat = newChat,
                         onNewPrivateChat = ({
-                            searchTargetMessageId = null
-                            savedSettingsOpen = false
-                            viewModel.newPrivateChat()
-                            closeDrawer()
+                            guardPrivateExit {
+                                searchTargetMessageId = null
+                                savedSettingsOpen = false
+                                viewModel.newPrivateChat()
+                                closeDrawer()
+                            }
                         }).takeIf { viewModel.ready && !viewModel.busy && !viewModel.importingAttachment },
-                        onOpen = { openChat(it, null); closeDrawer() },
-                        onOpenMessage = { chatId, messageId ->
-                            openChat(chatId, messageId)
-                            closeDrawer()
-                        },
+                        onOpen = { openChat(it, null) },
+                        onOpenMessage = openChat,
                         onRename = viewModel::rename,
                         onGenerateTitle = viewModel::generateTitle,
                         onSetPinned = viewModel::setPinned,
@@ -426,6 +448,17 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                 )
             }
         }
+    }
+    confirmPrivateExit?.let { proceed ->
+        AlertDialog(
+            onDismissRequest = { confirmPrivateExit = null },
+            title = { Text("End private chat?") },
+            text = { Text("Ending this private chat discards its messages, draft, and attachments.") },
+            confirmButton = {
+                TextButton(onClick = { confirmPrivateExit = null; proceed() }) { Text("End private chat") }
+            },
+            dismissButton = { TextButton(onClick = { confirmPrivateExit = null }) { Text("Keep private chat") } }
+        )
     }
     if (screen == Screen.CHAT && chatSettingsOpen) {
         PrivateComposition(privateSession?.id) {

@@ -4,6 +4,7 @@ import androidx.sqlite.db.SimpleSQLiteQuery
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteQuery
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 
 /** Search order uses message creation time, falling back to the conversation timestamp for older imports. */
 enum class MessageSearchSort { RELEVANCE, NEWEST, OLDEST }
@@ -24,7 +25,8 @@ internal fun messageSearchQuery(
     term: String,
     limit: Int,
     sort: MessageSearchSort,
-    assistantFilter: AssistantFilter? = null
+    assistantFilter: AssistantFilter? = null,
+    conversationIds: Set<String>? = null
 ): SupportSQLiteQuery {
     val tokens = Regex("[\\p{L}\\p{N}]+", RegexOption.IGNORE_CASE).findAll(term).map { it.value }.toList()
     val match = tokens.joinToString(" AND ") { "\"$it*\"" }
@@ -38,6 +40,11 @@ internal fun messageSearchQuery(
         MessageSearchSort.NEWEST -> "timestamp DESC, conversationId, position DESC, messageId"
         MessageSearchSort.OLDEST -> "timestamp ASC, conversationId, position ASC, messageId"
     }
+    // A single bound value supports folders larger than SQLite's bind-parameter limit.
+    val scopedIds = conversationIds?.joinToString("|", prefix = "|", postfix = "|") { id ->
+        id.encodeToByteArray().joinToString("") { byte -> (byte.toInt() and 0xff).toString(16).padStart(2, '0') }
+    }
+    val scope = if (scopedIds == null) "" else "AND instr(?, '|' || lower(hex(c.id)) || '|') > 0"
     val sql = """
         WITH candidates AS ($candidates), matches AS (
             SELECT m.id AS messageId, m.conversationId, c.title, m.role, m.text AS body,
@@ -48,7 +55,7 @@ internal fun messageSearchQuery(
                      ELSE 0 END AS occurrences
             FROM candidates x JOIN Message m ON m.rowid = x.rowid
             JOIN Conversation c ON c.id = m.conversationId
-            WHERE ? OR c.assistantId IS ?
+            WHERE (? OR c.assistantId IS ?) $scope
         ), located AS (
             SELECT *, CASE WHEN hit > 0 THEN hit ELSE max(1, instr(lower(body), lower(?))) END AS start,
                    CASE WHEN hit > 0 THEN length(?) ELSE length(?) END AS matchLength
@@ -66,6 +73,7 @@ internal fun messageSearchQuery(
     repeat(4) { args.add(term) }
     args.add(if (assistantFilter == null) 1 else 0)
     args.add(assistantFilter?.id)
+    if (scopedIds != null) args.add(scopedIds)
     args.add(tokens.firstOrNull() ?: term)
     args.add(term)
     args.add(tokens.firstOrNull() ?: term)
@@ -78,5 +86,8 @@ fun ChatDao.searchMessages(
     term: String,
     limit: Int,
     sort: MessageSearchSort = MessageSearchSort.RELEVANCE,
-    assistantFilter: AssistantFilter? = null
-): Flow<List<MessageSearchHit>> = observeIndexedMessageSearch(messageSearchQuery(term.trim(), limit, sort, assistantFilter))
+    assistantFilter: AssistantFilter? = null,
+    conversationIds: Set<String>? = null
+): Flow<List<MessageSearchHit>> = if (conversationIds?.isEmpty() == true) flowOf(emptyList()) else {
+    observeIndexedMessageSearch(messageSearchQuery(term.trim(), limit, sort, assistantFilter, conversationIds))
+}

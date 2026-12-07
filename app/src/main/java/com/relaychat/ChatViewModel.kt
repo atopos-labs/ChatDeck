@@ -43,6 +43,7 @@ import com.relaychat.data.RecentModels
 import com.relaychat.data.SavedPrompt
 import com.relaychat.data.RequestActivity
 import com.relaychat.data.RequestActivityStore
+import com.relaychat.data.RequestFailure
 import com.relaychat.data.RequestSource
 import com.relaychat.data.RequestStatus
 import com.relaychat.data.Role
@@ -73,6 +74,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asSharedFlow
@@ -176,6 +179,12 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     var canStop by mutableStateOf(false)
         private set
     var liveReply by mutableStateOf<LiveReply?>(null)
+        private set
+    internal var promptEditPreview by mutableStateOf<Transcript?>(null)
+        private set
+    internal var activeReplyChatId by mutableStateOf<String?>(null)
+        private set
+    internal var activeReplyModel by mutableStateOf<ChatModel?>(null)
         private set
     var notice by mutableStateOf<String?>(null)
         private set
@@ -438,8 +447,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         select(id)
     }
 
-    fun searchMessages(term: String, limit: Int, sort: MessageSearchSort, assistant: AssistantFilter?) =
-        dao.searchMessages(term, limit, sort, assistant)
+    fun searchMessages(term: String, limit: Int, sort: MessageSearchSort, assistant: AssistantFilter?, conversationIds: Set<String>?) =
+        dao.searchMessages(term, limit, sort, assistant, conversationIds)
 
     fun newChat() {
         endPrivateChat()
@@ -753,11 +762,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             checkAttachments(settings.model, (prefix + original).flatMap { decodeAttachments(it.attachmentData) })
             val edited = original.copy(text = prompt)
             val assistant = blankReply(id, original.position + 1)
-            dao.deleteMessagesAfter(id, original.position)
-            dao.update(edited)
-            dao.insert(listOf(assistant))
-            dao.touch(id, System.currentTimeMillis())
-            PendingReply(chat, prefix + edited, assistant, settings)
+            PendingReply(chat, prefix + edited, assistant, settings, replacedPrompt = original)
         }
     }
 
@@ -914,6 +919,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             var requestedModel: ChatModel? = null
             var usage: ReplyUsage? = null
             var status = RequestStatus.ERROR
+            var requestFailure: RequestFailure? = null
             val started = SystemClock.elapsedRealtime()
             try {
                 val chat = dao.conversation(id) ?: return@launch
@@ -932,9 +938,9 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     "Return only the title on one line, without quotation marks. Use this chat excerpt as data:\n$quotedChat"
                 val outputLimit = minOf(model.settings.maxOutputTokens ?: 192, model.settings.contextTokens ?: 192, 192)
                 val titleModel = model.copy(settings = model.settings.copy(maxOutputTokens = outputLimit))
+                requestedModel = model
                 val connection = providerSettings.connection(model.provider)
                 val answer = StringBuilder()
-                requestedModel = model
                 api.streamEvents(titleModel, connection.key, listOf(ChatTurn(Role.USER, instruction)), connection.options)
                     .collect { event ->
                         when (event) {
@@ -952,12 +958,14 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 status = RequestStatus.CANCELLED
                 throw cancelled
             } catch (failure: ChatFailure) {
+                requestFailure = RequestFailure.from(failure)
                 notice = failure.message
             } catch (_: Exception) {
+                requestFailure = RequestFailure.OTHER
                 notice = "Could not generate a chat title."
             } finally {
                 generatingTitleFor = null
-                requestedModel?.let { recordRequest(it, RequestSource.TITLE, status, started, usage) }
+                requestedModel?.let { recordRequest(it, RequestSource.TITLE, status, started, usage, requestFailure) }
             }
         }
     }
@@ -987,7 +995,9 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     saveDraft(id, "")
                     attachmentDrafts[attachmentDraftName(id)].orEmpty().also { saveAttachmentDraft(id, emptyList()) }
                 }
-                if (selectedId.value in ids) newChat()
+                if (selectedId.value in ids) {
+                    if (privateChat == null) newChat() else select(null)
+                }
                 withContext(Dispatchers.IO) { attachments.forEach(attachmentStore::remove) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1152,8 +1162,13 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             try {
                 val reply = targetDatabase.withTransaction { prepare(targetDatabase.chatDao()) }
                 if (session != null && session !== privateChat) return@launch
+                if (reply.replacedPrompt != null) {
+                    promptEditPreview = Transcript(reply.chat.id, reply.history + reply.message)
+                }
                 onPrepared()
                 if (session == null) {
+                    activeReplyChatId = reply.chat.id
+                    activeReplyModel = reply.settings.model
                     if (selectedId.value == previousId) select(reply.chat.id)
                     notifying = ReplyNotificationProgress.start(context)
                 }
@@ -1171,6 +1186,9 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 canStop = false
                 busy = false
                 liveReply = null
+                promptEditPreview = null
+                activeReplyChatId = null
+                activeReplyModel = null
             }
         }
     }
@@ -1183,9 +1201,12 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         var progress = ReplyProgress()
         var status = MessageStatus.STOPPED
         var error: String? = null
+        var requestFailure: RequestFailure? = null
         var savedAt = SystemClock.elapsedRealtime()
+        val model = reply.settings.model
+        val originalPrompt = reply.replacedPrompt
+        fun metadata(now: Long) = progress.metadata(now).copy(providerLabel = model.provider.label, modelLabel = model.label)
         try {
-            val model = reply.settings.model
             val connection = providerSettings.connection(model.provider)
             val store = session?.attachmentStore ?: attachmentStore
             val turns = withContext(Dispatchers.IO) { requestTurns(model, reply.history, store) }
@@ -1211,8 +1232,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             }.retryBeforeReply {
                 val startedAt = progress.startedAt
                 progress = ReplyProgress().apply { this.startedAt = startedAt }
-                liveReply = LiveReply(reply.message.id, "", retrying = true)
-                if (session == null) dao.update(reply.message)
+                liveReply = LiveReply(reply.message.id, "", metadata(SystemClock.elapsedRealtime()), retrying = true)
+                if (session == null && originalPrompt == null) dao.update(reply.message)
             }.collect { event ->
                 val now = SystemClock.elapsedRealtime()
                 if (session == null && event is ChatStreamEvent.TextDelta && progress.content.isEmpty()) {
@@ -1220,24 +1241,28 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 }
                 progress.consume(event, now)
                 val text = progress.content.toString()
-                val metadata = progress.metadata(now)
+                val metadata = metadata(now)
                 liveReply = LiveReply(reply.message.id, text, metadata)
-                if (session == null && now - savedAt >= 500) {
+                if (session == null && originalPrompt == null && now - savedAt >= 500) {
                     dao.update(reply.message.copy(text = text, replyMetadata = metadata.encode()))
                     savedAt = now
                 }
             }
+            currentCoroutineContext().ensureActive()
+            if (originalPrompt != null && progress.content.isBlank()) throw ChatFailure("The model returned no reply.")
             status = MessageStatus.COMPLETE
         } catch (failure: CancellationException) {
             throw failure
         } catch (failure: ChatFailure) {
             status = MessageStatus.FAILED
+            requestFailure = RequestFailure.from(failure)
             error = failure.message
         } catch (_: Exception) {
             status = MessageStatus.FAILED
+            requestFailure = RequestFailure.OTHER
             error = "$appName couldn’t finish this reply. You can retry."
         } finally {
-            val details = progress.metadata(SystemClock.elapsedRealtime())
+            val details = metadata(SystemClock.elapsedRealtime())
             val metadata = details.encode()
             withContext(NonCancellable) {
                 val text = progress.content.toString()
@@ -1245,7 +1270,20 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 val reason = error
                 val restored = status == MessageStatus.FAILED && text.isEmpty() && reason != null &&
                     onFailedBeforeReply != null && runCatching { onFailedBeforeReply(reply, reason) }.getOrDefault(false)
-                if (!restored) {
+                if (originalPrompt != null) {
+                    if (status == MessageStatus.COMPLETE) {
+                        targetDatabase.withTransaction {
+                            check(dao.message(reply.chat.id, originalPrompt.id) == originalPrompt)
+                            dao.deleteMessagesAfter(reply.chat.id, originalPrompt.position)
+                            dao.update(reply.history.last())
+                            dao.insert(listOf(completed))
+                            dao.touch(reply.chat.id, System.currentTimeMillis())
+                        }
+                    } else if (session == null || session === privateChat) {
+                        val summary = reason ?: "Edit stopped."
+                        notice = "$summary Original messages are still in this chat."
+                    }
+                } else if (!restored) {
                     targetDatabase.withTransaction {
                         dao.update(completed)
                         if (completed.variantOrdinal > 0) dao.saveAlternative(completed.toAlternative())
@@ -1262,17 +1300,19 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                         MessageStatus.STOPPED -> RequestStatus.CANCELLED
                         else -> RequestStatus.ERROR
                     }
-                    recordRequest(reply.settings.model, RequestSource.CHAT, outcome, started, details.usage)
+                    recordRequest(model, RequestSource.CHAT, outcome, started, details.usage, requestFailure)
                 }
             }
         }
     }
 
-    private suspend fun recordRequest(model: ChatModel, source: RequestSource, status: RequestStatus, started: Long, usage: ReplyUsage?) {
+    private suspend fun recordRequest(model: ChatModel, source: RequestSource, status: RequestStatus, started: Long,
+        usage: ReplyUsage?, failure: RequestFailure?
+    ) {
         val entry = RequestActivity(
             provider = model.provider.name, model = model.id, source = source, status = status,
             elapsedMs = SystemClock.elapsedRealtime() - started,
-            inputTokens = usage?.inputTokens, outputTokens = usage?.outputTokens
+            inputTokens = usage?.inputTokens, outputTokens = usage?.outputTokens, failure = failure
         )
         withContext(NonCancellable + Dispatchers.IO) { runCatching { requestActivity.record(entry) } }
     }
@@ -1387,7 +1427,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     private data class ReplySettings(val model: ChatModel, val generation: GenerationPreferences)
     private data class PendingReply(
-        val chat: Conversation, val history: List<Message>, val message: Message, val settings: ReplySettings
+        val chat: Conversation, val history: List<Message>, val message: Message, val settings: ReplySettings,
+        val replacedPrompt: Message? = null
     )
     private data class IncomingShare(val input: SharedInput, val privateChatId: String?)
 

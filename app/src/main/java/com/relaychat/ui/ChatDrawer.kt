@@ -4,13 +4,16 @@ import android.text.format.DateUtils
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -30,6 +33,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -39,7 +43,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -73,7 +79,7 @@ fun ChatDrawer(
     activeId: String?,
     busy: Boolean,
     generatingTitleFor: String?,
-    searchMessages: (String, Int, MessageSearchSort, AssistantFilter?) -> Flow<List<MessageSearchHit>>,
+    searchMessages: (String, Int, MessageSearchSort, AssistantFilter?, Set<String>?) -> Flow<List<MessageSearchHit>>,
     onClose: () -> Unit,
     onSettings: () -> Unit,
     onBookmarks: () -> Unit,
@@ -89,6 +95,9 @@ fun ChatDrawer(
 ) {
     val colors = MaterialTheme.colorScheme
     val focus = LocalFocusManager.current
+    val density = LocalDensity.current
+    val keyboardVisible = WindowInsets.ime.getBottom(density) > 0
+    val compactWidth = LocalConfiguration.current.screenWidthDp / density.fontScale < 280
     val context = LocalContext.current
     val folderStore = remember(context) { ChatFolders(context) }
     var folderState by remember { mutableStateOf(folderStore.load()) }
@@ -99,7 +108,7 @@ fun ChatDrawer(
     var moveChat by rememberSaveable { mutableStateOf<String?>(null) }
     var selectMode by rememberSaveable { mutableStateOf(false) }
     var selected by remember { mutableStateOf(setOf<String>()) }
-    var confirmBulk by remember { mutableStateOf(false) }
+    var pendingBulkDelete by remember { mutableStateOf<Set<String>?>(null) }
     var sortCreated by rememberSaveable { mutableStateOf(false) }
     var folderMenu by remember { mutableStateOf(false) }
     var historyActions by remember { mutableStateOf(false) }
@@ -114,7 +123,9 @@ fun ChatDrawer(
         (folderFilter == null || folderState.assignments[it.id] == folderFilter) &&
             (assistantFilter == null || it.assistantId == assistantId)
     }
-    val scopedIds = remember(scoped) { scoped.mapTo(hashSetOf()) { it.id } }
+    val folderChatIds = remember(folderFilter, folderState) {
+        folderFilter?.let { folder -> folderState.assignments.filterValues { it == folder }.keys }
+    }
     var search by rememberSaveable { mutableStateOf("") }
     var messageSort by rememberSaveable { mutableStateOf(MessageSearchSort.RELEVANCE) }
     var messageSortOpen by remember { mutableStateOf(false) }
@@ -126,56 +137,63 @@ fun ChatDrawer(
     }).sortedWith(compareByDescending<Conversation> { it.pinned }
         .thenByDescending { if (sortCreated) it.createdAt else it.updatedAt }
         .thenBy { it.id })
-    val messageMatches: List<MessageSearchHit>? = if (query.isEmpty()) emptyList() else key(query, messageSort, assistantFilter) {
+    val matchingTitleIds = titleMatches.mapTo(hashSetOf()) { it.id }
+    val visibleSelectedIds = selected.intersect(matchingTitleIds)
+    LaunchedEffect(matchingTitleIds) { selected = selected.intersect(matchingTitleIds) }
+    val messageMatches: List<MessageSearchHit>? = if (query.isEmpty() || selectMode) emptyList() else key(query, messageSort, assistantFilter, folderChatIds) {
         val matches = remember(searchMessages) {
             flow<List<MessageSearchHit>?> {
                 delay(180)
                 val filter = assistantFilter?.let { AssistantFilter(assistantId) }
-                emitAll(searchMessages(query, MESSAGE_RESULT_LIMIT + 1, messageSort, filter))
+                emitAll(searchMessages(query, MESSAGE_RESULT_LIMIT + 1, messageSort, filter, folderChatIds))
             }
         }
         matches.collectAsStateWithLifecycle(initialValue = null).value
     }
 
-    val visibleMessageMatches = messageMatches?.filter { hit -> hit.conversationId in scopedIds }
-
     Column(Modifier.fillMaxSize().imePadding()) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp, top = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "Chats", Modifier.weight(1f).semantics { heading() },
-                style = MaterialTheme.typography.titleLarge
-            )
-            GlyphButton(GlyphShape.CLOSE, "Close chat history", onClose)
+        if (!keyboardVisible) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp, top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Chats", Modifier.weight(1f).semantics { heading() },
+                    style = MaterialTheme.typography.titleLarge
+                )
+                GlyphButton(GlyphShape.CLOSE, "Close chat history", onClose)
+            }
         }
         Column(Modifier.padding(horizontal = 14.dp)) {
-            Button(
-                onClick = {
-                    focus.clearFocus()
-                    search = ""
-                    onNewChat()
-                },
-                enabled = !busy,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                shape = RoundedCornerShape(11.dp)
-            ) {
-                ActionLabel(GlyphShape.PLUS, "New chat")
-            }
-            OutlinedButton(
-                onClick = { focus.clearFocus(); onNewPrivateChat?.invoke() },
-                enabled = onNewPrivateChat != null,
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp).heightIn(min = 48.dp),
-                shape = RoundedCornerShape(11.dp)
-            ) {
-                ActionLabel(GlyphShape.LOCK, "New private chat")
+            if (!keyboardVisible) {
+                Button(
+                    onClick = {
+                        focus.clearFocus()
+                        onNewChat()
+                    },
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(11.dp)
+                ) {
+                    ActionLabel(GlyphShape.PLUS, "New chat")
+                }
+                OutlinedButton(
+                    onClick = { focus.clearFocus(); onNewPrivateChat?.invoke() },
+                    enabled = onNewPrivateChat != null,
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp).heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(11.dp)
+                ) {
+                    ActionLabel(GlyphShape.LOCK, "New private chat")
+                }
             }
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it.take(100) },
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                label = { Text("Search chats and messages", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                label = {
+                    Text(if (keyboardVisible || compactWidth) "Search history" else "Search chats and messages",
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                },
                 singleLine = true,
                 leadingIcon = { Glyph(GlyphShape.SEARCH, colors.onSurfaceVariant) },
                 trailingIcon = if (search.isNotEmpty()) {
@@ -183,108 +201,116 @@ fun ChatDrawer(
                 } else null,
                 shape = RoundedCornerShape(11.dp)
             )
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) {
-                    TextButton(onClick = { folderMenu = true }) {
-                        Text(
-                            folderState.folders.firstOrNull { it.id == folderFilter }?.name ?: "All chats",
-                            modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Glyph(GlyphShape.DOWN, colors.onSurfaceVariant, 14.dp)
-                    }
-                    DropdownMenu(folderMenu, onDismissRequest = { folderMenu = false }) {
-                        DropdownMenuItem(text = { Text("All chats") }, onClick = { folderFilter = null; folderMenu = false })
-                        folderState.folders.forEach { folder ->
-                            DropdownMenuItem(text = { Text(folder.name) }, onClick = { folderFilter = folder.id; folderMenu = false })
+            if (!keyboardVisible) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) {
+                        TextButton(onClick = { folderMenu = true }) {
+                            Text(
+                                folderState.folders.firstOrNull { it.id == folderFilter }?.name ?: "All chats",
+                                modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Glyph(GlyphShape.DOWN, colors.onSurfaceVariant, 14.dp)
                         }
-                        DropdownMenuItem(text = { Text("Create folder") }, onClick = { folderMenu = false; folderEdit = "" })
-                        folderState.folders.firstOrNull { it.id == folderFilter }?.let { folder ->
-                            DropdownMenuItem(text = { Text("Rename folder") }, onClick = { folderMenu = false; folderEdit = folder.id })
-                            DropdownMenuItem(text = { Text("Delete folder") }, onClick = { folderMenu = false; deleteFolder = folder.id })
+                        DropdownMenu(folderMenu, onDismissRequest = { folderMenu = false }) {
+                            DropdownMenuItem(text = { Text("All chats") }, onClick = { folderFilter = null; folderMenu = false })
+                            folderState.folders.forEach { folder ->
+                                DropdownMenuItem(text = { Text(folder.name) }, onClick = { folderFilter = folder.id; folderMenu = false })
+                            }
+                            DropdownMenuItem(text = { Text("Create folder") }, onClick = { folderMenu = false; folderEdit = "" })
+                            folderState.folders.firstOrNull { it.id == folderFilter }?.let { folder ->
+                                DropdownMenuItem(text = { Text("Rename folder") }, onClick = { folderMenu = false; folderEdit = folder.id })
+                                DropdownMenuItem(text = { Text("Delete folder") }, onClick = { folderMenu = false; deleteFolder = folder.id })
+                            }
+                        }
+                    }
+                    if (selectMode) {
+                        TextButton(onClick = { selectMode = false; selected = emptySet() }) { Text("Cancel") }
+                    } else {
+                        Box {
+                            GlyphButton(
+                                GlyphShape.MORE, "History options", { historyActions = true },
+                                tint = if (assistantFilter == null) colors.onSurfaceVariant else colors.primary
+                            )
+                            DropdownMenu(
+                                expanded = historyActions,
+                                onDismissRequest = { historyActions = false; choosingAssistant = false }
+                            ) {
+                                if (choosingAssistant) {
+                                    val filters = listOf("All assistants" to null, "No assistant" to "") +
+                                        assistants.map { (if (it.archived) "${it.name} (archived)" else it.name) to it.id }
+                                    filters.forEach { (name, id) ->
+                                        DropdownMenuItem(
+                                            text = { Text(name) },
+                                            trailingIcon = if (assistantFilter == id) {
+                                                { Glyph(GlyphShape.CHECK, colors.primary, 16.dp) }
+                                            } else null,
+                                            onClick = {
+                                                assistantFilter = id
+                                                historyActions = false
+                                                choosingAssistant = false
+                                            }
+                                        )
+                                    }
+                                } else {
+                                    if (assistants.isNotEmpty()) {
+                                        DropdownMenuItem(
+                                            text = { Text("Filter by assistant") },
+                                            trailingIcon = { Glyph(GlyphShape.RIGHT, colors.onSurfaceVariant, 16.dp) },
+                                            onClick = { choosingAssistant = true }
+                                        )
+                                    }
+                                    if (conversations.any { it.createdAt != null }) {
+                                        DropdownMenuItem(
+                                            text = { Text(if (sortCreated) "Sort by last updated" else "Sort by date created") },
+                                            onClick = { sortCreated = !sortCreated; historyActions = false }
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text("Select chats") },
+                                        enabled = titleMatches.isNotEmpty(),
+                                        onClick = { historyActions = false; selectMode = true }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
                 if (selectMode) {
-                    TextButton(onClick = { selectMode = false; selected = emptySet() }) { Text("Cancel") }
-                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { selected = matchingTitleIds }, enabled = matchingTitleIds.isNotEmpty()) { Text("Select matches") }
+                        TextButton(
+                            onClick = { pendingBulkDelete = visibleSelectedIds },
+                            enabled = visibleSelectedIds.isNotEmpty() && !busy
+                        ) { Text("Delete (${visibleSelectedIds.size})", color = colors.error) }
+                    }
+                }
+                if (query.isNotEmpty() && !selectMode) {
                     Box {
-                        GlyphButton(
-                            GlyphShape.MORE, "History options", { historyActions = true },
-                            tint = if (assistantFilter == null) colors.onSurfaceVariant else colors.primary
-                        )
-                        DropdownMenu(
-                            expanded = historyActions,
-                            onDismissRequest = { historyActions = false; choosingAssistant = false }
-                        ) {
-                            if (choosingAssistant) {
-                                val filters = listOf("All assistants" to null, "No assistant" to "") +
-                                    assistants.map { (if (it.archived) "${it.name} (archived)" else it.name) to it.id }
-                                filters.forEach { (name, id) ->
-                                    DropdownMenuItem(
-                                        text = { Text(name) },
-                                        trailingIcon = if (assistantFilter == id) {
-                                            { Glyph(GlyphShape.CHECK, colors.primary, 16.dp) }
-                                        } else null,
-                                        onClick = {
-                                            assistantFilter = id
-                                            historyActions = false
-                                            choosingAssistant = false
-                                        }
-                                    )
-                                }
-                            } else {
-                                if (assistants.isNotEmpty()) {
-                                    DropdownMenuItem(
-                                        text = { Text("Filter by assistant") },
-                                        trailingIcon = { Glyph(GlyphShape.RIGHT, colors.onSurfaceVariant, 16.dp) },
-                                        onClick = { choosingAssistant = true }
-                                    )
-                                }
-                                if (conversations.any { it.createdAt != null }) {
-                                    DropdownMenuItem(
-                                        text = { Text(if (sortCreated) "Sort by last updated" else "Sort by date created") },
-                                        onClick = { sortCreated = !sortCreated; historyActions = false }
-                                    )
-                                }
-                                DropdownMenuItem(
-                                    text = { Text("Select chats") },
-                                    enabled = titleMatches.isNotEmpty(),
-                                    onClick = { historyActions = false; selectMode = true }
-                                )
+                        TextButton(onClick = { messageSortOpen = true }) {
+                            Text("Message order (${messageSort.label})")
+                        }
+                        DropdownMenu(expanded = messageSortOpen, onDismissRequest = { messageSortOpen = false }) {
+                            for (sort in MessageSearchSort.entries) {
+                                DropdownMenuItem(text = { Text(sort.label) }, onClick = {
+                                    messageSort = sort
+                                    messageSortOpen = false
+                                })
                             }
                         }
                     }
                 }
             }
-            if (selectMode) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { selected = selected + titleMatches.map { it.id } }) { Text("Select visible") }
-                    TextButton(onClick = { confirmBulk = true }, enabled = selected.isNotEmpty() && !busy) { Text("Delete (${selected.size})", color = colors.error) }
-                }
-            }
-            if (query.isNotEmpty()) {
-                Box {
-                    TextButton(onClick = { messageSortOpen = true }) {
-                        Text("Message order (${messageSort.label})")
-                    }
-                    DropdownMenu(expanded = messageSortOpen, onDismissRequest = { messageSortOpen = false }) {
-                        for (sort in MessageSearchSort.entries) {
-                            DropdownMenuItem(text = { Text(sort.label) }, onClick = {
-                                messageSort = sort
-                                messageSortOpen = false
-                            })
-                        }
-                    }
-                }
-            }
         }
-        if (visibleMessageMatches == null || (titleMatches.isEmpty() && visibleMessageMatches.isEmpty())) {
+        if (titleMatches.isEmpty() && messageMatches.isNullOrEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                 Text(
                     when {
-                        query.isEmpty() -> if (conversations.isEmpty()) "No chats yet." else "No chats match these filters."
+                        query.isEmpty() && conversations.isEmpty() -> "No chats yet."
+                        query.isEmpty() -> if (folderFilter != null) "No chats match in this folder." else "No chats match these filters."
                         messageMatches == null -> "Searching chats…"
+                        selectMode -> "No matching chat titles."
+                        folderFilter != null -> "No matches in this folder."
                         else -> "No matching chats or messages."
                     },
                     style = MaterialTheme.typography.bodyMedium,
@@ -297,15 +323,15 @@ fun ChatDrawer(
                 contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                if (visibleMessageMatches.isNotEmpty()) {
+                if (!messageMatches.isNullOrEmpty()) {
                     item(key = "messages-heading") { HistoryHeading("Messages") }
-                    items(visibleMessageMatches.take(MESSAGE_RESULT_LIMIT), key = { "message:" + it.messageId }) { match ->
+                    items(messageMatches.take(MESSAGE_RESULT_LIMIT), key = { "message:" + it.messageId }) { match ->
                         MessageResult(match, query, assistantsByChat[match.conversationId]?.name) {
                             focus.clearFocus()
                             onOpenMessage(match.conversationId, match.messageId)
                         }
                     }
-                    if (visibleMessageMatches.size > MESSAGE_RESULT_LIMIT) {
+                    if (messageMatches.size > MESSAGE_RESULT_LIMIT) {
                         item(key = "message-limit") {
                             Text(
                                 "Showing the first $MESSAGE_RESULT_LIMIT messages. Refine your search for more.",
@@ -325,10 +351,10 @@ fun ChatDrawer(
                         active = chat.id == activeId,
                         busy = busy,
                         onOpen = {
-                            if (selectMode) selected = if (chat.id in selected) selected - chat.id else selected + chat.id
+                            if (selectMode) selected = if (chat.id in visibleSelectedIds) visibleSelectedIds - chat.id else visibleSelectedIds + chat.id
                             else { focus.clearFocus(); onOpen(chat.id) }
                         },
-                        selected = selectMode && chat.id in selected,
+                        selected = selectMode && chat.id in visibleSelectedIds,
                         selectMode = selectMode,
                         onMove = { moveChat = chat.id },
                         onPinToggle = { onSetPinned(chat.id, !chat.pinned) },
@@ -340,19 +366,26 @@ fun ChatDrawer(
                 }
             }
         }
-        HorizontalDivider(color = colors.outlineVariant)
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(
-                onClick = { focus.clearFocus(); onBookmarks() },
-                modifier = Modifier.weight(1f).heightIn(min = 56.dp)
-            ) {
-                ActionLabel(GlyphShape.BOOKMARK, "Bookmarks")
-            }
-            TextButton(
-                onClick = { focus.clearFocus(); onSettings() },
-                modifier = Modifier.weight(1f).heightIn(min = 56.dp)
-            ) {
-                ActionLabel(GlyphShape.SETTINGS, "Settings")
+        if (!keyboardVisible) {
+            HorizontalDivider(color = colors.outlineVariant)
+            BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+                val textOnly = maxWidth / density.fontScale < 240.dp
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = { focus.clearFocus(); onBookmarks() },
+                        modifier = Modifier.weight(1f).heightIn(min = 56.dp)
+                    ) {
+                        if (textOnly) Text("Bookmarks", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        else ActionLabel(GlyphShape.BOOKMARK, "Bookmarks")
+                    }
+                    TextButton(
+                        onClick = { focus.clearFocus(); onSettings() },
+                        modifier = Modifier.weight(1f).heightIn(min = 56.dp)
+                    ) {
+                        if (textOnly) Text("Settings", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        else ActionLabel(GlyphShape.SETTINGS, "Settings")
+                    }
+                }
             }
         }
     }
@@ -388,11 +421,29 @@ fun ChatDrawer(
             }
         }, confirmButton = {}, dismissButton = { TextButton(onClick = { moveChat = null }) { Text("Cancel") } })
     }
-    if (confirmBulk) {
-        AlertDialog(onDismissRequest = { confirmBulk = false }, title = { Text("Delete ${selected.size} chats?") },
-            text = { Text("The selected chats and their messages will be deleted from this device.") },
-            confirmButton = { TextButton(enabled = !busy && selected.isNotEmpty(), onClick = { onDeleteMany(selected); selected = emptySet(); selectMode = false; confirmBulk = false }) { Text("Delete", color = colors.error) } },
-            dismissButton = { TextButton(onClick = { confirmBulk = false }) { Text("Cancel") } })
+    pendingBulkDelete?.let { requested ->
+        val chatsToDelete = titleMatches.filter { it.id in requested }
+        AlertDialog(
+            onDismissRequest = { pendingBulkDelete = null },
+            title = { Text("Delete ${chatsToDelete.size} chats?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("These chats and their messages will be deleted from this device.")
+                    LazyColumn(Modifier.heightIn(max = 160.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(chatsToDelete, key = { it.id }) { Text(it.title) }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !busy && chatsToDelete.isNotEmpty(), onClick = {
+                    onDeleteMany(chatsToDelete.mapTo(hashSetOf()) { it.id })
+                    selected = emptySet()
+                    selectMode = false
+                    pendingBulkDelete = null
+                }) { Text("Delete", color = colors.error) }
+            },
+            dismissButton = { TextButton(onClick = { pendingBulkDelete = null }) { Text("Cancel") } }
+        )
     }
 
     conversations.firstOrNull { it.id == renameId }?.let { chat ->
@@ -526,7 +577,7 @@ private fun HistoryRow(
             )
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                Text(chat.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                Text(chat.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                 val relativeDate = DateUtils.getRelativeTimeSpanString(
                     chat.updatedAt, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS
                 )
