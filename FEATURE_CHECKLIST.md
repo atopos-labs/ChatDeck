@@ -78,8 +78,8 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 
 - [ ] **P0** Create custom providers, enable or disable providers, and edit their base URLs and API paths.
 - [ ] **P1** Set custom request headers and body fields.
-- [ ] **P0** Test provider connections independently of sending a chat message.
-- [ ] **P0** Edit model capabilities, input and output modalities, context limits, and provider-specific options.
+- [x] **P0** Test provider connections independently of sending a chat message.
+- [x] **P0** Edit model capabilities, input and output modalities, context limits, and provider-specific options.
 - [ ] **P1** Favorite and reorder models.
 - [ ] **P1** Search the model catalog with multiple keywords and refresh it manually.
 - [ ] Import provider configurations by QR code.
@@ -111,7 +111,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 - [ ] Store persistent, editable memory with shared and per-assistant scopes.
 - [ ] Let an assistant search past conversations through a model tool.
 - [ ] Consolidate saved memory manually or automatically.
-- [ ] **P1** Show context usage against the active model's limit.
+- [x] **P1** Show context usage against the active model's limit.
 - [ ] Compress long conversations manually or at a configurable threshold while preserving recent turns.
 - [ ] Show compression checkpoints in the conversation and its message map.
 
@@ -121,7 +121,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 - [ ] Connect external web search providers such as Tavily, Exa, and Brave.
 - [ ] Configure a custom JavaScript search service.
 - [ ] **P1** Show tool calls, results, and elapsed time alongside the reply.
-- [ ] **P1** Show collapsible reasoning when the provider returns it.
+- [x] **P1** Show collapsible reasoning when the provider returns it.
 
 ### MCP, skills, and Android tools
 
