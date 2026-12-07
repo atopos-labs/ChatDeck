@@ -46,6 +46,7 @@ class ChatSpeechController(private val context: Context) {
     )
         private set
     val autoRead: Boolean get() = settings.autoRead
+    internal val previewing: Boolean get() = speakingMessageId == PREVIEW_ID
     var voices by mutableStateOf<List<Pair<String, String>>>(emptyList()); private set
     var error by mutableStateOf<String?>(null); private set
     var speakingMessageId by mutableStateOf<String?>(null); private set
@@ -102,18 +103,27 @@ class ChatSpeechController(private val context: Context) {
     fun stop() { utteranceId = null; speakingMessageId = null; engine?.stop() }
     fun dispose() { disposed = true; stop(); engine?.shutdown(); engine = null }
 
-    fun speak(messageId: String, text: String) {
+    fun speak(messageId: String, text: String) = play(messageId, text, settings)
+
+    internal fun preview(draft: SpeechPreferences) =
+        play(PREVIEW_ID, "This is a sample of your selected voice and reading speed.", draft)
+
+    internal fun stopPreview() {
+        if (previewing) stop()
+    }
+
+    private fun play(messageId: String, text: String, preferences: SpeechPreferences) {
         if (!ready) { error = "Text-to-speech is not available yet. Check your device's speech settings."; return }
         val tts = engine ?: return
         if (text.isBlank()) return
         stop()
         error = null
         // A removed voice falls back to the engine default rather than silently failing.
-        if (settings.voice.isNotEmpty()) {
-            val voice = tts.voices?.firstOrNull { it.name == settings.voice && !it.isNetworkConnectionRequired }
+        if (preferences.voice.isNotEmpty()) {
+            val voice = tts.voices?.firstOrNull { it.name == preferences.voice && !it.isNetworkConnectionRequired }
             if (voice != null) tts.voice = voice else { error = "Selected voice is unavailable; using the default voice."; tts.language = Locale.getDefault() }
         } else tts.language = Locale.getDefault()
-        tts.setSpeechRate(settings.rate)
+        tts.setSpeechRate(preferences.rate)
         val max = (TextToSpeech.getMaxSpeechInputLength() - 1).coerceAtLeast(1)
         val chunks = text.chunked(max)
         val lastId = UUID.randomUUID().toString()
@@ -125,6 +135,10 @@ class ChatSpeechController(private val context: Context) {
                 stop(); error = "Could not read this reply aloud."; return
             }
         }
+    }
+
+    private companion object {
+        const val PREVIEW_ID = "speech-preview"
     }
 }
 
@@ -183,6 +197,7 @@ internal fun SpeechSettings(controller: ChatSpeechController, onBack: () -> Unit
     var saving by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf(false) }
     val draft = SpeechPreferences(autoRead, rate, voice)
+    DisposableEffect(controller) { onDispose(controller::stopPreview) }
     SettingsForm("Speech", onBack, changed = draft != saved, saving = saving, onSave = {
         saving = true
         saveError = false
@@ -221,6 +236,12 @@ internal fun SpeechSettings(controller: ChatSpeechController, onBack: () -> Unit
                     DropdownMenuItem(text = { Text(label) }, onClick = { voice = name; expanded = false })
                 }
             }
+        }
+        TextButton(onClick = {
+            if (controller.previewing) controller.stopPreview() else controller.preview(draft)
+        }, enabled = !saving) {
+            ActionLabel(if (controller.previewing) GlyphShape.STOP else GlyphShape.SPEECH,
+                if (controller.previewing) "Stop preview" else "Preview voice")
         }
         if (saveError) Text("Could not save speech settings.", color = MaterialTheme.colorScheme.error)
         controller.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }

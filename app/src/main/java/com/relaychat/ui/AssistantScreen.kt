@@ -1,5 +1,6 @@
 package com.relaychat.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -107,13 +108,14 @@ private fun AssistantEditor(
     var choosingModel by rememberSaveable { mutableStateOf(false) }
     var saving by rememberSaveable { mutableStateOf(false) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
-    val generation = rememberGenerationEditor(profile?.generation ?: GenerationPreferences())
+    val initialGeneration = profile?.generation ?: GenerationPreferences()
+    val generation = rememberGenerationEditor(initialGeneration)
     val selected = viewModel.providerSettings.provider(providerId.orEmpty())?.let { provider ->
         modelId?.let { ChatModel(provider, it, modelLabel ?: it) }
     }
-    val canSave = selected != null || (profile != null && providerId == profile.providerId && modelId == profile.modelId)
+    val canSave = name.isNotBlank() && (selected != null || (profile != null && providerId == profile.providerId && modelId == profile.modelId))
     if (choosingModel) {
-        androidx.activity.compose.BackHandler { choosingModel = false }
+        BackHandler { choosingModel = false }
         ModelPicker(viewModel, selected, branching = false, onDismiss = { choosingModel = false }, onSettings = onProviders) {
             providerId = it.provider.name
             modelId = it.id
@@ -122,10 +124,28 @@ private fun AssistantEditor(
         }
         return
     }
-    androidx.activity.compose.BackHandler { if (!saving) onBack() }
+    val changed = name != profile?.name.orEmpty() || avatar != profile?.avatar.orEmpty() || background != (profile?.background ?: AssistantBackground.DEFAULT) ||
+        archived != (profile?.archived ?: false) || providerId != profile?.providerId || modelId != profile?.modelId ||
+        runCatching { generation.preferences() }.getOrNull() != initialGeneration
+    val submit: () -> Unit = {
+        try {
+            val preferences = generation.preferences()
+            val modelProviderId = requireNotNull(providerId)
+            val selectedModelId = requireNotNull(modelId)
+            saving = true
+            viewModel.saveAssistant(AssistantProfile(
+                id, name, modelProviderId, selectedModelId, modelLabel ?: selectedModelId, avatar, background,
+                preferences.encode(), archived
+            ), onSaved = onBack, onError = { saving = false; error = it })
+        } catch (invalid: IllegalArgumentException) {
+            error = invalid.message
+        }
+    }
+    val requestExit = rememberSettingsExit(changed, saving, onDiscard = onBack, onSave = submit, canSave = canSave)
+    BackHandler(onBack = requestExit)
 
     Column(Modifier.fillMaxSize()) {
-        PageHeader(if (profile == null) "New assistant" else "Edit assistant", onBack = { if (!saving) onBack() })
+        PageHeader(if (profile == null) "New assistant" else "Edit assistant", onBack = requestExit)
         Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(9.dp)
@@ -151,21 +171,10 @@ private fun AssistantEditor(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(onClick = onBack, enabled = !saving) { Text("Cancel") }
-            Button(enabled = name.isNotBlank() && canSave && !saving, onClick = {
-                try {
-                    val preferences = generation.preferences()
-                    val modelProviderId = requireNotNull(providerId)
-                    val selectedModelId = requireNotNull(modelId)
-                    saving = true
-                    viewModel.saveAssistant(AssistantProfile(
-                        id, name, modelProviderId, selectedModelId, modelLabel ?: selectedModelId, avatar, background,
-                        preferences.encode(), archived
-                    ), onSaved = onBack, onError = { saving = false; error = it })
-                } catch (invalid: IllegalArgumentException) {
-                    error = invalid.message
-                }
-            }) { Text(if (saving) "Saving…" else "Save assistant") }
+            TextButton(onClick = requestExit, enabled = !saving) { Text("Cancel") }
+            Button(enabled = changed && canSave && !saving, onClick = submit) {
+                Text(if (saving) "Saving…" else "Save assistant")
+            }
         }
     }
 }
@@ -181,8 +190,17 @@ internal fun ChatSettingsDialog(
     val generation = rememberGenerationEditor(overrides)
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     var resetModel by rememberSaveable { mutableStateOf(false) }
+    val changed = resetModel || runCatching { generation.preferences() }.getOrNull() != overrides
+    val submit: () -> Unit = {
+        try {
+            onSave(generation.preferences(), resetModel)
+        } catch (invalid: IllegalArgumentException) {
+            error = invalid.message
+        }
+    }
+    val requestExit = rememberSettingsExit(changed, saving = false, onDiscard = onDismiss, onSave = submit)
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = requestExit,
         title = { Text("Chat settings") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -197,15 +215,9 @@ internal fun ChatSettingsDialog(
             }
         },
         confirmButton = {
-            Button(onClick = {
-                try {
-                    onSave(generation.preferences(), resetModel)
-                } catch (invalid: IllegalArgumentException) {
-                    error = invalid.message
-                }
-            }) { Text("Save") }
+            Button(onClick = submit, enabled = changed) { Text("Save") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+        dismissButton = { TextButton(onClick = requestExit) { Text("Cancel") } }
     )
 }
 
@@ -227,13 +239,19 @@ internal fun AssistantControl(
             if (canAssign) {
                 HorizontalDivider()
                 DropdownMenuItem(
-                    text = { Text(if (assistant == null) "No assistant ✓" else "No assistant") },
+                    text = { Text("No assistant") },
+                    trailingIcon = if (assistant == null) {
+                        { Glyph(GlyphShape.CHECK, MaterialTheme.colorScheme.primary, 18.dp, "Selected") }
+                    } else null,
                     onClick = { open = false; onAssign(null) }
                 )
                 choices.filterNot { it.archived }.forEach { profile ->
                     DropdownMenuItem(
-                        text = { Text(if (profile.id == assistant?.id) "${profile.name} ✓" else profile.name) },
+                        text = { Text(profile.name) },
                         leadingIcon = { AssistantMark(profile, compact = true) },
+                        trailingIcon = if (profile.id == assistant?.id) {
+                            { Glyph(GlyphShape.CHECK, MaterialTheme.colorScheme.primary, 18.dp, "Selected") }
+                        } else null,
                         onClick = { open = false; onAssign(profile.id) }
                     )
                 }

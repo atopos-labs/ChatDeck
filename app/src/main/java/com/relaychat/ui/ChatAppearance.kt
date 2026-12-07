@@ -6,8 +6,12 @@ import android.graphics.Typeface
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -25,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -118,8 +123,17 @@ class ChatAppearanceState internal constructor(private val context: Context) {
         value = saved
     }
 
-    private fun copyFont(uri: Uri): File {
-        val font = File.createTempFile(FONT_FILE_PREFIX, ".ttf", context.filesDir)
+    internal suspend fun previewFont(uri: Uri): FontFamily = withContext(Dispatchers.IO) {
+        val font = copyFont(uri, context.cacheDir)
+        try {
+            FontFamily(Typeface.createFromFile(font))
+        } finally {
+            font.delete()
+        }
+    }
+
+    private fun copyFont(uri: Uri, directory: File = context.filesDir): File {
+        val font = File.createTempFile(FONT_FILE_PREFIX, ".ttf", directory)
         var keep = false
         try {
             requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
@@ -203,9 +217,41 @@ internal fun ChatAppearanceSettings(state: ChatAppearanceState, theme: Appearanc
             steps = MAX_CHAT_TEXT_SIZE_SP - MIN_CHAT_TEXT_SIZE_SP - 1,
             enabled = !saving
         )
-        val previewFont = remember(draft.font, draft.fontPath) { draft.fontFamily() }
-        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
-            Text("Sample message", Modifier.padding(12.dp), style = chatContentStyle(textSizeSp, previewFont))
+        val savedPreviewFont = remember(draft.font, draft.fontPath) { draft.fontFamily() }
+        val importedPreview by produceState<Result<FontFamily>?>(null, importUri) {
+            value = null
+            if (importUri != null) {
+                value = try {
+                    Result.success(state.previewFont(importUri))
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    Result.failure(failure)
+                }
+            }
+        }
+        val previewDark = when (selectedTheme) {
+            AppearanceMode.LIGHT -> false
+            AppearanceMode.DARK -> true
+            AppearanceMode.SYSTEM -> isSystemInDarkTheme()
+        }
+        Text("Preview", style = MaterialTheme.typography.titleMedium)
+        RelayTheme(previewDark) {
+            val colors = MaterialTheme.colorScheme
+            val sampleStyle = chatContentStyle(textSizeSp, importedPreview?.getOrNull() ?: savedPreviewFont)
+            Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = colors.background,
+                border = BorderStroke(1.dp, colors.outlineVariant)) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(Modifier.align(Alignment.End), shape = RoundedCornerShape(10.dp), color = colors.primaryContainer) {
+                        Text("Should I pack a rain jacket?", Modifier.padding(8.dp), style = sampleStyle)
+                    }
+                    Text("Yes. The forecast calls for afternoon showers.", style = sampleStyle)
+                }
+            }
+        }
+        if (importUri != null && importedPreview?.isFailure == true) {
+            Text("This font couldn’t be previewed. Choose a valid font file under 20 MB.", color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall)
         }
         Text("Chat font", style = MaterialTheme.typography.titleMedium)
         Column(Modifier.selectableGroup()) {
@@ -232,10 +278,11 @@ internal fun ChatAppearanceSettings(state: ChatAppearanceState, theme: Appearanc
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ThemeChoices(selected: AppearanceMode, enabled: Boolean, onSelect: (AppearanceMode) -> Unit) {
     Text("Theme", style = MaterialTheme.typography.titleMedium)
-    Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.SpaceBetween) {
+    FlowRow(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
         for (option in AppearanceMode.entries) {
             val label = option.name.lowercase().replaceFirstChar { it.uppercase() }
             Row(
