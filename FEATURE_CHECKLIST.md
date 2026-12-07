@@ -39,7 +39,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 - [ ] Move a chat to a different assistant.
 - [ ] Sort conversations by creation time or latest activity.
 - [x] **P1** Select and delete multiple conversations at once.
-- [ ] Bookmark and unbookmark individual messages and browse them in one place.
+- [x] Bookmark and unbookmark individual messages and browse them in one place.
 - [x] **P1** Index local messages for full-text search with relevance, newest-first, and oldest-first sorting.
 - [x] **P1** Filter chat and message search by assistant.
 - [ ] Show a message map that jumps to turns in a long conversation.
@@ -47,7 +47,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 ### Composer and background work
 
 - [x] **P0** Save a separate draft for each conversation and restore it after restart.
-- [ ] Save reusable quick messages and insert them into the composer.
+- [x] Save reusable quick messages and insert them into the composer.
 - [x] **P1** Generate and regenerate chat titles using an AI model.
 - [ ] Generate suggested follow-up questions.
 - [ ] Queue messages while a reply is generating.
@@ -118,7 +118,8 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 ### Web search and tool output
 
 - [x] **P1** Run supported model-native web searches from a chat and display source citations.
-- [ ] Connect external web search providers such as Tavily, Exa, and Brave.
+- [x] Connect Tavily for external web search with linked sources.
+- [ ] Add other external web search providers such as Exa and Brave.
 - [ ] Configure a custom JavaScript search service.
 - [x] **P1** Show tool calls, results, and elapsed time alongside the reply.
 - [x] **P1** Show collapsible reasoning when the provider returns it.
@@ -145,7 +146,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 - [x] **P0** Export and restore local ZIP backups.
 - [ ] Back up and restore through WebDAV.
 - [ ] Back up and restore through S3-compatible storage.
-- [ ] Offer backup reminders.
+- [x] Offer backup reminders.
 - [ ] Import Chatbox conversation history.
 - [ ] Import DeepSeek conversation history.
 - [ ] Import Cherry Studio provider configurations.
@@ -179,6 +180,8 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 ## ChatDeck additions
 
 - [x] Start a private chat that keeps its messages, drafts, and attachments out of saved history, search, and backups, and skips request logging.
+- [x] Keep reply controls in one compact row with secondary actions in the message menu.
+- [x] Jump to the latest message while reading older messages.
 
 ## Reference material
 

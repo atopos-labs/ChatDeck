@@ -1,6 +1,6 @@
-# ChatDeck backup format (version 3)
+# ChatDeck backup format (version 4)
 
-ChatDeck backups are ZIP files. Version 3 contains `backup.json` plus one
+ChatDeck backups are ZIP files. Version 4 contains `backup.json` plus one
 `attachments/<attachmentId>` entry for every saved attachment. The content is logical chat data,
 not a copy of the Room database. API keys, provider profiles, request headers, request logs,
 preferences, and other app-private files are never included. `Conversation.customProviderId` and
@@ -11,7 +11,7 @@ settings are user data, not provider credentials.
 ```json
 {
   "format": "chatdeck.backup",
-  "formatVersion": 3,
+  "formatVersion": 4,
   "exportedAt": 1730000000000,
   "counts": {
     "conversations": 2,
@@ -49,6 +49,7 @@ settings are user data, not provider credentials.
         "status": "COMPLETE",
         "createdAt": 1729000000100,
         "variantOrdinal": 1,
+        "bookmarkedAt": 1729000000200,
         "replyMetadata": "{\"reasoning\":\"Checked the dates.\",\"usage\":{\"input\":12,\"output\":34,\"total\":46}}"
       }
     ],
@@ -98,7 +99,7 @@ settings are user data, not provider credentials.
 
 `provider` is a `Provider` enum name. `role`, `status`, and an assistant's `background` are
 `Role`, `MessageStatus`, and `AssistantBackground` enum names. `error`, `createdAt`,
-`customProviderId`, `assistantId`, `assistantOverrides`, `generationData`, and `replyMetadata` are
+`customProviderId`, `assistantId`, `assistantOverrides`, `generationData`, `replyMetadata`, and `bookmarkedAt` are
 optional. Chats and messages are matched by their existing IDs. Attachment IDs are canonical UUIDs
 and each attachment is owned by exactly one message. The ZIP entry for an attachment is named
 `attachments/<attachmentId>` and its bytes must match the descriptor's `size`. Attachment order in
@@ -118,7 +119,8 @@ whether the conversation selected its own model instead of inheriting the assist
 blobs are bounded JSON and are validated before anything is written.
 
 Version 2 added timestamps, custom-provider references, chat folders, and attachment descriptors.
-Version 1 contains only `backup.json` with chats and messages. Both are still readable. Fields that
+Version 1 contains only `backup.json` with chats and messages. Versions 1 through 3 are still readable.
+Version 4 adds the optional `bookmarkedAt` timestamp. Restored messages from earlier formats are unbookmarked. Fields that
 an older version could not store become `null`, empty, or `0`, and an older chat is considered
 unchanged when the only differences are fields that version could not store. In particular, reply
 metadata, reply alternatives, assistant profiles, and conversation assistant settings are ignored

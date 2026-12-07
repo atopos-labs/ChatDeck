@@ -1,0 +1,46 @@
+package com.relaychat.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.relaychat.data.BookmarkedMessage
+
+@Composable
+internal fun BookmarksScreen(
+    bookmarks: List<BookmarkedMessage>,
+    canRemove: Boolean,
+    onOpen: (BookmarkedMessage) -> Unit,
+    onRemove: (BookmarkedMessage) -> Unit,
+    onBack: () -> Unit
+) {
+    Column(Modifier.fillMaxSize()) {
+        PageHeader("Bookmarks", onBack)
+        LazyColumn(contentPadding = PaddingValues(vertical = 12.dp)) {
+            if (bookmarks.isEmpty()) item {
+                Text("Bookmark a message from its actions menu to find it here.", Modifier.padding(18.dp))
+            }
+            items(bookmarks, key = { it.messageId }) { bookmark ->
+                ListItem(
+                    headlineContent = { Text(bookmark.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    supportingContent = {
+                        Text(bookmark.text.ifBlank { "Attachment" }, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    },
+                    trailingContent = {
+                        GlyphButton(GlyphShape.BOOKMARK, "Remove bookmark", { onRemove(bookmark) }, enabled = canRemove)
+                    },
+                    modifier = Modifier.clickable { onOpen(bookmark) }
+                )
+            }
+        }
+    }
+}

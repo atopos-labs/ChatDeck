@@ -24,7 +24,18 @@ class KeyVault(context: Context) {
     fun save(provider: Provider, key: String) = synchronized(lock) { write(keyAlias(provider), key) }
 
     fun remove(provider: Provider) = synchronized(lock) {
-        val alias = keyAlias(provider)
+        removeKeyFile(keyAlias(provider))
+    }
+
+    internal fun hasTavilyKey(): Boolean = synchronized(lock) { file(TAVILY_ALIAS).baseFile.exists() }
+
+    internal fun readTavilyKey(): String? = synchronized(lock) { read(TAVILY_ALIAS) }
+
+    internal fun saveTavilyKey(key: String?) = synchronized(lock) {
+        if (key == null) removeKeyFile(TAVILY_ALIAS) else write(TAVILY_ALIAS, key)
+    }
+
+    private fun removeKeyFile(alias: String) {
         val file = file(alias)
         file.delete()
         check(!file.baseFile.exists())
@@ -166,6 +177,7 @@ class KeyVault(context: Context) {
     private fun keyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
     private companion object {
+        const val TAVILY_ALIAS = "relay_search_tavily"
         const val PROFILE_PREFIX = "relay_profile_"
         const val MAX_CUSTOM_PROVIDERS = 24
         const val MAX_MODEL_OVERRIDES = 32

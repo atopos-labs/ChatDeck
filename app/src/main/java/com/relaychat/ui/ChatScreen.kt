@@ -21,8 +21,6 @@ import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -54,6 +52,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -86,12 +85,13 @@ import com.relaychat.PrivateChatSession
 import com.relaychat.data.AttachmentStore
 import com.relaychat.data.AssistantBackground
 import com.relaychat.data.decodeReplyMetadata
-import com.relaychat.network.supportsNativeWebSearch
+import com.relaychat.network.WebSearchMode
 import com.relaychat.R
 import com.relaychat.data.ChatAttachment
 import com.relaychat.data.ChatModel
 import com.relaychat.data.Message
 import com.relaychat.data.MessageStatus
+import com.relaychat.data.SavedPrompt
 import com.relaychat.data.Role as MessageRole
 import com.relaychat.data.decodeAttachments
 import io.noties.markwon.AbstractMarkwonPlugin
@@ -137,7 +137,13 @@ internal fun ChatScreen(
     onBranch: ((Message) -> Unit)?,
     onEditPrompt: (String, String) -> Unit,
     onDeleteMessage: (String) -> Unit,
+    onBookmark: ((Message) -> Unit)?,
+    savedPrompts: List<SavedPrompt>,
+    onInsertPrompt: (SavedPrompt) -> Unit,
+    onManagePrompts: () -> Unit,
     webSearchEnabled: Boolean = false,
+    webSearchMode: WebSearchMode?,
+    onConfigureSearch: (() -> Unit)?,
     onWebSearchChange: (Boolean) -> Unit = {}
 ) {
     val focus = LocalFocusManager.current
@@ -196,7 +202,7 @@ internal fun ChatScreen(
                         messages, searchTargetMessageId, searchJump, liveReply, busy, canReply, onRetry, onBranch,
                         onEdit = { editingId = it.id }, onDelete = { deletingId = it.id }, speech = speech,
                         appearance = appearance, alternatives = alternatives, onSwitchAlternative = onSwitchAlternative,
-                        attachmentStore = privateSession?.attachmentStore
+                        attachmentStore = privateSession?.attachmentStore, onBookmark = onBookmark
                     )
                 }
             }
@@ -213,8 +219,13 @@ internal fun ChatScreen(
             appearance = appearance,
             model = model,
             webSearchEnabled = webSearchEnabled,
+            webSearchMode = webSearchMode,
+            onConfigureSearch = onConfigureSearch,
             onWebSearchChange = onWebSearchChange,
             onDraft = onDraft,
+            savedPrompts = savedPrompts,
+            onInsertPrompt = onInsertPrompt,
+            onManagePrompts = onManagePrompts,
             onAttach = onAttach,
             onRemoveAttachment = onRemoveAttachment,
             onSend = { focus.clearFocus(); onSend() },
@@ -401,8 +412,13 @@ private fun Composer(
     appearance: ChatAppearance,
     model: ChatModel?,
     webSearchEnabled: Boolean,
+    webSearchMode: WebSearchMode?,
+    onConfigureSearch: (() -> Unit)?,
     onWebSearchChange: (Boolean) -> Unit,
     onDraft: (String) -> Unit,
+    savedPrompts: List<SavedPrompt>,
+    onInsertPrompt: (SavedPrompt) -> Unit,
+    onManagePrompts: () -> Unit,
     onAttach: (Uri) -> Unit,
     onRemoveAttachment: (ChatAttachment) -> Unit,
     onSend: () -> Unit,
@@ -419,15 +435,20 @@ private fun Composer(
         )
     }
     var focused by remember { mutableStateOf(false) }
+    var promptsOpen by rememberSaveable { mutableStateOf(false) }
     Column {
         HorizontalDivider(color = colors.outlineVariant)
         if (model != null) {
-            val searchAvailable = model.supportsNativeWebSearch()
             FilterChip(
-                selected = searchAvailable && webSearchEnabled,
-                onClick = { onWebSearchChange(!webSearchEnabled) },
-                enabled = searchAvailable && ready && !busy,
-                label = { Text(if (searchAvailable) "Web search" else "Web search unavailable") },
+                selected = webSearchMode != null && webSearchEnabled,
+                onClick = {
+                    if (webSearchMode == null) onConfigureSearch?.invoke()
+                    else onWebSearchChange(!webSearchEnabled)
+                },
+                enabled = !busy && (if (webSearchMode == null) onConfigureSearch != null else ready),
+                label = {
+                    Text(webSearchMode?.label ?: if (onConfigureSearch == null) "Web search unavailable" else "Set up web search")
+                },
                 modifier = Modifier.padding(start = 17.dp, top = 3.dp)
             )
         }
@@ -449,7 +470,7 @@ private fun Composer(
             border = BorderStroke(if (focused) 2.dp else 1.dp, if (focused) colors.primary else colors.outline)
         ) {
             Row(Modifier.padding(start = 13.dp, end = 5.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.Bottom) {
-                AttachMenu(canAttach, onAttach, privateSession?.cameraDirectory)
+                AttachMenu(canAttach, onAttach, privateSession?.cameraDirectory) { promptsOpen = true }
                 BasicTextField(
                     value = draft,
                     onValueChange = onDraft,
@@ -490,6 +511,14 @@ private fun Composer(
             }
         }
     }
+    if (promptsOpen) {
+        SavedPromptPicker(
+            savedPrompts,
+            onInsert = { promptsOpen = false; onInsertPrompt(it) },
+            onManage = { promptsOpen = false; onManagePrompts() },
+            onDismiss = { promptsOpen = false }
+        )
+    }
 }
 
 @Composable
@@ -508,7 +537,8 @@ private fun ConversationThread(
     appearance: ChatAppearance,
     alternatives: Map<String, Int>,
     onSwitchAlternative: (String, Int) -> Unit,
-    attachmentStore: AttachmentStore?
+    attachmentStore: AttachmentStore?,
+    onBookmark: ((Message) -> Unit)?
 ) {
     val targetIndex = remember(messages, searchTargetMessageId) {
         if (searchTargetMessageId == null) -1 else messages.indexOfFirst { it.id == searchTargetMessageId }
@@ -555,31 +585,43 @@ private fun ConversationThread(
         }
     }
 
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        state = list,
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
-            val live = liveReply?.takeIf { it.messageId == message.id && message.status == MessageStatus.STREAMING }
-            val highlight = if (message.id == searchTargetMessageId) {
-                Modifier.border(1.dp, outline, RoundedCornerShape(13.dp)).padding(8.dp)
-            } else Modifier
-            Box(highlight) {
-                Column {
-                    MessageItem(
-                        message, live, !busy, index == messages.lastIndex, canRetryLast,
-                        onRetry, onBranch, onEdit, onDelete, speech, appearance, attachmentStore
-                    )
-                    val total = alternatives[message.id] ?: 0
-                    if (total > 1 && message.status != MessageStatus.STREAMING) {
-                        ReplyVersions(message.variantOrdinal, total, !busy) { offset -> onSwitchAlternative(message.id, offset) }
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            state = list,
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
+                val live = liveReply?.takeIf { it.messageId == message.id && message.status == MessageStatus.STREAMING }
+                val highlight = if (message.id == searchTargetMessageId) {
+                    Modifier.border(1.dp, outline, RoundedCornerShape(13.dp)).padding(8.dp)
+                } else Modifier
+                Box(highlight) {
+                    Column {
+                        MessageItem(
+                            message, live, !busy, index == messages.lastIndex, canRetryLast,
+                            onRetry, onBranch, onEdit, onDelete, speech, appearance, attachmentStore, onBookmark
+                        )
+                        val total = alternatives[message.id] ?: 0
+                        if (total > 1 && message.status != MessageStatus.STREAMING) {
+                            ReplyVersions(message.variantOrdinal, total, !busy) { offset -> onSwitchAlternative(message.id, offset) }
+                        }
                     }
                 }
             }
+            item { Spacer(Modifier.height(2.dp)) }
         }
-        item { Spacer(Modifier.height(2.dp)) }
+        if (list.canScrollForward && !follow) {
+            SmallFloatingActionButton(
+                onClick = { holdPrompt = false; follow = true },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp),
+                containerColor = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface
+            ) {
+                Glyph(GlyphShape.JUMP_DOWN, MaterialTheme.colorScheme.onSurface, description = "Jump to latest")
+            }
+        }
     }
 }
 
@@ -592,7 +634,6 @@ private fun ReplyVersions(ordinal: Int, total: Int, enabled: Boolean, onSwitch: 
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MessageItem(
     message: Message,
@@ -606,19 +647,24 @@ private fun MessageItem(
     onDelete: (Message) -> Unit,
     speech: ChatSpeechController,
     appearance: ChatAppearance,
-    attachmentStore: AttachmentStore?
+    attachmentStore: AttachmentStore?,
+    onBookmark: ((Message) -> Unit)?
 ) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
     val font = remember(appearance.font, appearance.fontPath) { appearance.fontFamily() }
     val text = live?.text ?: message.text
+    val bookmark = onBookmark?.let { toggle -> { toggle(message) } }
 
     if (message.role == MessageRole.USER) {
         val files = remember(message.attachmentData) { runCatching { decodeAttachments(message.attachmentData) }.getOrDefault(emptyList()) }
         Column(Modifier.fillMaxWidth().padding(start = 15.dp), horizontalAlignment = Alignment.End) {
             Text("You", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                MessageActions(enabled = idle, onEdit = { onEdit(message) }.takeIf { canRetry }, onDelete = { onDelete(message) })
+                MessageActions(
+                    enabled = idle, onEdit = { onEdit(message) }.takeIf { canRetry }, onDelete = { onDelete(message) },
+                    bookmarked = message.bookmarkedAt != null, onBookmark = bookmark
+                )
                 if (onBranch != null) {
                     GlyphButton(GlyphShape.BRANCH, "Try this prompt with another model", { onBranch(message) }, enabled = idle, tint = colors.primary, iconSize = 17.dp)
                 }
@@ -675,47 +721,52 @@ private fun MessageItem(
         }
         ReplyDetails(message.id, metadata, message.status)
         if (message.status != MessageStatus.STREAMING) {
-            HorizontalDivider(Modifier.padding(top = 9.dp, bottom = 2.dp), color = colors.outlineVariant)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 if (text.isNotEmpty()) {
-                    ReplyAction(GlyphShape.COPY, "Copy", enabled = true) {
+                    GlyphButton(GlyphShape.COPY, "Copy", {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         val label = context.getString(R.string.reply_clip_label, context.getString(R.string.app_name))
                         clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
-                    }
+                    }, iconSize = 17.dp)
                     val reading = speech.speakingMessageId == message.id
-                    TextButton(onClick = { if (reading) speech.stop() else speech.speak(message.id, text) }) {
-                        Text(if (reading) "Stop reading" else "Read aloud")
-                    }
+                    GlyphButton(
+                        if (reading) GlyphShape.STOP else GlyphShape.SPEECH,
+                        if (reading) "Stop reading" else "Read aloud",
+                        { if (reading) speech.stop() else speech.speak(message.id, text) }, iconSize = 17.dp
+                    )
                 }
-                if (onBranch != null) ReplyAction(GlyphShape.BRANCH, "Try another model", idle) { onBranch(message) }
-                if (isLast) ReplyAction(GlyphShape.RETRY, "Retry", idle && canRetry, onRetry)
-                MessageActions(enabled = idle, onEdit = null, onDelete = { onDelete(message) })
+                if (isLast) GlyphButton(GlyphShape.RETRY, "Retry", onRetry, enabled = idle && canRetry, iconSize = 17.dp)
+                MessageActions(
+                    enabled = idle, onEdit = null, onDelete = { onDelete(message) },
+                    bookmarked = message.bookmarkedAt != null, onBookmark = bookmark,
+                    onBranch = onBranch?.let { branch -> { branch(message) } }
+                )
             }
         }
     }
 }
 
 @Composable
-private fun MessageActions(enabled: Boolean, onEdit: (() -> Unit)?, onDelete: () -> Unit) {
+private fun MessageActions(
+    enabled: Boolean, onEdit: (() -> Unit)?, onDelete: () -> Unit,
+    bookmarked: Boolean, onBookmark: (() -> Unit)?, onBranch: (() -> Unit)? = null
+) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        GlyphButton(GlyphShape.MORE, "Message actions", { expanded = true }, enabled = enabled, iconSize = 17.dp)
+        GlyphButton(
+            GlyphShape.MORE, "Message actions", { expanded = true }, enabled = enabled, iconSize = 17.dp,
+            tint = if (bookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+        )
         DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
             if (onEdit != null) DropdownMenuItem(text = { Text("Edit prompt") }, onClick = { expanded = false; onEdit() })
+            if (onBranch != null) DropdownMenuItem(text = { Text("Try another model") }, onClick = { expanded = false; onBranch() })
+            if (onBookmark != null) DropdownMenuItem(
+                text = { Text(if (bookmarked) "Remove bookmark" else "Bookmark message") },
+                leadingIcon = { Glyph(GlyphShape.BOOKMARK, MaterialTheme.colorScheme.onSurfaceVariant, 17.dp) },
+                onClick = { expanded = false; onBookmark() }
+            )
             DropdownMenuItem(text = { Text("Delete message") }, onClick = { expanded = false; onDelete() })
         }
-    }
-}
-
-@Composable
-private fun ReplyAction(icon: GlyphShape, label: String, enabled: Boolean, onClick: () -> Unit) {
-    TextButton(
-        onClick = onClick, enabled = enabled,
-        modifier = Modifier.heightIn(min = 48.dp),
-        contentPadding = PaddingValues(horizontal = 7.dp, vertical = 5.dp)
-    ) {
-        ActionLabel(icon, label, compact = true)
     }
 }
 

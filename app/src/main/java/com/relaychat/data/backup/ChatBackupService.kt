@@ -230,7 +230,8 @@ class ChatBackupService(context: Context) {
         error = error,
         createdAt = createdAt,
         variantOrdinal = variantOrdinal,
-        replyMetadata = replyMetadata
+        replyMetadata = replyMetadata,
+        bookmarkedAt = bookmarkedAt
     )
 
     private fun ReplyAlternative.toBackup() = BackupReplyAlternative(

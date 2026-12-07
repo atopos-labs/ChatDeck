@@ -61,7 +61,8 @@ class BackupFormatTest {
         messages = listOf(
             BackupMessage(
                 "msg-1", "chat-1", 0, Role.USER, "Hello\nworld", MessageStatus.COMPLETE, null,
-                createdAt = 1_600_000_000_100
+                createdAt = 1_600_000_000_100,
+                bookmarkedAt = 1_600_000_000_500
             ),
             BackupMessage(
                 "msg-2", "chat-1", 1, Role.ASSISTANT, "Hi", MessageStatus.FAILED, "Network error",
@@ -180,6 +181,18 @@ class BackupFormatTest {
         assertTrue(decoded.folders.assignments.isEmpty())
         assertTrue(decoded.replyAlternatives.isEmpty())
         assertTrue(decoded.assistants.isEmpty())
+    }
+
+    @Test
+    fun decodeReadsVersion3WithoutBookmarks() {
+        val root = encodedRoot().put("formatVersion", 3)
+        root.getJSONObject("data").getJSONArray("messages").getJSONObject(0).remove("bookmarkedAt")
+
+        val decoded = BackupJson.decode(root.toString())
+
+        assertEquals(3, decoded.formatVersion)
+        assertNull(decoded.messages.first().bookmarkedAt)
+        assertEquals(snapshot.replyAlternatives, decoded.replyAlternatives)
     }
 
     @Test

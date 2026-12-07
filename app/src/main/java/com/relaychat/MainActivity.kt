@@ -24,7 +24,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) receiveShare(intent)
+        if (savedInstanceState == null) {
+            receiveLaunch(intent)
+            runCatching { BackupReminders(this).schedule() }
+        }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
@@ -61,10 +64,14 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        receiveShare(intent)
+        receiveLaunch(intent)
     }
 
-    private fun receiveShare(intent: Intent?) {
+    private fun receiveLaunch(intent: Intent?) {
+        if (intent?.action == OPEN_BACKUP_ACTION) {
+            chatViewModel.requestBackupPage()
+            return
+        }
         runCatching { parseSharedInput(intent) }.getOrNull()?.let(chatViewModel::acceptSharedInput)
     }
 }

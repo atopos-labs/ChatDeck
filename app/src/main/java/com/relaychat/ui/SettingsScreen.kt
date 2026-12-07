@@ -98,6 +98,8 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onProviders: () -> Unit,
     onModels: () -> Unit,
+    onWebSearch: () -> Unit,
+    onSavedPrompts: () -> Unit,
     onAppearance: () -> Unit,
     onAssistants: () -> Unit,
     onSpeech: () -> Unit,
@@ -111,10 +113,12 @@ fun SettingsScreen(
             item { SettingsHeading("Chat") }
             item { SettingsRow(GlyphShape.APPEARANCE, "Appearance", "Theme, fonts, and text size", onAppearance) }
             item { SettingsRow(GlyphShape.DECK, "Assistants", "Profiles and reply defaults", onAssistants) }
+            item { SettingsRow(GlyphShape.CHAT, "Saved prompts", "Reusable text for the composer", onSavedPrompts) }
             item { SettingsRow(GlyphShape.SPEECH, "Speech", "Voice, playback speed, and autoplay", onSpeech) }
             item { SettingsHeading("Connections") }
             item { SettingsRow(GlyphShape.KEY, "Providers", "API keys and custom endpoints", onProviders) }
             item { SettingsRow(GlyphShape.DECK, "Models", "Capabilities, limits, and favorites", onModels) }
+            item { SettingsRow(GlyphShape.SEARCH, "Web search", "Tavily API key", onWebSearch) }
             item { SettingsHeading("Data and activity") }
             item { SettingsRow(GlyphShape.BACKUP, "Back up & restore", "Local ZIP backups", onBackup) }
             item { SettingsRow(GlyphShape.ACTIVITY, "Usage & request log", "Token totals and recent requests", onRequestActivity) }

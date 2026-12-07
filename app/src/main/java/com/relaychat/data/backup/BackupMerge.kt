@@ -169,7 +169,8 @@ private fun BackupMessage.toMessage(attachments: List<BackupAttachment>) = Messa
     }),
     createdAt = createdAt,
     variantOrdinal = variantOrdinal,
-    replyMetadata = replyMetadata
+    replyMetadata = replyMetadata,
+    bookmarkedAt = bookmarkedAt
 )
 
 private fun BackupReplyAlternative.toReplyAlternative() = ReplyAlternative(

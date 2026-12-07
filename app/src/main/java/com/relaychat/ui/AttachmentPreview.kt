@@ -41,7 +41,7 @@ import java.io.File
 import java.io.IOException
 
 @Composable
-internal fun AttachMenu(enabled: Boolean, onAttach: (Uri) -> Unit, cameraDirectory: File? = null) {
+internal fun AttachMenu(enabled: Boolean, onAttach: (Uri) -> Unit, cameraDirectory: File?, onPrompts: () -> Unit) {
     var menuOpen by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(onAttach) }
@@ -50,6 +50,10 @@ internal fun AttachMenu(enabled: Boolean, onAttach: (Uri) -> Unit, cameraDirecto
         Box {
             GlyphButton(GlyphShape.PLUS, "Add attachment", { menuOpen = true }, enabled = enabled)
             DropdownMenu(expanded = menuOpen && enabled, onDismissRequest = { menuOpen = false }) {
+                DropdownMenuItem(text = { Text("Saved prompts") }, onClick = {
+                    menuOpen = false
+                    onPrompts()
+                })
                 DropdownMenuItem(text = { Text("Photo library") }, onClick = {
                     menuOpen = false
                     try {

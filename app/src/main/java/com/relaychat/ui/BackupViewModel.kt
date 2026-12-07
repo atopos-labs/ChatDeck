@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.relaychat.BackupFrequency
+import com.relaychat.BackupReminders
 import com.relaychat.data.backup.BackupException
 import com.relaychat.data.backup.BackupExport
 import com.relaychat.data.backup.ChatBackupService
@@ -18,6 +20,22 @@ enum class BackupOperation { EXPORT, RESTORE }
 
 class BackupViewModel(application: Application) : AndroidViewModel(application) {
     private val service = ChatBackupService(application)
+    private val reminders = BackupReminders(application)
+
+    internal var reminderFrequency by mutableStateOf(reminders.frequency)
+        private set
+    internal var lastBackupAt by mutableStateOf(reminders.lastBackupAt)
+        private set
+
+    internal fun saveReminder(frequency: BackupFrequency): Boolean =
+        try {
+            reminders.save(frequency)
+            reminderFrequency = reminders.frequency
+            true
+        } catch (_: Exception) {
+            error = "Could not schedule backup reminders."
+            false
+        }
 
     var working by mutableStateOf(false)
         private set
@@ -38,6 +56,8 @@ class BackupViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             try {
                 exportResult = service.export(uri)
+                runCatching { reminders.backupCompleted() }
+                lastBackupAt = reminders.lastBackupAt
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: BackupException) {

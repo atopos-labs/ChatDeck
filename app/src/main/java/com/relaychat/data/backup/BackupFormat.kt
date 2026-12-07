@@ -13,7 +13,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 internal const val BACKUP_FORMAT = "chatdeck.backup"
-internal const val BACKUP_FORMAT_VERSION = 3
+internal const val BACKUP_FORMAT_VERSION = 4
 internal const val BACKUP_JSON_ENTRY = "backup.json"
 internal const val BACKUP_ATTACHMENT_ENTRY_PREFIX = "attachments/"
 
@@ -89,7 +89,8 @@ internal data class BackupMessage(
     val error: String?,
     val createdAt: Long? = null,
     val variantOrdinal: Int = 0,
-    val replyMetadata: String? = null
+    val replyMetadata: String? = null,
+    val bookmarkedAt: Long? = null
 )
 
 internal data class BackupReplyAlternative(
@@ -130,7 +131,7 @@ internal data class BackupSnapshot(
     val folders: ChatFolderState = ChatFolderState(),
     val replyAlternatives: List<BackupReplyAlternative> = emptyList(),
     val assistants: List<BackupAssistant> = emptyList(),
-    /** Version of the document this snapshot came from. New snapshots are version 3. */
+    /** Version of the document this snapshot came from. */
     val formatVersion: Int = BACKUP_FORMAT_VERSION
 )
 
@@ -445,6 +446,8 @@ internal object BackupJson {
         }
         val createdAt = if (version >= 2) optionalLong("createdAt") else null
         if (createdAt != null && createdAt !in 0..MAX_TIMESTAMP) throw damaged()
+        val bookmarkedAt = if (version >= 4) optionalLong("bookmarkedAt") else null
+        if (bookmarkedAt != null && bookmarkedAt !in 0..MAX_TIMESTAMP) throw damaged()
         val variantOrdinal = if (version >= 3) optionalInt("variantOrdinal") ?: 0 else 0
         if (variantOrdinal !in 0..MAX_REPLY_ORDINAL || (role == Role.USER && variantOrdinal != 0)) throw damaged()
         return BackupMessage(
@@ -457,7 +460,8 @@ internal object BackupJson {
             error = optionalString("error", MAX_ERROR_CHARS),
             createdAt = createdAt,
             variantOrdinal = variantOrdinal,
-            replyMetadata = if (version >= 3) embeddedJson("replyMetadata", MAX_REPLY_METADATA_CHARS) else null
+            replyMetadata = if (version >= 3) embeddedJson("replyMetadata", MAX_REPLY_METADATA_CHARS) else null,
+            bookmarkedAt = bookmarkedAt
         )
     }
 
@@ -559,6 +563,7 @@ internal object BackupJson {
             error?.let { put("error", it) }
             createdAt?.let { put("createdAt", it) }
             replyMetadata?.let { put("replyMetadata", it) }
+            bookmarkedAt?.let { put("bookmarkedAt", it) }
         }
 
     private fun BackupReplyAlternative.toJson() = JSONObject()
@@ -651,6 +656,7 @@ internal object BackupJson {
                 message.text.length > MAX_MESSAGE_CHARS ||
                 (message.error?.length ?: 0) > MAX_ERROR_CHARS ||
                 (message.createdAt != null && message.createdAt !in 0..MAX_TIMESTAMP) ||
+                (message.bookmarkedAt != null && message.bookmarkedAt !in 0..MAX_TIMESTAMP) ||
                 message.variantOrdinal !in 0..MAX_REPLY_ORDINAL ||
                 (message.role == Role.USER && message.variantOrdinal != 0) ||
                 (message.replyMetadata != null &&

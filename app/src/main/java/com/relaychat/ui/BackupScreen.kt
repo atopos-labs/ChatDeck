@@ -1,5 +1,10 @@
 package com.relaychat.ui
 
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -25,10 +30,18 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.relaychat.BackupFrequency
 import com.relaychat.data.backup.BackupExport
 import com.relaychat.data.backup.RestoreResult
 import java.time.LocalDate
@@ -59,7 +72,7 @@ fun BackupScreen(onBack: () -> Unit, viewModel: BackupViewModel = viewModel()) {
             Text(
                 "Backups are ZIP files saved wherever you choose. They include chat titles, messages, " +
                     "reply versions, response details, assistants, saved attachments, folders, " +
-                    "timestamps, model choices, and pins. API keys and provider settings are never included.",
+                    "timestamps, model choices, pins, and message bookmarks. API keys and provider settings are never included.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant
             )
@@ -97,6 +110,7 @@ fun BackupScreen(onBack: () -> Unit, viewModel: BackupViewModel = viewModel()) {
             viewModel.error?.let { message -> BackupErrorCard(message, viewModel::clearFeedback) }
             viewModel.exportResult?.let { result -> BackupExportCard(result, viewModel::clearFeedback) }
             viewModel.restoreResult?.let { result -> RestoreResultCard(result, viewModel::clearFeedback) }
+            BackupReminderSettings(viewModel.reminderFrequency, viewModel.lastBackupAt, !working, viewModel::saveReminder)
             Spacer(Modifier.height(2.dp))
             Text(
                 "A restore adds only chats that aren’t on this device yet. If a chat ID already exists " +
@@ -106,6 +120,54 @@ fun BackupScreen(onBack: () -> Unit, viewModel: BackupViewModel = viewModel()) {
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant
             )
+        }
+    }
+}
+
+@Composable
+private fun BackupReminderSettings(
+    frequency: BackupFrequency,
+    lastBackupAt: Long,
+    enabled: Boolean,
+    onSave: (BackupFrequency) -> Boolean
+) {
+    val context = LocalContext.current
+    val notifications = remember(context) { NotificationManagerCompat.from(context) }
+    var allowed by remember { mutableStateOf(notifications.areNotificationsEnabled()) }
+    var draft by rememberSaveable(frequency) { mutableStateOf(frequency) }
+    val requestPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        allowed = notifications.areNotificationsEnabled()
+    }
+    val openSettings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        allowed = notifications.areNotificationsEnabled()
+    }
+    Surface(
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        shape = RoundedCornerShape(13.dp)
+    ) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Backup reminders", style = MaterialTheme.typography.titleMedium)
+            val lastBackup = if (lastBackupAt == 0L) "No backup created yet" else {
+                "Last backup ${DateUtils.getRelativeTimeSpanString(lastBackupAt)}"
+            }
+            Text(lastBackup, style = MaterialTheme.typography.bodySmall)
+            SettingChoice("Frequency", draft.label, BackupFrequency.entries.map { it.label to it }) { draft = it }
+            OutlinedButton(
+                onClick = {
+                    if (onSave(draft) && draft != BackupFrequency.OFF && !allowed && Build.VERSION.SDK_INT >= 33) {
+                        requestPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                },
+                enabled = enabled && draft != frequency,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            ) { Text("Save reminders") }
+            if (frequency != BackupFrequency.OFF && !allowed) {
+                Text("Allow notifications to receive reminders.", style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = {
+                    openSettings.launch(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                }) { Text("Notification settings") }
+            }
         }
     }
 }

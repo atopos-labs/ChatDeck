@@ -39,6 +39,7 @@ import com.relaychat.data.ReplyMetadata
 import com.relaychat.data.ReplySource
 import com.relaychat.data.ReplyTool
 import com.relaychat.data.ReplyUsage
+import com.relaychat.data.SavedPrompt
 import com.relaychat.data.RequestActivity
 import com.relaychat.data.RequestActivityStore
 import com.relaychat.data.RequestSource
@@ -55,7 +56,10 @@ import com.relaychat.network.ChatApi
 import com.relaychat.network.ChatFailure
 import com.relaychat.network.ChatRequestOptions
 import com.relaychat.network.ChatStreamEvent
-import com.relaychat.network.supportsNativeWebSearch
+import com.relaychat.network.TavilySearch
+import com.relaychat.network.WebSearchMode
+import com.relaychat.network.searchMode
+import com.relaychat.network.withSearchHits
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -99,6 +103,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     private val database = ChatDatabase.get(application)
     private val dao = database.chatDao()
     private val api = ChatApi()
+    private val tavily = TavilySearch()
     private val vault = KeyVault(application)
     private val attachmentStore = AttachmentStore(application)
     private val requestActivity = RequestActivityStore.get(application)
@@ -118,6 +123,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         viewModelScope, SharingStarted.Eagerly, emptyList()
     )
     val assistants = dao.observeAssistants().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val bookmarks = dao.observeBookmarks()
+    val savedPrompts = dao.observeSavedPrompts()
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val transcript = selectedId.flatMapLatest { id ->
@@ -136,6 +143,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     var generatingTitleFor by mutableStateOf<String?>(null)
         private set
     var sharedInputRevision by mutableStateOf(0)
+        private set
+    internal var backupPageRequested by mutableStateOf(false)
         private set
     internal var privateChat by mutableStateOf<PrivateChatSession?>(null)
         private set
@@ -162,6 +171,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     var notice by mutableStateOf<String?>(null)
         private set
     var ready by mutableStateOf(false)
+        private set
+    internal var tavilyConfigured by mutableStateOf(false)
         private set
     private var builtInConfigured by mutableStateOf(emptySet<Provider>())
     val configured: Set<ProviderProfile>
@@ -200,6 +211,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     dao.recoverReplyAlternatives()
                 }
                 builtInConfigured = withContext(Dispatchers.IO) { vault.providers() }
+                tavilyConfigured = withContext(Dispatchers.IO) { vault.hasTavilyKey() }
                 if (!providerSettings.load()) notice = "Android couldn’t unlock some provider settings."
                 val saved = try {
                     preferences.data.first()
@@ -258,11 +270,67 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         }
     }
 
+    internal fun requestBackupPage() { backupPageRequested = true }
+
+    internal fun acknowledgeBackupPage() { backupPageRequested = false }
+
     internal fun updateDraft(value: String, privateId: String?) {
         val session = privateChat
         if (!ready || value.length > MAX_PROMPT_CHARS || privateId != session?.id) return
         if (session == null) saveDraft(selectedId.value, value)
         else session.draft = value
+    }
+
+    internal fun insertSavedPrompt(prompt: SavedPrompt, privateId: String?) {
+        val session = privateChat
+        if (privateId != session?.id || busy) return
+        val current = session?.draft ?: draft
+        val next = if (current.isBlank()) prompt.text else "$current\n\n${prompt.text}"
+        if (next.length > MAX_PROMPT_CHARS) {
+            notice = "This prompt would exceed the draft limit."
+            return
+        }
+        updateDraft(next, privateId)
+    }
+
+    internal fun editSavedPrompt(
+        id: String?, title: String, text: String, onSaved: () -> Unit, onError: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            try {
+                dao.savePrompt(SavedPrompt(id ?: uuid(), title.trim(), text))
+                onSaved()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                onError("Could not save the prompt.")
+            }
+        }
+    }
+
+    internal fun deleteSavedPrompt(id: String) {
+        viewModelScope.launch {
+            try {
+                dao.deletePrompt(id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                notice = "Could not delete the prompt."
+            }
+        }
+    }
+
+    internal fun setBookmark(chatId: String, messageId: String, bookmarked: Boolean) {
+        if (!ready || busy) return
+        viewModelScope.launch {
+            try {
+                dao.setBookmark(chatId, messageId, if (bookmarked) System.currentTimeMillis() else null)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                notice = "Could not update the bookmark."
+            }
+        }
     }
 
     private fun saveDraft(chatId: String?, value: String) {
@@ -694,7 +762,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             check(promptIndex >= 0)
             val id = uuid()
             val messages = history.take(promptIndex + 1).mapIndexed { position, message ->
-                message.copy(id = uuid(), conversationId = id, position = position, variantOrdinal = 0)
+                message.copy(id = uuid(), conversationId = id, position = position, variantOrdinal = 0, bookmarkedAt = null)
             }
             val chat = newConversation(id, titleFrom(messages.last().text.ifEmpty { "Attachment chat" }), model, System.currentTimeMillis())
                 .copy(assistantId = source.assistantId, assistantOverrides = source.assistantOverrides,
@@ -720,6 +788,25 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         val overrides = if (chat == null) draftOverrides else GenerationPreferences.decode(chat.assistantOverrides)
         val profile = assistantFor(if (chat == null) draftAssistantId else chat.assistantId)
         return overrides.over(profile?.generation ?: GenerationPreferences()).webSearch == true
+    }
+
+    internal fun saveTavilyKey(input: String?, onSaved: () -> Unit, onError: (String) -> Unit) {
+        val key = input?.trim()
+        if (key != null && (key.isEmpty() || key.length > 512 || key.any { it !in '!'..'~' })) {
+            onError("Enter a valid Tavily API key without spaces.")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { vault.saveTavilyKey(key) }
+                tavilyConfigured = key != null
+                onSaved()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                onError("Could not save the Tavily key.")
+            }
+        }
     }
 
     fun updateWebSearch(enabled: Boolean) {
@@ -1018,11 +1105,22 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             val connection = providerSettings.connection(model.provider)
             val store = session?.attachmentStore ?: attachmentStore
             val turns = withContext(Dispatchers.IO) { requestTurns(model, reply.history, store) }
-            val search = reply.settings.generation.webSearch == true && model.supportsNativeWebSearch()
-            val generation = reply.settings.generation.copy(webSearch = search)
+            val mode = if (reply.settings.generation.webSearch == true) {
+                model.searchMode(tavilyConfigured, privateChat = session != null)
+            } else null
+            val generation = reply.settings.generation.copy(webSearch = mode == WebSearchMode.NATIVE)
             val options = (connection.options ?: ChatRequestOptions()).withGeneration(generation)
             progress.startedAt = SystemClock.elapsedRealtime()
-            api.streamEvents(model, connection.key, turns, options).collect { event ->
+            val modelTurns = if (mode == WebSearchMode.TAVILY) {
+                val key = withContext(Dispatchers.IO) { vault.readTavilyKey() }
+                    ?: throw ChatFailure("Add your Tavily key in Settings to use Tavily search.")
+                val query = reply.history.lastOrNull { it.role == Role.USER }?.text.orEmpty()
+                val hits = tavily.search(key, query)
+                val now = SystemClock.elapsedRealtime()
+                hits.forEach { progress.consume(ChatStreamEvent.Source(it.source), now) }
+                turns.withSearchHits(hits)
+            } else turns
+            api.streamEvents(model, connection.key, modelTurns, options).collect { event ->
                 val now = SystemClock.elapsedRealtime()
                 if (session == null && event is ChatStreamEvent.TextDelta && progress.content.isEmpty()) {
                     ReplyNotificationProgress.update(getApplication<Application>())

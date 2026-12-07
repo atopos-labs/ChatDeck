@@ -76,6 +76,7 @@ fun ChatDrawer(
     searchMessages: (String, Int, MessageSearchSort, AssistantFilter?) -> Flow<List<MessageSearchHit>>,
     onClose: () -> Unit,
     onSettings: () -> Unit,
+    onBookmarks: () -> Unit,
     onNewChat: () -> Unit,
     onNewPrivateChat: (() -> Unit)?,
     onOpen: (String) -> Unit,
@@ -340,15 +341,18 @@ fun ChatDrawer(
             }
         }
         HorizontalDivider(color = colors.outlineVariant)
-        Surface(onClick = { focus.clearFocus(); onSettings() }, color = colors.surface) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 18.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(
+                onClick = { focus.clearFocus(); onBookmarks() },
+                modifier = Modifier.weight(1f).heightIn(min = 56.dp)
             ) {
-                Glyph(GlyphShape.SETTINGS, colors.onSurfaceVariant)
-                Spacer(Modifier.width(12.dp))
-                Text("Settings", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                Glyph(GlyphShape.RIGHT, colors.onSurfaceVariant, 16.dp)
+                ActionLabel(GlyphShape.BOOKMARK, "Bookmarks")
+            }
+            TextButton(
+                onClick = { focus.clearFocus(); onSettings() },
+                modifier = Modifier.weight(1f).heightIn(min = 56.dp)
+            ) {
+                ActionLabel(GlyphShape.SETTINGS, "Settings")
             }
         }
     }

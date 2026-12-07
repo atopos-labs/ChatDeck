@@ -48,7 +48,7 @@ val Conversation.model: ChatModel?
         childColumns = ["conversationId"],
         onDelete = ForeignKey.CASCADE
     )],
-    indices = [Index(value = ["conversationId", "position"], unique = true)]
+    indices = [Index(value = ["conversationId", "position"], unique = true), Index("bookmarkedAt")]
 )
 data class Message(
     @PrimaryKey val id: String,
@@ -61,8 +61,19 @@ data class Message(
     @ColumnInfo(defaultValue = "'[]'") val attachmentData: String = "[]",
     val createdAt: Long? = null,
     @ColumnInfo(defaultValue = "0") val variantOrdinal: Int = 0,
-    val replyMetadata: String? = null
+    val replyMetadata: String? = null,
+    val bookmarkedAt: Long? = null
 )
+
+data class BookmarkedMessage(
+    val messageId: String,
+    val conversationId: String,
+    val title: String,
+    val text: String
+)
+
+@Entity
+data class SavedPrompt(@PrimaryKey val id: String, val title: String, val text: String)
 
 @Fts4(tokenizer = "unicode61")
 @Entity(tableName = "MessageSearchIndex")
@@ -85,6 +96,26 @@ interface ChatDao {
 
     @Query("SELECT * FROM Message WHERE conversationId = :chatId ORDER BY position")
     fun observeMessages(chatId: String): Flow<List<Message>>
+
+    @Query("""
+        SELECT Message.id AS messageId, Message.conversationId, Conversation.title, substr(Message.text, 1, 280) AS text
+        FROM Message JOIN Conversation ON Message.conversationId = Conversation.id
+        WHERE Message.bookmarkedAt IS NOT NULL
+        ORDER BY Message.bookmarkedAt DESC, Message.id
+    """)
+    fun observeBookmarks(): Flow<List<BookmarkedMessage>>
+
+    @Query("UPDATE Message SET bookmarkedAt = :bookmarkedAt WHERE conversationId = :chatId AND id = :messageId AND status != 'STREAMING'")
+    suspend fun setBookmark(chatId: String, messageId: String, bookmarkedAt: Long?)
+
+    @Query("SELECT * FROM SavedPrompt ORDER BY title COLLATE NOCASE, id")
+    fun observeSavedPrompts(): Flow<List<SavedPrompt>>
+
+    @Upsert
+    suspend fun savePrompt(prompt: SavedPrompt)
+
+    @Query("DELETE FROM SavedPrompt WHERE id = :id")
+    suspend fun deletePrompt(id: String)
 
     @Query("SELECT ReplyAlternative.messageId, COUNT(*) AS total FROM ReplyAlternative JOIN Message ON ReplyAlternative.messageId = Message.id WHERE Message.conversationId = :chatId GROUP BY ReplyAlternative.messageId")
     fun observeReplyAlternatives(chatId: String): Flow<List<ReplyAlternativeCount>>
@@ -184,8 +215,8 @@ interface ChatDao {
 }
 
 @Database(
-    entities = [Conversation::class, Message::class, MessageSearchIndex::class, ReplyAlternative::class, AssistantProfile::class],
-    version = 9,
+    entities = [Conversation::class, Message::class, MessageSearchIndex::class, ReplyAlternative::class, AssistantProfile::class, SavedPrompt::class],
+    version = 10,
     exportSchema = false
 )
 abstract class ChatDatabase : RoomDatabase() {
@@ -251,13 +282,20 @@ abstract class ChatDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE ReplyAlternative ADD COLUMN replyMetadata TEXT")
             }
         }
+        private val migration9To10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE Message ADD COLUMN bookmarkedAt INTEGER")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_Message_bookmarkedAt ON Message (bookmarkedAt)")
+                db.execSQL("CREATE TABLE IF NOT EXISTS SavedPrompt (id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, text TEXT NOT NULL)")
+            }
+        }
 
         fun get(context: Context): ChatDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext,
                 ChatDatabase::class.java,
                 "relay-chat.db"
-            ).addMigrations(migration1To2, migration2To3, migration3To4, migration4To5, migration5To6, migration6To7, migration7To8, migration8To9)
+            ).addMigrations(migration1To2, migration2To3, migration3To4, migration4To5, migration5To6, migration6To7, migration7To8, migration8To9, migration9To10)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) { installMessageSearchIndex(db) }
                 }).build().also { instance = it }

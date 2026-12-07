@@ -61,16 +61,19 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.relaychat.AppearanceMode
 import com.relaychat.ChatViewModel
 import com.relaychat.data.GenerationPreferences
+import com.relaychat.network.searchMode
 import kotlinx.coroutines.launch
 
 private enum class Screen {
-    CHAT, SETTINGS, API_KEYS, MODEL_PICKER, MODELS, BACKUP, APPEARANCE, ASSISTANTS, SPEECH, REQUEST_ACTIVITY, ACTIVE_TASKS
+    CHAT, SETTINGS, API_KEYS, MODEL_PICKER, MODELS, BACKUP, APPEARANCE, ASSISTANTS, SPEECH, REQUEST_ACTIVITY,
+    ACTIVE_TASKS, SAVED_PROMPTS, BOOKMARKS, WEB_SEARCH
 }
 
 @Composable
 fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearance: ChatAppearanceState) {
     val conversations by viewModel.conversations.collectAsStateWithLifecycle()
     val assistants by viewModel.assistants.collectAsStateWithLifecycle()
+    val savedPrompts by viewModel.savedPrompts.collectAsStateWithLifecycle(initialValue = emptyList())
     val selectedId by viewModel.selectedId.collectAsStateWithLifecycle()
     val savedTranscript by viewModel.transcript.collectAsStateWithLifecycle()
     val privateSession = viewModel.privateChat
@@ -100,6 +103,8 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
         if (privateSession == null) savedSettingsOpen = open else privateSettingsOpen = open
     }
     var assistantsFrom by rememberSaveable { mutableStateOf(Screen.CHAT) }
+    var promptsFrom by rememberSaveable { mutableStateOf(Screen.CHAT) }
+    var webSearchFrom by rememberSaveable { mutableStateOf(Screen.CHAT) }
     val pageState = rememberSaveableStateHolder()
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val drawerVisible = drawer.isOpen || drawer.targetValue == DrawerValue.Open
@@ -117,6 +122,13 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
             searchTargetMessageId = null
             screen = Screen.CHAT
             drawer.close()
+        }
+    }
+    LaunchedEffect(viewModel.backupPageRequested) {
+        if (viewModel.backupPageRequested) {
+            screen = Screen.BACKUP
+            scope.launch { drawer.close() }
+            viewModel.acknowledgeBackupPage()
         }
     }
 
@@ -150,6 +162,14 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
         assistantsFrom = screen
         screen = Screen.ASSISTANTS
     }
+    val openSavedPrompts = {
+        promptsFrom = screen
+        screen = Screen.SAVED_PROMPTS
+    }
+    val openWebSearch = {
+        webSearchFrom = screen
+        screen = Screen.WEB_SEARCH
+    }
     val closePage = {
         if (screen == Screen.MODEL_PICKER) branchMessageId = null
         screen = when (screen) {
@@ -157,6 +177,8 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
             Screen.MODELS, Screen.BACKUP, Screen.APPEARANCE, Screen.SPEECH,
             Screen.REQUEST_ACTIVITY, Screen.ACTIVE_TASKS -> Screen.SETTINGS
             Screen.ASSISTANTS -> assistantsFrom
+            Screen.SAVED_PROMPTS -> promptsFrom
+            Screen.WEB_SEARCH -> webSearchFrom
             else -> Screen.CHAT
         }
     }
@@ -203,6 +225,12 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                             scope.launch {
                                 drawer.close()
                                 screen = Screen.SETTINGS
+                            }
+                        },
+                        onBookmarks = {
+                            scope.launch {
+                                drawer.close()
+                                screen = Screen.BOOKMARKS
                             }
                         },
                         onNewChat = { newChat(); closeDrawer() },
@@ -278,7 +306,15 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                     onBranch = if (privateSession == null) ({ openPicker(it.id) }) else null,
                     onEditPrompt = viewModel::editPrompt,
                     onDeleteMessage = viewModel::deleteMessage,
+                    onBookmark = if (privateSession == null) ({
+                        viewModel.setBookmark(it.conversationId, it.id, it.bookmarkedAt == null)
+                    }) else null,
+                    savedPrompts = savedPrompts,
+                    onInsertPrompt = { viewModel.insertSavedPrompt(it, privateSession?.id) },
+                    onManagePrompts = openSavedPrompts,
                     webSearchEnabled = viewModel.webSearchFor(chat),
+                    webSearchMode = model?.searchMode(viewModel.tavilyConfigured, privateChat = privateSession != null),
+                    onConfigureSearch = openWebSearch.takeIf { privateSession == null },
                     onWebSearchChange = viewModel::updateWebSearch
                 )
             }
@@ -286,6 +322,8 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                 onBack = closePage,
                 onProviders = openKeys,
                 onModels = { screen = Screen.MODELS },
+                onWebSearch = openWebSearch,
+                onSavedPrompts = openSavedPrompts,
                 onAppearance = { screen = Screen.APPEARANCE },
                 onAssistants = openAssistants,
                 onSpeech = { screen = Screen.SPEECH },
@@ -309,6 +347,18 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
             Screen.SPEECH -> SpeechSettings(speech, closePage)
             Screen.ASSISTANTS -> pageState.SaveableStateProvider(Screen.ASSISTANTS.name) {
                 AssistantsScreen(assistants, viewModel, closePage, openKeys)
+            }
+            Screen.SAVED_PROMPTS -> SavedPromptsScreen(savedPrompts, viewModel, closePage)
+            Screen.WEB_SEARCH -> WebSearchSettings(viewModel, closePage)
+            Screen.BOOKMARKS -> {
+                val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle(initialValue = emptyList())
+                BookmarksScreen(
+                    bookmarks = bookmarks,
+                    canRemove = !viewModel.busy,
+                    onOpen = { openChat(it.conversationId, it.messageId) },
+                    onRemove = { viewModel.setBookmark(it.conversationId, it.messageId, false) },
+                    onBack = closePage
+                )
             }
             Screen.BACKUP -> pageState.SaveableStateProvider(Screen.BACKUP.name) {
                 BackupScreen(onBack = closePage)
