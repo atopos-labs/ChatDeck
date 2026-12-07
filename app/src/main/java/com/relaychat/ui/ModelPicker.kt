@@ -1,0 +1,293 @@
+package com.relaychat.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import com.relaychat.ChatViewModel
+import com.relaychat.R
+import com.relaychat.data.ChatModel
+import com.relaychat.data.ChatProtocol
+import com.relaychat.data.Provider
+import com.relaychat.data.demoModel
+
+@Composable
+fun ModelPicker(
+    viewModel: ChatViewModel,
+    selected: ChatModel,
+    branching: Boolean,
+    onDismiss: () -> Unit,
+    onSettings: () -> Unit,
+    onSelect: (ChatModel) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    var provider by rememberSaveable {
+        val start = if (selected == demoModel && viewModel.configured.isNotEmpty()) {
+            liveProviders.firstOrNull { it in viewModel.configured } ?: Provider.DEMO
+        } else selected.provider
+        mutableStateOf(start)
+    }
+    var search by rememberSaveable(provider) { mutableStateOf("") }
+    var custom by rememberSaveable(provider) { mutableStateOf(false) }
+    var choiceId by rememberSaveable(provider) { mutableStateOf<String?>(null) }
+    val demo = provider == Provider.DEMO
+    val connected = provider in viewModel.configured
+    val loading = provider in viewModel.loadingModels
+    val modelError = viewModel.modelErrors[provider]
+    val catalog = viewModel.models[provider].orEmpty()
+    val query = search.trim()
+    val models = catalog.filter {
+        it.label.contains(query, ignoreCase = true) || it.id.contains(query, ignoreCase = true)
+    }.sortedByDescending { provider.offersUncensoredModels && it.isUncensoredVariant }
+    val choice = when {
+        demo -> demoModel
+        !connected -> null
+        choiceId != null -> catalog.firstOrNull { it.id == choiceId }
+        selected.provider == provider -> selected
+        else -> null
+    }
+
+    LaunchedEffect(provider, connected) {
+        if (connected && provider !in viewModel.models) viewModel.refreshModels(provider)
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        PageHeader(if (branching) "Try another model" else "Choose a model", onDismiss)
+        LazyColumn(
+            Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            item("intro") {
+                Text(
+                    if (branching) stringResource(R.string.branch_description) else "Choose what will answer in this chat.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant
+                )
+            }
+            item("provider") {
+                ProviderMenu(provider, viewModel.configured) { provider = it }
+            }
+            when {
+                demo -> item("demo") { ModelRow(demoModel, true) { choiceId = demoModel.id } }
+                !connected -> item("missingKey") {
+                    Text("Add an API key for " + provider.label + " to use its models.", color = colors.onSurfaceVariant)
+                }
+                else -> {
+                    item("search") {
+                        OutlinedTextField(
+                            value = search,
+                            onValueChange = { search = it.take(100) },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("Search models") },
+                            leadingIcon = { Glyph(GlyphShape.SEARCH, colors.onSurfaceVariant, 18.dp) },
+                            shape = RoundedCornerShape(11.dp)
+                        )
+                    }
+                    if (loading) {
+                        item("loading") {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(9.dp))
+                                Text("Loading models…", color = colors.onSurfaceVariant)
+                            }
+                        }
+                    } else if (modelError != null) {
+                        item("error") {
+                            Column {
+                                Text(modelError, color = colors.error, style = MaterialTheme.typography.bodyMedium)
+                                TextButton(onClick = { viewModel.refreshModels(provider) }) { Text("Reload models") }
+                            }
+                        }
+                    } else if (models.isEmpty()) {
+                        item("empty") {
+                            Text(
+                                if (query.isEmpty()) "No models are listed for this key." else "No models match your search.",
+                                style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant
+                            )
+                        }
+                    }
+                    if (models.isNotEmpty()) {
+                        item("available") { Text("Available models", style = MaterialTheme.typography.titleMedium) }
+                        items(models, key = { "model:" + it.id }) { model ->
+                            ModelRow(model, model.id == choice?.id) { choiceId = model.id }
+                        }
+                    }
+                    item("custom") {
+                        TextButton(onClick = { custom = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                            ActionLabel(GlyphShape.PLUS, "Enter model ID")
+                        }
+                    }
+                }
+            }
+        }
+        val needsKey = !demo && !connected
+        Button(
+            onClick = { if (needsKey) onSettings() else choice?.let(onSelect) },
+            enabled = needsKey || choice != null,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp).heightIn(min = 48.dp),
+            shape = RoundedCornerShape(11.dp)
+        ) {
+            Text(
+                when {
+                    needsKey -> "Open API keys"
+                    branching -> "Start branch"
+                    else -> "Use model"
+                }
+            )
+        }
+    }
+    if (custom) {
+        CustomModelDialog(provider, { custom = false }) { model ->
+            custom = false
+            onSelect(model)
+        }
+    }
+}
+
+@Composable
+private fun ProviderMenu(
+    selected: Provider,
+    configured: Set<Provider>,
+    onSelect: (Provider) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    var expanded by remember { mutableStateOf(false) }
+    val providers = listOf(Provider.DEMO) + liveProviders.sortedByDescending { it in configured }
+
+    Box(Modifier.fillMaxWidth()) {
+        Surface(
+            onClick = { expanded = true },
+            shape = RoundedCornerShape(12.dp),
+            color = colors.surface,
+            border = BorderStroke(1.dp, colors.outline)
+        ) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ProviderMark(selected)
+                Text(selected.label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Glyph(GlyphShape.DOWN, colors.onSurfaceVariant, 17.dp, "Change provider")
+            }
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.heightIn(max = 360.dp)
+        ) {
+            providers.forEach { provider ->
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(provider.label)
+                            if (provider in configured) {
+                                Text("Key saved", style = MaterialTheme.typography.bodySmall, color = colors.primary)
+                            }
+                        }
+                    },
+                    trailingIcon = if (provider == selected) {
+                        { Glyph(GlyphShape.CHECK, colors.primary, 18.dp, "Selected") }
+                    } else null,
+                    onClick = { expanded = false; onSelect(provider) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModelRow(model: ChatModel, isSelected: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().semantics { selected = isSelected },
+        color = if (isSelected) colors.primaryContainer else colors.surface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, if (isSelected) colors.primary else colors.outline)
+    ) {
+        Row(
+            Modifier.heightIn(min = 64.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(if (model == demoModel) "Demo model" else model.label, style = MaterialTheme.typography.titleMedium)
+                if (model == demoModel || model.id != model.label) {
+                    Text(
+                        if (model == demoModel) "Sample replies on this device" else model.id,
+                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant
+                    )
+                }
+            }
+            if (isSelected) {
+                Glyph(GlyphShape.CHECK, colors.primary, 17.dp)
+                Text("Selected", style = MaterialTheme.typography.labelMedium, color = colors.primary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CustomModelDialog(provider: Provider, onDismiss: () -> Unit, onSelect: (ChatModel) -> Unit) {
+    var input by rememberSaveable { mutableStateOf("") }
+    val id = input.trim().let { if (provider == Provider.GEMINI) it.removePrefix("models/") else it }
+    val pattern = if (provider.protocol == ChatProtocol.CHAT_COMPLETIONS) compatibleModelId else nativeModelId
+    val valid = id.matches(pattern)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("${provider.label} model ID") },
+        text = {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it.take(263) },
+                label = { Text("Model ID") },
+                singleLine = true
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onSelect(ChatModel(provider, id, id)) }, enabled = valid) { Text("Use model") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+private val compatibleModelId = Regex("[a-zA-Z0-9~][a-zA-Z0-9._:/+@~-]{0,255}")
+private val nativeModelId = Regex("[a-zA-Z0-9][a-zA-Z0-9._:-]{0,199}")

@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">ChatDeck</string>
+    <string name="message_placeholder">Write a message</string>
+    <string name="reply_clip_label">%1$s reply</string>
+    <string name="branch_description">Choose a model to answer this prompt in a separate chat.</string>
+    <string name="provider_privacy">Keys are encrypted on this device. Your provider may charge for live replies.</string>
+</resources>

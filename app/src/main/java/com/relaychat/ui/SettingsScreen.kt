@@ -1,0 +1,331 @@
+package com.relaychat.ui
+
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.relaychat.ChatViewModel
+import com.relaychat.R
+import com.relaychat.data.Provider
+
+private val uncensoredProviders = Provider.entries.filter { it.offersUncensoredModels }
+private val otherProviders = listOf(Provider.ANONROUTER, Provider.OPENAI, Provider.ANTHROPIC, Provider.GEMINI)
+private val popularProviders = Provider.entries.filter {
+    it.keyPage != null && !it.offersUncensoredModels && it !in otherProviders
+}
+internal val liveProviders = uncensoredProviders + popularProviders + otherProviders
+private val topKeyProviders = listOf(Provider.OPENAI, Provider.ANTHROPIC, Provider.GEMINI)
+private val keyProviders = topKeyProviders + liveProviders.filterNot { it in topKeyProviders }
+
+@Composable
+fun SettingsScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    var editor by rememberSaveable { mutableStateOf<Provider?>(null) }
+    var removal by rememberSaveable { mutableStateOf<Provider?>(null) }
+    var providerSearch by rememberSaveable { mutableStateOf("") }
+    val matches = remember(providerSearch) {
+        keyProviders.filter { it.label.contains(providerSearch.trim(), ignoreCase = true) }
+    }
+    val (saved, more) = matches.partition { it in viewModel.configured }
+    val editKey: (Provider) -> Unit = {
+        viewModel.resetKeyError()
+        editor = it
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        PageHeader("API keys", onBack)
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item("search") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Add an API key to get live replies from a provider.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        providerSearch, { providerSearch = it.take(80) },
+                        Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Find a provider") },
+                        leadingIcon = { Glyph(GlyphShape.SEARCH, colors.onSurfaceVariant, 18.dp) },
+                        trailingIcon = if (providerSearch.isNotEmpty()) {
+                            { GlyphButton(GlyphShape.CLOSE, "Clear provider search", { providerSearch = "" }) }
+                        } else null,
+                        shape = RoundedCornerShape(11.dp)
+                    )
+                    Text(
+                        stringResource(R.string.provider_privacy),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+                }
+            }
+            if (saved.isNotEmpty()) {
+                item("saved") {
+                    ProviderKeyGroup("Your providers", saved, viewModel, editKey, { removal = it })
+                }
+            }
+            if (more.isNotEmpty()) {
+                item("more") {
+                    ProviderKeyGroup("More providers", more, viewModel, editKey, { removal = it })
+                }
+            }
+            if (matches.isEmpty()) {
+                item("empty") { Text("No matching providers.", color = colors.onSurfaceVariant) }
+            }
+        }
+    }
+
+    editor?.let { provider ->
+        KeyDialog(provider, provider in viewModel.configured, viewModel) { editor = null }
+    }
+    removal?.let { provider ->
+        AlertDialog(
+            onDismissRequest = { removal = null },
+            title = { Text("Remove ${provider.label} key?") },
+            text = { Text("Add a key again to send new messages to this provider.") },
+            confirmButton = {
+                TextButton(onClick = { viewModel.removeKey(provider); removal = null }) {
+                    Text("Remove key", color = colors.error)
+                }
+            },
+            dismissButton = { TextButton(onClick = { removal = null }) { Text("Cancel") } }
+        )
+    }
+}
+
+@Composable
+private fun ProviderKeyGroup(
+    title: String,
+    providers: List<Provider>,
+    viewModel: ChatViewModel,
+    onEdit: (Provider) -> Unit,
+    onRemove: (Provider) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        Surface(
+            color = colors.surface,
+            border = BorderStroke(1.dp, colors.outline),
+            shape = RoundedCornerShape(13.dp)
+        ) {
+            Column {
+                providers.forEachIndexed { index, provider ->
+                    ProviderKeyRow(
+                        provider = provider,
+                        connected = provider in viewModel.configured,
+                        editing = viewModel.editingKey == provider,
+                        onEdit = { onEdit(provider) },
+                        onRemove = { onRemove(provider) }
+                    )
+                    if (index != providers.lastIndex) {
+                        HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = colors.outlineVariant)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProviderKeyRow(
+    provider: Provider,
+    connected: Boolean,
+    editing: Boolean,
+    onEdit: () -> Unit,
+    onRemove: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    var menu by remember(provider) { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = 12.dp, end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ProviderMark(provider)
+        Spacer(Modifier.width(11.dp))
+        Text(provider.label, Modifier.weight(1f).padding(vertical = 7.dp), style = MaterialTheme.typography.titleMedium)
+        when {
+            editing -> {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(12.dp))
+            }
+            !connected -> TextButton(onClick = onEdit, modifier = Modifier.heightIn(min = 48.dp)) { Text("Add key") }
+            else -> {
+                Surface(
+                    color = colors.tertiaryContainer, contentColor = colors.onTertiaryContainer,
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Row(Modifier.padding(horizontal = 7.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        ActionLabel(GlyphShape.CHECK, "Key saved", compact = true)
+                    }
+                }
+                Box {
+                    GlyphButton(GlyphShape.MORE, "Manage ${provider.label} key", { menu = true })
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Replace key") },
+                            onClick = { menu = false; onEdit() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Remove key", color = colors.error) },
+                            onClick = { menu = false; onRemove() }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeyDialog(
+    provider: Provider,
+    replacing: Boolean,
+    viewModel: ChatViewModel,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    var input by remember(provider) { mutableStateOf("") }
+    var linkError by remember { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    val saving = viewModel.editingKey != null
+    val loading = provider in viewModel.loadingModels
+
+    AlertDialog(
+        onDismissRequest = { if (!saving) onClose() },
+        title = { Text(if (replacing) "Replace ${provider.label} key" else "Add ${provider.label} API key") },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val keyHint = when (provider) {
+                    Provider.ANONROUTER -> "Paste an AnonRouter key in OpenAI-compatible mode."
+                    Provider.INFERMATIC -> "Use the Core API key from your Infermatic settings."
+                    Provider.INFERMATIC_CREDITS -> "Use the Credits API key from your Infermatic settings."
+                    Provider.QWEN -> "Use an API key for Alibaba Model Studio’s Singapore endpoint."
+                    Provider.SILICONFLOW -> "Use a SiliconFlow Global API key."
+                    Provider.HUGGING_FACE -> "Use a Hugging Face token with Inference Providers permission."
+                    Provider.POLLINATIONS -> "Use a Pollinations secret key with generation access."
+                    else -> null
+                }
+                if (keyHint != null) Text(keyHint, style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = {
+                        if (it.length <= 4096) input = it
+                        viewModel.resetKeyError()
+                    },
+                    enabled = !saving,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("API key") },
+                    singleLine = true,
+                    isError = viewModel.keyError != null,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                )
+                viewModel.keyError?.let {
+                    Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall)
+                }
+                if (viewModel.keyCanSkipValidation) {
+                    TextButton(
+                        onClick = { viewModel.saveKey(provider, input, validate = false, onSaved = onClose) },
+                        enabled = !saving && !loading && input.isNotBlank()
+                    ) { Text("Save without checking") }
+                }
+                TextButton(onClick = {
+                    try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(provider.keyPage)))
+                    } catch (_: ActivityNotFoundException) {
+                        linkError = true
+                    }
+                }) {
+                    Text("Get an API key")
+                    Spacer(Modifier.width(5.dp))
+                    Glyph(GlyphShape.EXTERNAL, colors.primary, 14.dp)
+                }
+                if (linkError) Text(provider.keyPage.orEmpty(), style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { viewModel.saveKey(provider, input, validate = true, onSaved = onClose) },
+                enabled = input.isNotBlank() && !saving && !loading
+            ) {
+                if (saving) {
+                    CircularProgressIndicator(Modifier.size(14.dp), color = colors.onSurfaceVariant, strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(if (saving) "Connecting…" else "Save key")
+            }
+        },
+        dismissButton = { TextButton(onClick = onClose, enabled = !saving) { Text("Cancel") } }
+    )
+}
+
+@Composable
+fun ProviderMark(provider: Provider) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        Modifier.size(32.dp).background(colors.primaryContainer, RoundedCornerShape(8.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (provider == Provider.DEMO) {
+            Glyph(GlyphShape.DECK, colors.primary, 19.dp)
+        } else {
+            Text(
+                provider.label.first().uppercase(),
+                color = colors.primary,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+            )
+        }
+    }
+}

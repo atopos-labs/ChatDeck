@@ -1,0 +1,41 @@
+# ChatDeck
+
+ChatDeck is a native Android chat client that streams replies directly from the selected provider using an API key you supply. Demo mode includes three sample prompts and works offline.
+
+## Provider presets
+
+- **Popular providers**, ordered by how often they appear in comparable BYOK clients, include DeepSeek, Groq, Mistral AI, Grok, Qwen, Kimi, SiliconFlow, MiniMax, Z.ai, Together AI, Fireworks AI, NVIDIA NIM, Perplexity, Hugging Face, Cerebras, Vercel AI Gateway, DeepInfra, Cohere, Poe, Xiaomi MiMo, Novita AI, SambaNova Cloud, Pollinations.AI, Hyperbolic, and AI/ML API.
+- **Uncensored model catalogs** include Venice AI, NanoGPT, Chutes, Featherless.ai, Infermatic Core, Infermatic Credits, Arli AI, OpenUncensored, UncensoredLLM, and OpenRouter. The model picker prioritizes model names and IDs that identify these variants.
+- **AnonRouter** uses its standard OpenAI-compatible API-key mode.
+- **OpenAI, Anthropic, and Google Gemini** use their native APIs.
+
+The provider preset supplies the API endpoint. Qwen uses Alibaba Model Studio’s Singapore endpoint, SiliconFlow uses its global endpoint, and Hugging Face accepts a token with Inference Providers permission. Infermatic issues a distinct key for its Core and Credits presets.
+
+## Try it
+
+1. Install the debug APK on an Android device or emulator running Android 8.0 (API 26) or newer.
+2. Open ChatDeck and tap a starter prompt to try Demo mode.
+3. Tap **Add API key** on the welcome screen, or open **Chats → API keys**. Choose a provider and paste its API key.
+4. Tap the model name, select a model, then tap **Use model**. Use **Enter model ID** for a model missing from the list. API requests are billed according to your provider account.
+5. Tap **Try another model** under a reply to answer the same prompt in a separate chat. The branch icon next to a prompt opens the same picker.
+6. Open **Chats → Appearance** to choose Light, Dark, or System. System follows Android’s theme setting.
+
+Install over USB or onto a running emulator with this command.
+
+```sh
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+## Build from source
+
+Open the project in Android Studio with JDK 17 or 21. Install Android SDK Platform 35, SDK Build Tools 35.0.0, and Platform Tools. Set `ANDROID_HOME` to the SDK location or let Android Studio create `local.properties`.
+
+```sh
+./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+```
+
+The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. The unit tests use a local HTTP server to exercise provider requests, streaming formats, cancellation, and errors.
+
+## Local data
+
+API key files are encrypted with Android Keystore and kept in Android’s no-backup storage. Chats are stored in an app-private Room database. A live chat sends the conversation text to the model provider you choose. ChatDeck has no backend or app account. Provider billing and retention policies apply to those requests.

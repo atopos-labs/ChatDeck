@@ -1,0 +1,47 @@
+package com.relaychat
+
+import android.graphics.Color
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.relaychat.ui.RelayApp
+import com.relaychat.ui.RelayTheme
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.decorView.isForceDarkAllowed = false
+        }
+        val systemBars = WindowCompat.getInsetsController(window, window.decorView)
+        setContent {
+            val chatViewModel: ChatViewModel = viewModel()
+            val appearance by chatViewModel.appearance.collectAsStateWithLifecycle()
+            val dark = when (appearance) {
+                AppearanceMode.LIGHT -> false
+                AppearanceMode.DARK -> true
+                AppearanceMode.SYSTEM -> isSystemInDarkTheme()
+            }
+            SideEffect {
+                systemBars.isAppearanceLightStatusBars = !dark
+                systemBars.isAppearanceLightNavigationBars = !dark
+            }
+            RelayTheme(dark) {
+                RelayApp(chatViewModel, appearance)
+            }
+        }
+    }
+}

@@ -1,0 +1,144 @@
+package com.relaychat.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+private val sendBlue = Color(0xFF2C67C5)
+
+private val light = lightColorScheme(
+    primary = Color(0xFF424449),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFE7E7EB),
+    onPrimaryContainer = Color(0xFF171719),
+    secondary = sendBlue,
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFE7E7EB),
+    onSecondaryContainer = Color(0xFF171719),
+    tertiaryContainer = Color(0xFFE1F1E6),
+    onTertiaryContainer = Color(0xFF244C39),
+    background = Color(0xFFFCFCFD),
+    onBackground = Color(0xFF171719),
+    surface = Color(0xFFF2F2F4),
+    onSurface = Color(0xFF171719),
+    surfaceVariant = Color(0xFFE7E7EB),
+    onSurfaceVariant = Color(0xFF4C4E54),
+    surfaceContainerLowest = Color.White,
+    surfaceContainerLow = Color(0xFFFCFCFD),
+    surfaceContainer = Color(0xFFF2F2F4),
+    surfaceContainerHigh = Color(0xFFECECEF),
+    surfaceContainerHighest = Color(0xFFE7E7EB),
+    inverseSurface = Color(0xFF262629),
+    inverseOnSurface = Color.White,
+    inversePrimary = Color(0xFFE8E8EB),
+    outline = Color(0xFF77787C),
+    outlineVariant = Color(0xFFD1D2D5),
+    error = Color(0xFF9B292F),
+    errorContainer = Color(0xFFFBE8E8),
+    onErrorContainer = Color(0xFF68181D)
+)
+
+private val nearBlack = darkColorScheme(
+    primary = Color(0xFFD5D6DA),
+    onPrimary = Color(0xFF141415),
+    primaryContainer = Color(0xFF2A2A2D),
+    onPrimaryContainer = Color(0xFFE8E8EB),
+    secondary = sendBlue,
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFF2A2A2D),
+    onSecondaryContainer = Color(0xFFE8E8EB),
+    tertiaryContainer = Color(0xFF243B33),
+    onTertiaryContainer = Color(0xFFBAE9CF),
+    background = Color(0xFF101112),
+    onBackground = Color(0xFFE8E8EB),
+    surface = Color(0xFF202021),
+    onSurface = Color(0xFFE8E8EB),
+    surfaceVariant = Color(0xFF2A2A2D),
+    onSurfaceVariant = Color(0xFFBFBFC4),
+    surfaceContainerLowest = Color(0xFF101112),
+    surfaceContainerLow = Color(0xFF181819),
+    surfaceContainer = Color(0xFF202021),
+    surfaceContainerHigh = Color(0xFF252526),
+    surfaceContainerHighest = Color(0xFF2A2A2D),
+    inverseSurface = Color(0xFFE8E8EB),
+    inverseOnSurface = Color(0xFF141415),
+    inversePrimary = Color(0xFF424449),
+    outline = Color(0xFF727477),
+    outlineVariant = Color(0xFF393A3C),
+    error = Color(0xFFFFB9B9),
+    onError = Color(0xFF5D0B12),
+    errorContainer = Color(0xFF551F24),
+    onErrorContainer = Color(0xFFFFDAD9)
+)
+
+private val typography = Typography(
+    headlineLarge = TextStyle(fontSize = 34.sp, fontWeight = FontWeight.Bold, lineHeight = 39.sp, letterSpacing = (-0.9).sp),
+    titleLarge = TextStyle(fontSize = 21.sp, fontWeight = FontWeight.Bold, lineHeight = 27.sp),
+    titleMedium = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, lineHeight = 22.sp),
+    bodyLarge = TextStyle(fontSize = 17.sp, lineHeight = 25.sp),
+    bodyMedium = TextStyle(fontSize = 16.sp, lineHeight = 23.sp),
+    bodySmall = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),
+    labelLarge = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, lineHeight = 20.sp),
+    labelMedium = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, lineHeight = 19.sp)
+)
+
+@Composable
+fun RelayTheme(dark: Boolean, content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = if (dark) nearBlack else light, typography = typography, content = content)
+}
+
+enum class GlyphShape(val commands: String) {
+    PLUS("M12 5V19 M5 12H19"),
+    DOWN("M6 9L12 15L18 9"),
+    BACK("M19 12H5 M12 19L5 12L12 5"),
+    RIGHT("M9 18L15 12L9 6"),
+    CLOSE("M6 6L18 18 M18 6L6 18"),
+    MORE("M5 12H5.05 M12 12H12.05 M19 12H19.05"),
+    CHECK("M5 12L10 17L19 7"),
+    CHAT("M20 11.5C20 16 16.3 19 12 19H9L4 21V17C2.8 15.6 2 13.7 2 11.5C2 7 6.1 4 11 4C16 4 20 7 20 11.5Z"),
+    APPEARANCE("M12 3A9 9 0 1 0 12 21A9 9 0 0 0 12 3Z M12 3V21 M12 10L17 5 M12 16L20 8 M13 21L21 13"),
+    DECK("M6 7H17A2 2 0 0 1 19 9V16A2 2 0 0 1 17 18H12L8 21V18H6A2 2 0 0 1 4 16V9A2 2 0 0 1 6 7Z M8 3H20A2 2 0 0 1 22 5V11 M8 12H15"),
+    KEY("M15.5 14A5.5 5.5 0 1 0 10.2 7L3 14.3V21H7V18H10V15.5L12 13.5C13 13.9 14 14 15.5 14Z M17 8H17.1"),
+    COPY("M8 8H20V20H8Z M16 8V4H4V16H8"),
+    BRANCH("M6 6V18 M6 13H12C15 13 18 10 18 7 M6 6A2 2 0 1 0 6 2A2 2 0 0 0 6 6 M6 22A2 2 0 1 0 6 18A2 2 0 0 0 6 22 M18 7A2 2 0 1 0 18 3A2 2 0 0 0 18 7"),
+    RETRY("M19 9A8 8 0 1 0 20 14 M19 4V9H14"),
+    SEARCH("M15 15L21 21 M17 10A7 7 0 1 1 3 10A7 7 0 0 1 17 10"),
+    RAIN("M7 16A4 4 0 1 1 8 8A5 5 0 0 1 17 7A4.5 4.5 0 0 1 17.5 16H7Z M9 19L8 21 M15 19L14 21"),
+    CODE("M8 7L3 12L8 17 M16 7L21 12L16 17 M14 5L10 19"),
+    NOTE("M5 4H19V20H5Z M8 8H16 M8 12H16 M8 16H12"),
+    EXTERNAL("M13 4H20V11 M20 4L10 14 M9 5H4V20H19V15")
+}
+
+@Composable
+fun Glyph(shape: GlyphShape, tint: Color, size: Dp = 20.dp, description: String? = null) {
+    val modifier = Modifier.size(size).then(
+        if (description == null) Modifier else Modifier.semantics { contentDescription = description }
+    )
+    val path = remember(shape) { PathParser().parsePathString(shape.commands).toPath() }
+    Canvas(modifier) {
+        scale(this.size.width / 24f, this.size.height / 24f, Offset.Zero) {
+            val width = if (shape == GlyphShape.MORE) 3f else 1.65f
+            drawPath(path, tint, style = Stroke(width, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+    }
+}

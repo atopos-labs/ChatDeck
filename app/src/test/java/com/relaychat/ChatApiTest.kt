@@ -1,0 +1,340 @@
+package com.relaychat
+
+import com.relaychat.data.ChatModel
+import com.relaychat.data.ChatTurn
+import com.relaychat.data.Provider
+import com.relaychat.data.Role
+import com.relaychat.network.ChatApi
+import com.relaychat.network.ChatFailure
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+class ChatApiTest {
+    private lateinit var server: MockWebServer
+    private lateinit var api: ChatApi
+    private val prompt = listOf(ChatTurn(Role.USER, "Hello"))
+
+    @Before
+    fun start() {
+        server = MockWebServer().apply { start() }
+        api = ChatApi(endpoints = mapOf(
+            Provider.OPENAI to server.url("/v1/"),
+            Provider.ANTHROPIC to server.url("/v1/"),
+            Provider.GEMINI to server.url("/v1beta/")
+        ))
+    }
+
+    @After
+    fun stop() {
+        server.shutdown()
+    }
+
+    @Test
+    fun openAiStreamsTextAndSendsConversationWithStorageDisabled() = runBlocking {
+        events(
+            ": heartbeat\r\n\r\n",
+            "event: response.output_text.delta\r\ndata: {\"delta\":\"Hello\"}\r\n\r\n",
+            "data: {\"type\":\"response.output_text.delta\",\ndata: \"delta\":\" world\"}\n\n",
+            "data: {\"type\":\"response.completed\"}"
+        )
+        val turns = prompt + ChatTurn(Role.ASSISTANT, "Previous answer") + ChatTurn(Role.USER, "Follow up")
+        val reply = api.stream(ChatModel(Provider.OPENAI, "gpt-4.1-mini", "GPT"), "test-key", turns).toList()
+        assertEquals(listOf("Hello", " world"), reply)
+        val request = server.takeRequest()
+        assertEquals("/v1/responses", request.path)
+        assertEquals("Bearer test-key", request.getHeader("Authorization"))
+        val body = JSONObject(request.body.readUtf8())
+        assertTrue(body.getBoolean("stream"))
+        assertFalse(body.getBoolean("store"))
+        assertEquals("Previous answer", body.getJSONArray("input").getJSONObject(1).getString("content"))
+    }
+
+    @Test
+    fun anthropicMergesAdjacentUserTurnsAndOnlyRendersText() = runBlocking {
+        events(
+            "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"hidden\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Answer\"}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        )
+        val reply = api.stream(
+            ChatModel(Provider.ANTHROPIC, "claude-sonnet-4-6", "Claude"),
+            "test-key", prompt + ChatTurn(Role.USER, "Again")
+        ).toList()
+        assertEquals(listOf("Answer"), reply)
+        val request = server.takeRequest()
+        assertEquals("/v1/messages", request.path)
+        assertEquals("test-key", request.getHeader("x-api-key"))
+        assertEquals("2023-06-01", request.getHeader("anthropic-version"))
+        val messages = JSONObject(request.body.readUtf8()).getJSONArray("messages")
+        assertEquals(1, messages.length())
+        assertEquals("Hello\n\nAgain", messages.getJSONObject(0).getString("content"))
+    }
+
+    @Test
+    fun geminiSendsKeyAsHeaderAndHandlesTerminalText() = runBlocking {
+        events(
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"thinking\",\"thought\":true}," +
+                "{\"text\":\"Visible\"}]}}]}\n\n",
+            "data: {\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\" reply\"}]}}]}\n\n"
+        )
+        val turns = prompt + ChatTurn(Role.ASSISTANT, "Earlier") + ChatTurn(Role.USER, "Follow up")
+        assertEquals(listOf("Visible", " reply"), api.stream(
+            ChatModel(Provider.GEMINI, "gemini-2.5-flash", "Gemini"), "test-key", turns
+        ).toList())
+        val request = server.takeRequest()
+        assertEquals("/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse", request.path)
+        assertEquals("test-key", request.getHeader("x-goog-api-key"))
+        assertEquals("model", JSONObject(request.body.readUtf8()).getJSONArray("contents")
+            .getJSONObject(1).getString("role"))
+    }
+
+    @Test
+    fun missingTerminalEventPreservesPartialTextAsFailure() = runBlocking {
+        events("data: {\"type\":\"response.output_text.delta\",\"delta\":\"Partial\"}\n\n")
+        val collected = mutableListOf<String>()
+        val result = runCatching {
+            api.stream(ChatModel(Provider.OPENAI, "gpt-4.1-mini", "GPT"), "test-key", prompt)
+                .toList(collected)
+        }
+        assertEquals(listOf("Partial"), collected)
+        assertTrue(result.exceptionOrNull() is ChatFailure)
+        assertTrue(result.exceptionOrNull()!!.message!!.contains("ended early"))
+    }
+
+    @Test
+    fun collectorCanStopAnInFlightReplyAfterFirstDelta() = runBlocking {
+        server.enqueue(MockResponse().setBody(
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"First\"}\n\n" +
+                "data: {\"type\":\"response.completed\"}\n\n"
+        ).throttleBody(70, 1, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(listOf("First"), api.stream(
+            ChatModel(Provider.OPENAI, "gpt-4.1-mini", "GPT"), "test-key", prompt
+        ).take(1).toList())
+    }
+
+    @Test
+    fun providerQuotaErrorsDoNotExposeRawProviderMessages() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(429).setBody("{\"error\":{\"message\":\"private-token\"}}"))
+        val failure = runCatching {
+            api.stream(ChatModel(Provider.OPENAI, "gpt-4.1-mini", "GPT"), "test-key", prompt).toList()
+        }.exceptionOrNull()
+        assertTrue(failure is ChatFailure)
+        assertTrue(failure!!.message!!.contains("quota or billing"))
+        assertFalse(failure.message!!.contains("private-token"))
+    }
+
+    @Test
+    fun modelListPaginatesAndUsesProviderDisplayNames() = runBlocking {
+        server.enqueue(MockResponse().setBody(
+            """{"data":[{"id":"claude-first","display_name":"First"}],"has_more":true,"last_id":"claude-first"}"""
+        ))
+        server.enqueue(MockResponse().setBody(
+            """{"data":[{"id":"claude-second","display_name":"Second"}],"has_more":false}"""
+        ))
+        assertEquals(listOf("First", "Second"), api.listModels(Provider.ANTHROPIC, "test-key").map { it.label })
+        assertEquals("/v1/models?limit=100", server.takeRequest().path)
+        assertEquals("/v1/models?limit=100&after_id=claude-first", server.takeRequest().path)
+    }
+
+    @Test
+    fun modelListFiltersOpenAiNonChatModels() = runBlocking {
+        server.enqueue(MockResponse().setBody(
+            """{"data":[{"id":"gpt-4.1-mini"},{"id":"gpt-image-1"},{"id":"o4-mini"},{"id":"text-embedding-3-small"}]}"""
+        ))
+        assertEquals(listOf("gpt-4.1-mini", "o4-mini"), api.listModels(Provider.OPENAI, "test-key").map { it.id })
+        assertNull(server.takeRequest().getHeader("x-api-key"))
+    }
+
+    @Test
+    fun compatiblePresetStreamsNamespacedModelWithBearerKeyAndNormalChatBody() = runBlocking {
+        val api = ChatApi(endpoints = mapOf(Provider.NANOGPT to server.url("/api/v1/")))
+        events(
+            ": heartbeat\n\n",
+            """data: {"choices":[{"delta":{"reasoning_content":"hidden","content":null},"finish_reason":null}]}""" + "\n\n",
+            """data: {"choices":[{"delta":{"content":"Hello"},"finish_reason":null}]}""" + "\n\n",
+            """data: {"choices":[{"delta":{"content":[{"type":"text","text":" world"}]},"finish_reason":"stop"}]}""" + "\n\n"
+        )
+        val turns = prompt + ChatTurn(Role.ASSISTANT, "Earlier") + ChatTurn(Role.USER, "Follow up")
+        val model = ChatModel(Provider.NANOGPT, "z-ai/glm-test", "GLM")
+        assertEquals(listOf("Hello", " world"), api.stream(model, "nano-test-key", turns).toList())
+
+        val request = server.takeRequest()
+        assertEquals("/api/v1/chat/completions", request.path)
+        assertEquals("Bearer nano-test-key", request.getHeader("Authorization"))
+        val body = JSONObject(request.body.readUtf8())
+        assertEquals("z-ai/glm-test", body.getString("model"))
+        assertTrue(body.getBoolean("stream"))
+        assertFalse(body.has("store"))
+        val messages = body.getJSONArray("messages")
+        assertEquals("assistant", messages.getJSONObject(1).getString("role"))
+        assertEquals("Earlier", messages.getJSONObject(1).getString("content"))
+    }
+
+    @Test
+    fun compatibleStreamAcceptsDoneWithoutFinishReason() = runBlocking {
+        val api = ChatApi(endpoints = mapOf(Provider.CHUTES to server.url("/v1/")))
+        events(
+            """data: {"choices":[{"delta":{"content":"The whole reply"},"finish_reason":null}]}""" + "\n\n",
+            "data: [DONE]\n\n"
+        )
+        assertEquals(
+            listOf("The whole reply"),
+            api.stream(ChatModel(Provider.CHUTES, "namespace/model", "Model"), "chutes-test", prompt).toList()
+        )
+    }
+
+    @Test
+    fun compatibleStreamKeepsFinalTextWhenItReachesTokenLimit() = runBlocking {
+        val api = ChatApi(endpoints = mapOf(Provider.ARLI to server.url("/v1/")))
+        events("""data: {"choices":[{"delta":{"content":"Partial"},"finish_reason":"length"}]}""" + "\n\n")
+        val collected = mutableListOf<String>()
+        val failure = runCatching {
+            api.stream(ChatModel(Provider.ARLI, "example", "Example"), "arli-test", prompt).toList(collected)
+        }.exceptionOrNull()
+        assertEquals(listOf("Partial"), collected)
+        assertTrue(failure is ChatFailure)
+        assertTrue(failure?.message.orEmpty().contains("output limit"))
+    }
+
+    @Test
+    fun compatibleCatalogUsesDisplayNamesAndFiltersNonTextModels() = runBlocking {
+        val api = ChatApi(endpoints = mapOf(Provider.VENICE to server.url("/api/v1/")))
+        server.enqueue(MockResponse().setBody("""
+            {"data":[
+              {"id":"namespace/chat","name":"Chat","architecture":{"output_modalities":["text"]}},
+              {"id":"namespace/vision","display_name":"Vision","architecture":{"modality":"text+image->text"}},
+              {"id":"namespace/illustration","type":"image"},
+              {"id":"namespace/cinema","architecture":{"output_modalities":["video"]}},
+              {"id":"namespace/text-embedding","name":"Embedding"},
+              {"id":"namespace/raw","name":null},
+              {"id":"namespace/chat","name":"Duplicate"}
+            ]}
+        """.trimIndent()))
+        val models = api.listModels(Provider.VENICE, "venice-test")
+        assertEquals(listOf("Chat", "namespace/raw", "Vision"), models.map { it.label })
+        val request = server.takeRequest()
+        assertEquals("/api/v1/models?type=text", request.path)
+        assertEquals("Bearer venice-test", request.getHeader("Authorization"))
+    }
+
+    @Test
+    fun featherlessRequestsUncensoredModelsForTheUsersPlan() = runBlocking {
+        val api = ChatApi(endpoints = mapOf(Provider.FEATHERLESS to server.url("/v1/")))
+        server.enqueue(MockResponse().setBody("""{"data":[{"id":"namespace/model","name":"Model"}]}"""))
+        assertEquals(listOf("namespace/model"), api.listModels(Provider.FEATHERLESS, "test-key").map { it.id })
+        val url = requireNotNull(server.takeRequest().requestUrl)
+        assertEquals("/v1/models", url.encodedPath)
+        assertEquals("uncensored", url.queryParameter("training"))
+        assertEquals("true", url.queryParameter("available_on_current_plan"))
+        assertEquals("100", url.queryParameter("per_page"))
+    }
+
+    @Test
+    fun openRouterChecksTheKeyBeforeFetchingItsPublicCatalog() = runBlocking {
+        val api = ChatApi(endpoints = mapOf(Provider.OPENROUTER to server.url("/api/v1/")))
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":{"message":"Invalid key"}}"""))
+        val failure = runCatching { api.connect(Provider.OPENROUTER, "invalid-test-key") }.exceptionOrNull()
+        assertTrue(failure is ChatFailure)
+        assertEquals(1, server.requestCount)
+        assertEquals("/api/v1/key", server.takeRequest().path)
+
+        server.enqueue(MockResponse().setBody("""{"data":{"label":"test"}}"""))
+        server.enqueue(MockResponse().setBody("""{"data":[{"id":"vendor/model","name":"Model"}]}"""))
+        assertEquals(listOf("vendor/model"), api.connect(Provider.OPENROUTER, "valid-test-key").map { it.id })
+        assertEquals("Bearer valid-test-key", server.takeRequest().getHeader("Authorization"))
+        assertEquals("/api/v1/models", server.takeRequest().path)
+    }
+
+    @Test
+    fun cohereDiscoversNativeModelsAndStreamsViaCompatibilityApi() = runBlocking {
+        val api = ChatApi(endpoints = mapOf(Provider.COHERE to server.url("/compatibility/v1/")))
+        server.enqueue(MockResponse().setBody("""{"models":[{"name":"command-a"}],"next_page_token":"page-2"}"""))
+        server.enqueue(MockResponse().setBody("""{"models":[{"name":"command-r"}]}"""))
+        val models = api.listModels(Provider.COHERE, "cohere-test")
+        assertEquals(listOf("command-a", "command-r"), models.map { it.id })
+        assertEquals("/v1/models?endpoint=chat&page_size=100", server.takeRequest().path)
+        assertEquals("/v1/models?endpoint=chat&page_size=100&page_token=page-2", server.takeRequest().path)
+
+        events("""data: {"choices":[{"delta":{"content":"Reply"},"finish_reason":"stop"}]}""" + "\n\n")
+        assertEquals(listOf("Reply"), api.stream(models.first(), "cohere-test", prompt).toList())
+        val request = server.takeRequest()
+        assertEquals("/compatibility/v1/chat/completions", request.path)
+        assertEquals("Bearer cohere-test", request.getHeader("Authorization"))
+    }
+
+    @Test
+    fun perplexityListsThirdPartyModelsAndStreamsResponses() = runBlocking {
+        val api = ChatApi(endpoints = mapOf(Provider.PERPLEXITY to server.url("/v1/")))
+        server.enqueue(MockResponse().setBody("""{"data":[{"id":"openai/gpt-6-luna"},{"id":"vendor/embedding-model"}]}"""))
+        val model = api.listModels(Provider.PERPLEXITY, "perplexity-test").single()
+        assertEquals("openai/gpt-6-luna", model.id)
+        assertEquals("/v1/models", server.takeRequest().path)
+
+        events(
+            """data: {"type":"response.output_text.delta","delta":"From Perplexity"}""" + "\n\n",
+            """data: {"type":"response.completed"}""" + "\n\n"
+        )
+        assertEquals(listOf("From Perplexity"), api.stream(model, "perplexity-test", prompt).toList())
+        val request = server.takeRequest()
+        assertEquals("/v1/responses", request.path)
+        assertEquals("Bearer perplexity-test", request.getHeader("Authorization"))
+        val body = JSONObject(request.body.readUtf8())
+        assertEquals(model.id, body.getString("model"))
+        assertEquals("Hello", body.getJSONArray("input").getJSONObject(0).getString("content"))
+        assertFalse(body.getBoolean("store"))
+    }
+
+    @Test
+    fun miniMaxFallsBackIfTheCatalogIsUnavailableButSurfacesInvalidKeys() = runBlocking {
+        val api = ChatApi(endpoints = mapOf(Provider.MINIMAX to server.url("/v1/")))
+        server.enqueue(MockResponse().setResponseCode(404))
+        val models = api.connect(Provider.MINIMAX, "minimax-test")
+        assertTrue(models.any { it.id == "MiniMax-M3.1-Flash" })
+        assertEquals("/v1/models", server.takeRequest().path)
+
+        server.enqueue(MockResponse().setResponseCode(401))
+        val failure = runCatching { api.connect(Provider.MINIMAX, "invalid-test-key") }.exceptionOrNull()
+        assertTrue(failure is ChatFailure)
+        assertEquals(401, (failure as ChatFailure).statusCode)
+        server.takeRequest()
+
+        events(
+            """data: {"choices":[{"delta":{"reasoning_content":"Hidden"},"finish_reason":null}]}""" + "\n\n",
+            """data: {"choices":[{"delta":{"content":"Visible"},"finish_reason":"stop"}]}""" + "\n\n"
+        )
+        assertEquals(listOf("Visible"), api.stream(models.first(), "minimax-test", prompt).toList())
+        val request = server.takeRequest()
+        assertEquals("/v1/chat/completions", request.path)
+        assertTrue(JSONObject(request.body.readUtf8()).getBoolean("reasoning_split"))
+    }
+
+    @Test
+    fun pollinationsCatalogLoadsTitlesAndKeepsTextToTextModels() = runBlocking {
+        val api = ChatApi(endpoints = mapOf(Provider.POLLINATIONS to server.url("/v1/")))
+        server.enqueue(MockResponse().setBody("""
+            {"data":[
+              {"id":"vendor/chat","title":"Chat","input_modalities":["text","image"],"output_modalities":["text"]},
+              {"id":"vendor/transcriber","input_modalities":["audio"],"output_modalities":["text"]},
+              {"id":"vendor/art","input_modalities":["text"],"output_modalities":["image"]},
+              {"id":null}
+            ]}
+        """.trimIndent()))
+        val models = api.listModels(Provider.POLLINATIONS, "pollinations-test")
+        assertEquals(listOf(ChatModel(Provider.POLLINATIONS, "vendor/chat", "Chat")), models)
+    }
+
+    private fun events(vararg data: String) {
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(data.joinToString("")))
+    }
+}
