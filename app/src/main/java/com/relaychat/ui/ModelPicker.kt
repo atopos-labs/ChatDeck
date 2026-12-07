@@ -55,8 +55,9 @@ fun ModelPicker(
     branching: Boolean,
     onDismiss: () -> Unit,
     onSettings: () -> Unit,
-    onSelect: (ChatModel) -> Unit
+    onSelect: ((ChatModel) -> Unit)? = null
 ) {
+    val managing = onSelect == null
     val colors = MaterialTheme.colorScheme
     val providers = liveProviders + viewModel.providerSettings.customProviders
     var providerName by rememberSaveable {
@@ -100,9 +101,14 @@ fun ModelPicker(
     }
 
     Column(Modifier.fillMaxSize()) {
-        PageHeader(if (branching) "Try another model" else "Choose a model", onDismiss) {
-            choice?.let { model ->
-                TextButton(onClick = { editingModel = model }) { Text("Model settings") }
+        val title = when {
+            managing -> "Models"
+            branching -> "Try another model"
+            else -> "Choose a model"
+        }
+        PageHeader(title, onDismiss) {
+            if (!managing && choice != null) {
+                TextButton(onClick = { editingModel = choice }) { Text("Model settings") }
             }
         }
         LazyColumn(
@@ -110,12 +116,14 @@ fun ModelPicker(
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            item("intro") {
-                Text(
-                    if (branching) stringResource(R.string.branch_description) else "Choose what will answer in this chat.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.onSurfaceVariant
-                )
+            if (!managing) {
+                item("intro") {
+                    Text(
+                        if (branching) stringResource(R.string.branch_description) else "Choose what will answer in this chat.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurfaceVariant
+                    )
+                }
             }
             item("provider") {
                 ProviderMenu(provider, providers, viewModel.configured) { providerName = it.name }
@@ -129,8 +137,11 @@ fun ModelPicker(
                     )
                 }
                 else -> {
-                    if (choice != null && choice.id == manualModelId && catalog.none { it.id == choice.id }) {
-                        item("manualChoice") { Text(choice.label, style = MaterialTheme.typography.titleMedium) }
+                    if (choice != null && (managing || choice.id == manualModelId) && models.none { it.id == choice.id }) {
+                        item("selectedModel") {
+                            Text("Selected model", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                            Text(choice.label, style = MaterialTheme.typography.titleMedium)
+                        }
                     }
                     item("search") {
                         OutlinedTextField(
@@ -205,7 +216,11 @@ fun ModelPicker(
         }
         val needsKey = !connected
         Button(
-            onClick = { if (needsKey) onSettings() else choice?.let(onSelect) },
+            onClick = {
+                if (needsKey) onSettings()
+                else if (managing) editingModel = choice
+                else choice?.let { onSelect?.invoke(it) }
+            },
             enabled = needsKey || choice != null,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp).heightIn(min = 48.dp),
             shape = RoundedCornerShape(11.dp)
@@ -213,6 +228,7 @@ fun ModelPicker(
             Text(
                 when {
                     needsKey -> "Open provider settings"
+                    managing -> "Edit model settings"
                     branching -> "Start branch"
                     else -> "Use model"
                 }
@@ -220,15 +236,22 @@ fun ModelPicker(
         }
     }
     if (custom) {
-        CustomModelDialog(provider, { custom = false }, onEdit = { model ->
-            custom = false
-            manualModelId = model.id
-            choiceId = model.id
-            editingModel = viewModel.resolveModel(model)
-        }) { model ->
-            custom = false
-            onSelect(viewModel.resolveModel(model))
-        }
+        CustomModelDialog(
+            provider,
+            onDismiss = { custom = false },
+            onEdit = { model ->
+                custom = false
+                manualModelId = model.id
+                choiceId = model.id
+                editingModel = viewModel.resolveModel(model)
+            },
+            onSelect = onSelect?.let { select ->
+                { model ->
+                    custom = false
+                    select(viewModel.resolveModel(model))
+                }
+            }
+        )
     }
     editingModel?.let { ModelSettingsDialog(viewModel, it) { editingModel = null } }
 }
@@ -337,7 +360,7 @@ private fun CustomModelDialog(
     provider: ProviderProfile,
     onDismiss: () -> Unit,
     onEdit: (ChatModel) -> Unit,
-    onSelect: (ChatModel) -> Unit
+    onSelect: ((ChatModel) -> Unit)?
 ) {
     var input by rememberSaveable { mutableStateOf("") }
     val model = provider.normalizeModelId(input)?.let { ChatModel(provider, it, it) }
@@ -353,12 +376,16 @@ private fun CustomModelDialog(
             )
         },
         confirmButton = {
-            TextButton(onClick = { model?.let(onSelect) }, enabled = model != null) { Text("Use model") }
+            TextButton(onClick = { model?.let(onSelect ?: onEdit) }, enabled = model != null) {
+                Text(if (onSelect == null) "Edit settings" else "Use model")
+            }
         },
         dismissButton = {
             Row {
                 TextButton(onClick = onDismiss) { Text("Cancel") }
-                TextButton(onClick = { model?.let(onEdit) }, enabled = model != null) { Text("Edit settings") }
+                if (onSelect != null) {
+                    TextButton(onClick = { model?.let(onEdit) }, enabled = model != null) { Text("Edit settings") }
+                }
             }
         }
     )

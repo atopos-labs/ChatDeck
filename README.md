@@ -14,13 +14,13 @@ The provider preset supplies the API endpoint. Qwen uses Alibaba Model Studio’
 ## Try it
 
 1. Install the debug APK on an Android device or emulator running Android 8.0 (API 26) or newer.
-2. Open ChatDeck and tap **Add API key**, or open **Chats → API keys**. Choose a provider and paste its API key.
-3. Tap the model control, select a model, then tap **Use model**. Use **Enter model ID** for a model missing from the list. API requests are billed according to your provider account.
+2. Open ChatDeck and tap **Add API key**, or open **Menu → Settings → Providers**. Choose a provider and paste its API key.
+3. Tap the model control, select a model, then tap **Use model**. Use **Enter model ID** for a model missing from the list. Open **Menu → Settings → Models** to edit model capabilities and favorites. API requests are billed according to your provider account.
 4. Tap **Try another model** under a reply to answer the same prompt in a separate chat. The branch icon next to a prompt opens the same picker.
-5. Open **Chats → Appearance** to choose Light, Dark, or System. System follows Android’s theme setting.
-6. Use **Search chats and messages** in **Chats**. Tap a message snippet to jump to that message.
-7. In **Chats**, open a chat’s menu and tap **Pin chat** to keep it at the top. Use **Unpin chat** from the same menu to return it to the recent list.
-8. In **Chats**, tap **Back up & restore** to save a ZIP backup or restore one with Android’s document picker. Backups include chats, messages, reply versions and response details, assistants, saved attachments, timestamps, custom-provider references, and folders. Restores add missing chats and never overwrite a chat or assistant already on the device; API keys, provider profiles, request headers, and request logs are not included.
+5. Open **Menu → Settings → Appearance** to choose Light, Dark, or System. System follows Android’s theme setting.
+6. Open the top-left **Menu** to browse chat history or **Search chats and messages**. Tap a message snippet to jump to that message.
+7. In the chat drawer, open a chat’s menu and tap **Pin chat** to keep it at the top. Use **Unpin chat** from the same menu to return it to the recent list.
+8. Open **Menu → Settings → Back up & restore** to save a ZIP backup or restore one with Android’s document picker. Backups include chats, messages, reply versions and response details, assistants, saved attachments, timestamps, custom-provider references, and folders. Restores add missing chats and never overwrite a chat or assistant already on the device; API keys, provider profiles, request headers, and request logs are not included.
 
 Install over USB or onto a running emulator with this command.
 
@@ -42,4 +42,4 @@ The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. The uni
 
 API key files are encrypted with Android Keystore and kept in Android’s no-backup storage. Chats are stored in an app-private Room database. A live chat sends the conversation text to the model provider you choose. ChatDeck has no backend or app account. Provider billing and retention policies apply to those requests.
 
-**Back up & restore** in **Chats** writes a ZIP file to a location you choose. It contains chat titles, messages, saved attachment bytes and descriptors, timestamps, model choices, pins, folders, and custom-provider references, but not API keys, provider settings, request headers, or app preferences. The file isn’t encrypted. Restore uses a merge policy, so existing chats, attachments, and folders are never deleted or overwritten. See [BACKUP-FORMAT.md](BACKUP-FORMAT.md) for the format and its limits.
+**Back up & restore** in **Settings** writes a ZIP file to a location you choose. It contains chat titles, messages, saved attachment bytes and descriptors, timestamps, model choices, pins, folders, and custom-provider references, but not API keys, provider settings, request headers, or app preferences. The file isn’t encrypted. Restore uses a merge policy, so existing chats, attachments, and folders are never deleted or overwritten. See [BACKUP-FORMAT.md](BACKUP-FORMAT.md) for the format and its limits.

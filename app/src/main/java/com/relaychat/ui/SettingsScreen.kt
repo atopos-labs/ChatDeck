@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +29,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -44,6 +47,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -63,7 +68,60 @@ private val topKeyProviders = listOf(Provider.OPENAI, Provider.ANTHROPIC, Provid
 private val keyProviders = topKeyProviders + liveProviders.filterNot { it in topKeyProviders }
 
 @Composable
-fun SettingsScreen(viewModel: ChatViewModel, speech: ChatSpeechController, onBack: () -> Unit) {
+fun SettingsScreen(
+    onBack: () -> Unit,
+    onProviders: () -> Unit,
+    onModels: () -> Unit,
+    onAppearance: () -> Unit,
+    onAssistants: () -> Unit,
+    onSpeech: () -> Unit,
+    onBackup: () -> Unit,
+    onRequestActivity: () -> Unit,
+    onActiveTasks: () -> Unit
+) {
+    Column(Modifier.fillMaxSize()) {
+        PageHeader("Settings", onBack)
+        LazyColumn(contentPadding = PaddingValues(vertical = 12.dp)) {
+            item { SettingsHeading("Chat") }
+            item { SettingsRow(GlyphShape.APPEARANCE, "Appearance", "Theme, fonts, and text size", onAppearance) }
+            item { SettingsRow(GlyphShape.DECK, "Assistants", "Profiles and reply defaults", onAssistants) }
+            item { SettingsRow(GlyphShape.SPEECH, "Speech", "Voice, playback speed, and autoplay", onSpeech) }
+            item { SettingsHeading("Connections") }
+            item { SettingsRow(GlyphShape.KEY, "Providers", "API keys and custom endpoints", onProviders) }
+            item { SettingsRow(GlyphShape.DECK, "Models", "Capabilities, limits, and favorites", onModels) }
+            item { SettingsHeading("Data and activity") }
+            item { SettingsRow(GlyphShape.BACKUP, "Back up & restore", "Local ZIP backups", onBackup) }
+            item { SettingsRow(GlyphShape.ACTIVITY, "Usage & request log", "Token totals and recent requests", onRequestActivity) }
+            item { SettingsRow(GlyphShape.RETRY, "Active tasks", "Progress for running requests", onActiveTasks) }
+        }
+    }
+}
+
+@Composable
+private fun SettingsHeading(label: String) {
+    Text(
+        label,
+        Modifier.padding(start = 16.dp, top = 16.dp, bottom = 3.dp).semantics { heading() },
+        color = MaterialTheme.colorScheme.primary,
+        style = MaterialTheme.typography.labelLarge
+    )
+}
+
+@Composable
+private fun SettingsRow(glyph: GlyphShape, label: String, summary: String, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    ListItem(
+        headlineContent = { Text(label) },
+        supportingContent = { Text(summary) },
+        leadingContent = { Glyph(glyph, colors.primary) },
+        trailingContent = { Glyph(GlyphShape.RIGHT, colors.onSurfaceVariant, 16.dp) },
+        modifier = Modifier.clickable(onClick = onClick),
+        colors = ListItemDefaults.colors(containerColor = colors.background)
+    )
+}
+
+@Composable
+fun ProviderSettingsScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     var editor by rememberSaveable { mutableStateOf<Provider?>(null) }
     var removal by rememberSaveable { mutableStateOf<Provider?>(null) }
@@ -90,7 +148,6 @@ fun SettingsScreen(viewModel: ChatViewModel, speech: ChatSpeechController, onBac
             contentPadding = PaddingValues(18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            item("speech") { SpeechSettings(speech) }
             item("search") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(

@@ -10,10 +10,13 @@ import android.speech.tts.UtteranceProgressListener
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -146,9 +149,13 @@ fun DictationButton(draft: String, onDraft: (String) -> Unit, enabled: Boolean =
 fun SpeechSettings(controller: ChatSpeechController) {
     var expanded by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("Speech", style = MaterialTheme.typography.titleMedium)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Checkbox(checked = controller.autoRead, onCheckedChange = controller::changeAutoRead)
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .toggleable(controller.autoRead, role = Role.Checkbox, onValueChange = controller::changeAutoRead),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Checkbox(checked = controller.autoRead, onCheckedChange = null)
             Text("Automatically read new replies")
         }
         Text("Speech rate: ${String.format(Locale.ROOT, "%.1f", controller.rate)}x")

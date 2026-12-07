@@ -41,50 +41,49 @@ fun RequestActivityScreen(onBack: () -> Unit) {
     val usage = requestUsage(filtered)
     val days = filtered.groupBy { Instant.ofEpochMilli(it.timestampMs).atZone(zone).toLocalDate() }
         .toSortedMap(compareByDescending { it }).entries.take(14)
-    LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                TextButton(onClick = onBack) { Text("Back") }
-                Text("Usage & request log", style = MaterialTheme.typography.headlineSmall)
-            }
-            Text("Last ${RequestActivityStore.MAX_ENTRIES} requests retained on this device. Totals cover retained history only.",
-                style = MaterialTheme.typography.bodySmall)
-        }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ActivityFilter(range, listOf("Today", "Last 7 days", "Last 30 days", "All retained")) { range = it }
-                ActivityFilter(source, listOf("All sources") + RequestSource.entries.map { it.name }) { source = it }
-            }
-            ActivityFilter(model, listOf("All models") + entries.map { "${it.provider} / ${it.model}" }.distinct().sorted()) { model = it }
-        }
-        item {
-            Text("${usage.requests} requests", style = MaterialTheme.typography.titleMedium)
-            Text("Input: ${usage.inputTokens} reported · ${usage.unknownInput} unknown")
-            Text("Output: ${usage.outputTokens} reported · ${usage.unknownOutput} unknown")
-        }
-        item {
-            Text("Daily trend", style = MaterialTheme.typography.titleMedium)
-            Text("Most recent 14 days with requests · reported tokens only", style = MaterialTheme.typography.bodySmall)
-            if (days.isEmpty()) Text("No requests in this selection.")
-            days.forEach { (day, requests) ->
-                val total = requestUsage(requests)
-                Text("$day  ·  ${total.requests} requests  ·  ${total.inputTokens} in / ${total.outputTokens} out" +
-                    if (total.unknownInput + total.unknownOutput > 0) "  ·  incomplete" else "",
+    Column(Modifier.fillMaxSize()) {
+        PageHeader("Usage & request log", onBack)
+        LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item {
+                Text("Last ${RequestActivityStore.MAX_ENTRIES} requests retained on this device. Totals cover retained history only.",
                     style = MaterialTheme.typography.bodySmall)
             }
-        }
-        item { Text("Request history", style = MaterialTheme.typography.titleMedium) }
-        items(filtered) { entry ->
-            HorizontalDivider()
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("${entry.provider} / ${entry.model}", style = MaterialTheme.typography.titleSmall)
-                val date = Instant.ofEpochMilli(entry.timestampMs).atZone(zone)
-                    .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
-                Text("$date · ${entry.source.name.lowercase()} · ${entry.status.name.lowercase()} · ${entry.elapsedMs} ms",
-                    style = MaterialTheme.typography.bodySmall)
-                Text("Input: ${entry.inputTokens?.toString() ?: "unknown"} · Output: ${entry.outputTokens?.toString() ?: "unknown"}",
-                    style = MaterialTheme.typography.bodySmall)
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActivityFilter(range, listOf("Today", "Last 7 days", "Last 30 days", "All retained")) { range = it }
+                    ActivityFilter(source, listOf("All sources") + RequestSource.entries.map { it.name }) { source = it }
+                }
+                ActivityFilter(model, listOf("All models") + entries.map { "${it.provider} / ${it.model}" }.distinct().sorted()) { model = it }
+            }
+            item {
+                Text("${usage.requests} requests", style = MaterialTheme.typography.titleMedium)
+                Text("Input: ${usage.inputTokens} reported · ${usage.unknownInput} unknown")
+                Text("Output: ${usage.outputTokens} reported · ${usage.unknownOutput} unknown")
+            }
+            item {
+                Text("Daily trend", style = MaterialTheme.typography.titleMedium)
+                Text("Most recent 14 days with requests · reported tokens only", style = MaterialTheme.typography.bodySmall)
+                if (days.isEmpty()) Text("No requests in this selection.")
+                days.forEach { (day, requests) ->
+                    val total = requestUsage(requests)
+                    Text("$day  ·  ${total.requests} requests  ·  ${total.inputTokens} in / ${total.outputTokens} out" +
+                        if (total.unknownInput + total.unknownOutput > 0) "  ·  incomplete" else "",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            item { Text("Request history", style = MaterialTheme.typography.titleMedium) }
+            items(filtered) { entry ->
+                HorizontalDivider()
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("${entry.provider} / ${entry.model}", style = MaterialTheme.typography.titleSmall)
+                    val date = Instant.ofEpochMilli(entry.timestampMs).atZone(zone)
+                        .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+                    Text("$date · ${entry.source.name.lowercase()} · ${entry.status.name.lowercase()} · ${entry.elapsedMs} ms",
+                        style = MaterialTheme.typography.bodySmall)
+                    Text("Input: ${entry.inputTokens?.toString() ?: "unknown"} · Output: ${entry.outputTokens?.toString() ?: "unknown"}",
+                        style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
     }

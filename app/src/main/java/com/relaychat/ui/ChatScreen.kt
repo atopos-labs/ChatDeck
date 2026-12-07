@@ -58,6 +58,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -107,6 +108,7 @@ fun ChatScreen(
     messages: List<Message>,
     alternatives: Map<String, Int>,
     searchTargetMessageId: String?,
+    searchJump: Int,
     liveReply: LiveReply?,
     draft: String,
     attachments: List<ChatAttachment>,
@@ -124,7 +126,7 @@ fun ChatScreen(
     onRetry: () -> Unit,
     onSwitchAlternative: (String, Int) -> Unit,
     onNewChat: () -> Unit,
-    onHistory: () -> Unit,
+    onOpenDrawer: () -> Unit,
     onSettings: () -> Unit,
     onPickModel: () -> Unit,
     onBranch: (Message) -> Unit,
@@ -142,7 +144,7 @@ fun ChatScreen(
     var exportOpen by rememberSaveable(messageChatId) { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
-        ChatHeader(title != null, busy, onHistory, onNewChat, onExport =
+        ChatHeader(title, busy, onOpenDrawer, onNewChat, onExport =
             if (!busy && !loadingChat && messages.isNotEmpty()) ({ exportOpen = true }) else null
         )
         ModelControl(model, !busy && !loadingChat) {
@@ -184,11 +186,13 @@ fun ChatScreen(
                     ReplyDots("Loading chat")
                 }
                 messages.isEmpty() -> Welcome(model != null, hasApiKeys, onSettings)
-                else -> ConversationThread(
-                    title, messages, searchTargetMessageId, liveReply, busy, canReply, onRetry, onBranch,
-                    onEdit = { editingId = it.id }, onDelete = { deletingId = it.id }, speech = speech,
-                    appearance = appearance, alternatives = alternatives, onSwitchAlternative = onSwitchAlternative
-                )
+                else -> key(messageChatId) {
+                    ConversationThread(
+                        messages, searchTargetMessageId, searchJump, liveReply, busy, canReply, onRetry, onBranch,
+                        onEdit = { editingId = it.id }, onDelete = { deletingId = it.id }, speech = speech,
+                        appearance = appearance, alternatives = alternatives, onSwitchAlternative = onSwitchAlternative
+                    )
+                }
             }
         }
         Composer(
@@ -268,49 +272,28 @@ private fun EditPromptDialog(message: Message, busy: Boolean, onDismiss: () -> U
 
 @Composable
 private fun ChatHeader(
-    hasChat: Boolean,
+    title: String?,
     busy: Boolean,
-    onHistory: () -> Unit,
+    onOpenDrawer: () -> Unit,
     onNewChat: () -> Unit,
     onExport: (() -> Unit)?
 ) {
     val colors = MaterialTheme.colorScheme
-    val outlined = ButtonDefaults.outlinedButtonColors(containerColor = colors.surface, contentColor = colors.onSurface)
     Column {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 62.dp).padding(horizontal = 16.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (hasChat) {
-                TextButton(onClick = onHistory, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 5.dp)) {
-                    ActionLabel(GlyphShape.BACK, "Chats")
-                }
-                if (onExport != null) {
-                    TextButton(onClick = onExport, modifier = Modifier.heightIn(min = 48.dp)) { Text("Export") }
-                }
-                OutlinedButton(
-                    onClick = onNewChat, enabled = !busy,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(11.dp), colors = outlined,
-                    contentPadding = PaddingValues(horizontal = 12.dp)
-                ) {
-                    ActionLabel(GlyphShape.PLUS, "New chat")
-                }
-            } else {
-                Row(Modifier.weight(1f).padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    BrandMark(32.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleLarge)
-                }
-                OutlinedButton(
-                    onClick = onHistory, modifier = Modifier.heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(11.dp), colors = outlined,
-                    contentPadding = PaddingValues(horizontal = 12.dp)
-                ) {
-                    ActionLabel(GlyphShape.CHAT, "Chats")
-                }
-            }
+            GlyphButton(GlyphShape.MENU, "Open chat history", onOpenDrawer)
+            Text(
+                title ?: stringResource(R.string.app_name),
+                Modifier.weight(1f).padding(horizontal = 6.dp).semantics { heading() },
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (onExport != null) GlyphButton(GlyphShape.BACKUP, "Export chat", onExport)
+            if (title != null) GlyphButton(GlyphShape.PLUS, "New chat", onNewChat, enabled = !busy)
         }
         HorizontalDivider(color = colors.outlineVariant)
     }
@@ -478,9 +461,9 @@ private fun Composer(
 
 @Composable
 private fun ConversationThread(
-    title: String?,
     messages: List<Message>,
     searchTargetMessageId: String?,
+    searchJump: Int,
     liveReply: LiveReply?,
     busy: Boolean,
     canRetry: Boolean,
@@ -496,8 +479,7 @@ private fun ConversationThread(
     val targetIndex = remember(messages, searchTargetMessageId) {
         if (searchTargetMessageId == null) -1 else messages.indexOfFirst { it.id == searchTargetMessageId }
     }
-    val titleItems = if (title == null) 0 else 1
-    val list = rememberLazyListState(initialFirstVisibleItemIndex = if (targetIndex < 0) 0 else targetIndex + titleItems)
+    val list = rememberLazyListState(initialFirstVisibleItemIndex = targetIndex.coerceAtLeast(0))
     val dragged by list.interactionSource.collectIsDraggedAsState()
     val chatId = messages.first().conversationId
     val lastMessageId = messages.last().id
@@ -506,6 +488,14 @@ private fun ConversationThread(
     var follow by rememberSaveable(chatId) { mutableStateOf(targetIndex < 0 && !appearance.keepPromptVisible) }
     var holdPrompt by remember(chatId) { mutableStateOf(false) }
     var previousLastMessageId by remember(chatId) { mutableStateOf(lastMessageId) }
+
+    LaunchedEffect(searchJump) {
+        if (targetIndex >= 0) {
+            follow = false
+            holdPrompt = false
+            list.scrollToItem(targetIndex)
+        }
+    }
 
     LaunchedEffect(dragged, list.canScrollForward, appearance.keepPromptVisible) {
         if (dragged) {
@@ -522,11 +512,11 @@ private fun ConversationThread(
             holdPrompt = appearance.keepPromptVisible && messages.last().role == MessageRole.ASSISTANT
         }
     }
-    LaunchedEffect(lastMessageId, liveReply?.text?.length, follow, holdPrompt, messages.last().status, titleItems) {
-        if (follow && !dragged) list.scrollToItem(messages.size + titleItems)
+    LaunchedEffect(lastMessageId, liveReply?.text?.length, follow, holdPrompt, messages.last().status) {
+        if (follow && !dragged) list.scrollToItem(messages.size)
         else if (holdPrompt && !dragged) {
             val promptIndex = messages.indexOfLast { it.role == MessageRole.USER }
-            if (promptIndex >= 0) list.scrollToItem(promptIndex + titleItems)
+            if (promptIndex >= 0) list.scrollToItem(promptIndex)
             if (messages.last().status != MessageStatus.STREAMING) holdPrompt = false
         }
     }
@@ -537,11 +527,6 @@ private fun ConversationThread(
         contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (title != null) {
-            item(key = "title") {
-                Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
-            }
-        }
         itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
             val live = liveReply?.takeIf { it.messageId == message.id && message.status == MessageStatus.STREAMING }
             val highlight = if (message.id == searchTargetMessageId) {
