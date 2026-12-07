@@ -2,6 +2,9 @@ package com.relaychat.data
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 
 class RequestActivityTest {
     @Test fun totalsDistinguishZeroFromUnknown() {
@@ -16,4 +19,57 @@ class RequestActivityTest {
         assertEquals(RequestUsage(3, 17, 3, 1, 1), requestUsage(entries))
         assertEquals(RequestUsage(0, 0, 0, 0, 0), requestUsage(emptyList()))
     }
+
+    @Test fun aSelectedDayUsesLocalMidnightAcrossAClockChange() {
+        val day = LocalDate.of(2025, 3, 9)
+        val window = UsageWindow(day, day)
+        val zone = ZoneId.of("America/New_York")
+        val entries = listOf(
+            request("2025-03-09T04:59:59Z"), request("2025-03-09T05:00:00Z"),
+            request("2025-03-10T03:59:59Z"), request("2025-03-10T04:00:00Z")
+        )
+        val filtered = window.filter(entries, zone)
+        val buckets = usageTimeline(filtered, window, zone)
+
+        assertEquals(entries.subList(1, 3), filtered)
+        assertEquals(24, buckets.size)
+        assertEquals(1, buckets.first().summary.usage.requests)
+        assertEquals(0, buckets[2].summary.usage.requests)
+        assertEquals(1, buckets.last().summary.usage.requests)
+    }
+
+    @Test fun longRangesAreBoundedAndIncludeEmptyIntervals() {
+        val first = LocalDate.of(2025, 1, 1)
+        val last = first.plusDays(99)
+        val window = UsageWindow(first, last)
+        val zone = ZoneId.of("UTC")
+        val entries = listOf(request("2025-01-01T00:00:00Z"), request("2025-04-10T23:59:59Z"))
+        val buckets = usageTimeline(window.filter(entries, zone), window, zone)
+
+        assertEquals(25, buckets.size)
+        assertEquals(first, buckets.first().window.start)
+        assertEquals(last, buckets.last().window.end)
+        assertEquals(0, buckets[1].summary.usage.requests)
+        assertEquals(2, buckets.sumOf { it.summary.usage.requests })
+        assertEquals(2L, buckets.sumOf { it.summary.usage.reportedTokens })
+    }
+
+    @Test fun missingCountsAndLargeReportedCountsRemainDistinct() {
+        val entry = request("2025-01-01T00:00:00Z")
+        val summary = summarizeUsage(listOf(
+            entry.copy(inputTokens = Long.MAX_VALUE, outputTokens = 5),
+            entry.copy(inputTokens = 20),
+            entry.copy(inputTokens = null, status = RequestStatus.ERROR)
+        ))
+
+        assertEquals(Long.MAX_VALUE, summary.usage.reportedTokens)
+        assertEquals(2, summary.incomplete)
+        assertEquals(2, summary.successful)
+        assertEquals(1, summary.failed)
+    }
+
+    private fun request(timestamp: String) = RequestActivity(
+        timestampMs = Instant.parse(timestamp).toEpochMilli(), provider = "Fixture", model = "sample",
+        source = RequestSource.CHAT, status = RequestStatus.SUCCESS, elapsedMs = 100, inputTokens = 1
+    )
 }

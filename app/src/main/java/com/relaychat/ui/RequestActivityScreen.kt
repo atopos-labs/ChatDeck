@@ -1,103 +1,273 @@
 package com.relaychat.ui
 
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DateRangePicker
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SelectableDates
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDateRangePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.relaychat.data.*
+import com.relaychat.data.RequestActivity
+import com.relaychat.data.RequestActivityStore
+import com.relaychat.data.RequestSource
+import com.relaychat.data.RequestStatus
+import com.relaychat.data.UsageWindow
+import com.relaychat.data.localTime
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Locale
 
+private enum class UsageRange(val label: String) {
+    TODAY("Today"), WEEK("7 days"), MONTH("30 days"), ALL("All"), CUSTOM("Custom")
+}
+
+private enum class UsageTab(val label: String) { OVERVIEW("Overview"), REQUESTS("Requests") }
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RequestActivityScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val store = remember(context) { RequestActivityStore.get(context) }
     val entries by store.entries.collectAsStateWithLifecycle()
-    var range by rememberSaveable { mutableStateOf("Last 7 days") }
-    var model by rememberSaveable { mutableStateOf("All models") }
-    var source by rememberSaveable { mutableStateOf("All sources") }
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now(zone)
-    val start = when (range) {
-        "Today" -> today
-        "Last 7 days" -> today.minusDays(6)
-        "Last 30 days" -> today.minusDays(29)
-        else -> null
+    var range by rememberSaveable { mutableStateOf(UsageRange.WEEK) }
+    var customStart by rememberSaveable { mutableStateOf(today.minusDays(6).toEpochDay()) }
+    var customEnd by rememberSaveable { mutableStateOf(today.toEpochDay()) }
+    var showDates by rememberSaveable { mutableStateOf(false) }
+    var model by rememberSaveable { mutableStateOf<String?>(null) }
+    var source by rememberSaveable { mutableStateOf<RequestSource?>(null) }
+    var tab by rememberSaveable { mutableStateOf(UsageTab.OVERVIEW) }
+    val listState = rememberLazyListState()
+    LaunchedEffect(tab) { listState.scrollToItem(0) }
+
+    val allStart = remember(entries, today, zone) {
+        entries.minOfOrNull { it.localTime(zone).toLocalDate() }?.coerceAtMost(today) ?: today
     }
-    val filtered = entries.filter {
-        val day = Instant.ofEpochMilli(it.timestampMs).atZone(zone).toLocalDate()
-        (start == null || (!day.isBefore(start) && !day.isAfter(today))) &&
-            (model == "All models" || "${it.provider} / ${it.model}" == model) &&
-            (source == "All sources" || it.source.name == source)
+    val window = when (range) {
+        UsageRange.TODAY -> UsageWindow(today, today)
+        UsageRange.WEEK -> UsageWindow(today.minusDays(6), today)
+        UsageRange.MONTH -> UsageWindow(today.minusDays(29), today)
+        UsageRange.ALL -> UsageWindow(allStart, today)
+        UsageRange.CUSTOM -> UsageWindow(LocalDate.ofEpochDay(customStart), LocalDate.ofEpochDay(customEnd))
     }
-    val usage = requestUsage(filtered)
-    val days = filtered.groupBy { Instant.ofEpochMilli(it.timestampMs).atZone(zone).toLocalDate() }
-        .toSortedMap(compareByDescending { it }).entries.take(14)
+    val models = remember(entries) { entries.map { it.modelKey }.distinct().sorted() }
+    val filtered = remember(entries, window, zone, model, source) {
+        window.filter(entries, zone).filter { (model == null || model == it.modelKey) && (source == null || source == it.source) }
+    }
+
     Column(Modifier.fillMaxSize()) {
         PageHeader("Usage & request log", onBack)
-        LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item {
-                Text("Last ${RequestActivityStore.MAX_ENTRIES} requests retained on this device. Totals cover retained history only.",
-                    style = MaterialTheme.typography.bodySmall)
+        TabRow(selectedTabIndex = tab.ordinal, containerColor = MaterialTheme.colorScheme.background) {
+            UsageTab.entries.forEach { choice ->
+                Tab(selected = tab == choice, onClick = { tab = choice }, text = { Text(choice.label) })
             }
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ActivityFilter(range, listOf("Today", "Last 7 days", "Last 30 days", "All retained")) { range = it }
-                    ActivityFilter(source, listOf("All sources") + RequestSource.entries.map { it.name }) { source = it }
+        }
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            state = listState,
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            item("filters") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        UsageRange.entries.filterNot { it == UsageRange.CUSTOM }.forEach { choice ->
+                            FilterChip(selected = range == choice, onClick = { range = choice }, label = { Text(choice.label) })
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(window.dateLabel(), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(onClick = { showDates = true }) {
+                            Text(if (range == UsageRange.CUSTOM) "Edit dates" else "Custom dates")
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        UsageFilter(model ?: "All models", listOf(null) + models, { it ?: "All models" }, Modifier.weight(1f)) { model = it }
+                        UsageFilter(source?.label ?: "All sources", listOf(null) + RequestSource.entries,
+                            { it?.label ?: "All sources" }, Modifier.weight(1f)) { source = it }
+                    }
                 }
-                ActivityFilter(model, listOf("All models") + entries.map { "${it.provider} / ${it.model}" }.distinct().sorted()) { model = it }
             }
-            item {
-                Text("${usage.requests} requests", style = MaterialTheme.typography.titleMedium)
-                Text("Input: ${usage.inputTokens} reported · ${usage.unknownInput} unknown")
-                Text("Output: ${usage.outputTokens} reported · ${usage.unknownOutput} unknown")
-            }
-            item {
-                Text("Daily trend", style = MaterialTheme.typography.titleMedium)
-                Text("Most recent 14 days with requests · reported tokens only", style = MaterialTheme.typography.bodySmall)
-                if (days.isEmpty()) Text("No requests in this selection.")
-                days.forEach { (day, requests) ->
-                    val total = requestUsage(requests)
-                    Text("$day  ·  ${total.requests} requests  ·  ${total.inputTokens} in / ${total.outputTokens} out" +
-                        if (total.unknownInput + total.unknownOutput > 0) "  ·  incomplete" else "",
-                        style = MaterialTheme.typography.bodySmall)
+            if (filtered.isEmpty()) {
+                item("empty") {
+                    UsagePanel {
+                        Text("No requests in this range", style = MaterialTheme.typography.titleMedium)
+                        Text(if (entries.isEmpty()) "Requests appear here after you send a message or test a provider."
+                            else "Choose another range or clear the model and source filters.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (model != null || source != null) TextButton(onClick = { model = null; source = null }) {
+                            Text("Clear filters")
+                        }
+                    }
                 }
-            }
-            item { Text("Request history", style = MaterialTheme.typography.titleMedium) }
-            items(filtered) { entry ->
-                HorizontalDivider()
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("${entry.provider} / ${entry.model}", style = MaterialTheme.typography.titleSmall)
-                    val date = Instant.ofEpochMilli(entry.timestampMs).atZone(zone)
-                        .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
-                    Text("$date · ${entry.source.name.lowercase()} · ${entry.status.name.lowercase()} · ${entry.elapsedMs} ms",
-                        style = MaterialTheme.typography.bodySmall)
-                    Text("Input: ${entry.inputTokens?.toString() ?: "unknown"} · Output: ${entry.outputTokens?.toString() ?: "unknown"}",
-                        style = MaterialTheme.typography.bodySmall)
+            } else if (tab == UsageTab.OVERVIEW) {
+                item("overview") {
+                    UsageOverview(filtered, window, zone, onModel = { model = it })
                 }
+            } else {
+                item("log-title") {
+                    Text("${usageNumber(filtered.size)} requests", style = MaterialTheme.typography.titleMedium)
+                }
+                items(filtered) { entry -> RequestLogRow(entry, zone) }
+            }
+            item("retention") {
+                Text("This device keeps up to ${usageNumber(RequestActivityStore.MAX_ENTRIES)} recent requests.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+    if (showDates) {
+        UsageDatePicker(window, today, onDismiss = { showDates = false }) { next ->
+            customStart = next.start.toEpochDay()
+            customEnd = next.end.toEpochDay()
+            range = UsageRange.CUSTOM
+            showDates = false
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun UsageDatePicker(initial: UsageWindow, today: LocalDate, onDismiss: () -> Unit, onApply: (UsageWindow) -> Unit) {
+    val todayMs = today.utcMillis()
+    val state = rememberDateRangePickerState(
+        initialSelectedStartDateMillis = initial.start.utcMillis().takeIf { initial.start.year in 1900..2100 },
+        initialSelectedEndDateMillis = initial.end.utcMillis().takeIf { initial.start.year in 1900..2100 && initial.end.year in 1900..2100 },
+        selectableDates = remember(todayMs) {
+            object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean = utcTimeMillis <= todayMs
+                override fun isSelectableYear(year: Int): Boolean = year <= today.year
+            }
+        }
+    )
+    val start = state.selectedStartDateMillis
+    val end = state.selectedEndDateMillis
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize().safeDrawingPadding(), color = MaterialTheme.colorScheme.background) {
+            Column {
+                PageHeader("Custom dates", onDismiss) {
+                    TextButton(enabled = start != null && end != null && end <= todayMs, onClick = {
+                        if (start != null && end != null) onApply(UsageWindow(start.utcDate(), end.utcDate()))
+                    }) { Text("Apply") }
+                }
+                DateRangePicker(state, modifier = Modifier.weight(1f), title = null)
             }
         }
     }
 }
 
 @Composable
-private fun ActivityFilter(selected: String, options: List<String>, onSelect: (String) -> Unit) {
+private fun <T> UsageFilter(selected: String, options: List<T>, label: (T) -> String, modifier: Modifier, onSelect: (T) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
-    Box {
-        OutlinedButton(onClick = { expanded = true }) { Text(selected, maxLines = 1) }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+    Box(modifier) {
+        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 10.dp)) {
+            Text(selected, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Glyph(GlyphShape.DOWN, MaterialTheme.colorScheme.onSurfaceVariant, 14.dp)
+        }
+        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
             options.forEach { option ->
-                DropdownMenuItem(text = { Text(option) }, onClick = { onSelect(option); expanded = false })
+                DropdownMenuItem(text = { Text(label(option)) }, onClick = { expanded = false; onSelect(option) })
             }
         }
     }
 }
+
+@Composable
+internal fun UsagePanel(content: @Composable () -> Unit) {
+    Surface(
+        Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) { content() }
+    }
+}
+
+@Composable
+private fun RequestLogRow(entry: RequestActivity, zone: ZoneId) {
+    val colors = MaterialTheme.colorScheme
+    val date = entry.localTime(zone).format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT))
+    val status = when (entry.status) {
+        RequestStatus.SUCCESS -> "Completed"
+        RequestStatus.ERROR -> "Failed"
+        RequestStatus.CANCELLED -> "Cancelled"
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(entry.model, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            Text(status, style = MaterialTheme.typography.labelMedium,
+                color = if (entry.status == RequestStatus.ERROR) colors.error else colors.onSurfaceVariant)
+        }
+        Text("${entry.provider} · ${entry.source.label} · $date", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        val input = entry.inputTokens?.let(::usageNumber) ?: "—"
+        val output = entry.outputTokens?.let(::usageNumber) ?: "—"
+        val elapsed = if (entry.elapsedMs < 1000) "${entry.elapsedMs} ms"
+        else String.format(Locale.getDefault(), "%.1f s", entry.elapsedMs / 1000.0)
+        Text("Input $input · Output $output · $elapsed", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+        HorizontalDivider(Modifier.padding(top = 6.dp), color = colors.outlineVariant)
+    }
+}
+
+internal val RequestActivity.modelKey: String get() = "$provider / $model"
+
+private val RequestSource.label: String
+    get() = when (this) {
+        RequestSource.CHAT -> "Chat replies"
+        RequestSource.TITLE -> "Chat titles"
+        RequestSource.TEST -> "Connection tests"
+    }
+
+internal fun UsageWindow.dateLabel(withYear: Boolean = true): String {
+    val formatter = DateTimeFormatter.ofPattern(if (withYear) "MMM d, uuuu" else "MMM d")
+    if (start == end) return start.format(formatter)
+    val startFormatter = if (withYear && start.year == end.year) DateTimeFormatter.ofPattern("MMM d") else formatter
+    return "${start.format(startFormatter)} – ${end.format(formatter)}"
+}
+
+private fun LocalDate.utcMillis(): Long = atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+private fun Long.utcDate(): LocalDate = Instant.ofEpochMilli(this).atOffset(ZoneOffset.UTC).toLocalDate()

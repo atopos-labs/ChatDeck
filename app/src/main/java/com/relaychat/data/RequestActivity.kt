@@ -79,9 +79,15 @@ class RequestActivityStore private constructor(context: Context) {
 }
 
 data class RequestUsage(val requests: Int, val inputTokens: Long, val outputTokens: Long,
-                        val unknownInput: Int, val unknownOutput: Int)
+                        val unknownInput: Int, val unknownOutput: Int) {
+    val reportedTokens: Long get() = addTokenCounts(inputTokens, outputTokens)
+}
 
 fun requestUsage(entries: List<RequestActivity>): RequestUsage = RequestUsage(
-    entries.size, entries.sumOf { it.inputTokens ?: 0L }, entries.sumOf { it.outputTokens ?: 0L },
+    entries.size, entries.fold(0L) { total, entry -> addTokenCounts(total, entry.inputTokens ?: 0L) },
+    entries.fold(0L) { total, entry -> addTokenCounts(total, entry.outputTokens ?: 0L) },
     entries.count { it.inputTokens == null }, entries.count { it.outputTokens == null }
 )
+
+private fun addTokenCounts(left: Long, right: Long): Long =
+    left + right.coerceIn(0, Long.MAX_VALUE - left)
