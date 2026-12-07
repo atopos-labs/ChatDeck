@@ -28,10 +28,10 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 
 ### Message editing and versions
 
-- [ ] **P0** Edit a sent user message and generate a new answer from that point in the conversation.
+- [x] **P0** Edit a sent user message and generate a new answer from that point in the conversation.
 - [ ] Edit an assistant reply, including its reasoning text when available.
 - [x] **P0** Delete individual messages.
-- [ ] **P1** Keep regenerated replies as alternatives and switch between them inline.
+- [x] **P1** Keep regenerated replies as alternatives and switch between them inline.
 
 ### Conversation organization
 
@@ -48,7 +48,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 
 - [x] **P0** Save a separate draft for each conversation and restore it after restart.
 - [ ] Save reusable quick messages and insert them into the composer.
-- [ ] **P1** Generate and regenerate chat titles using an AI model.
+- [x] **P1** Generate and regenerate chat titles using an AI model.
 - [ ] Generate suggested follow-up questions.
 - [ ] Queue messages while a reply is generating.
 - [ ] **P1** Show active background work in a task panel and surface reply progress in Android notifications.
@@ -154,9 +154,9 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 
 ### Usage stats and diagnostics
 
-- [ ] **P1** Show usage totals and trends by date range, model, and source.
-- [ ] **P1** Show per-message token counts, generation speed, and timing when available.
-- [ ] **P1** Provide a request log viewer.
+- [x] **P1** Show usage totals and trends by date range, model, and source.
+- [x] **P1** Show per-message token counts, generation speed, and timing when available.
+- [x] **P1** Provide a request log viewer.
 - [ ] Support a per-app network proxy and custom User-Agent.
 - [ ] Add configurable automatic request retry.
 
