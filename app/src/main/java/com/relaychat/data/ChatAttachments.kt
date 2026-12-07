@@ -22,9 +22,10 @@ data class ChatAttachment(val id: String, val name: String, val mediaType: Strin
 
 data class AttachmentInput(val mediaType: String, val base64: String)
 
-internal class AttachmentStore(private val context: Context) {
-    private val root = File(context.filesDir, "chat-attachments")
-
+internal class AttachmentStore(
+    private val context: Context,
+    private val root: File = File(context.filesDir, "chat-attachments")
+) {
     fun import(uri: Uri): ChatAttachment {
         val resolver = context.contentResolver
         val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {

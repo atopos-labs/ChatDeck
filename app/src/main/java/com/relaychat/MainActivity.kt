@@ -4,6 +4,7 @@ import android.graphics.Color
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -40,9 +41,15 @@ class MainActivity : ComponentActivity() {
                 AppearanceMode.DARK -> true
                 AppearanceMode.SYSTEM -> isSystemInDarkTheme()
             }
+            val privateChatOpen = chatViewModel.privateChat != null
             SideEffect {
                 systemBars.isAppearanceLightStatusBars = !dark
                 systemBars.isAppearanceLightNavigationBars = !dark
+                if (privateChatOpen) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
             }
             RelayTheme(dark) {
                 RelayApp(chatViewModel, appearance, chatAppearance)

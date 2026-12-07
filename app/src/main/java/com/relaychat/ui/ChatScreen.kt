@@ -40,6 +40,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -81,6 +82,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.relaychat.ChatViewModel
 import com.relaychat.LiveReply
+import com.relaychat.PrivateChatSession
+import com.relaychat.data.AttachmentStore
 import com.relaychat.data.AssistantBackground
 import com.relaychat.data.decodeReplyMetadata
 import com.relaychat.network.supportsNativeWebSearch
@@ -98,12 +101,13 @@ import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
 import io.noties.markwon.ext.tables.TablePlugin
 
 @Composable
-fun ChatScreen(
+internal fun ChatScreen(
     model: ChatModel?,
     appearance: ChatAppearance,
     assistantBackground: AssistantBackground?,
     assistantControl: @Composable () -> Unit,
     title: String?,
+    privateSession: PrivateChatSession?,
     loadingChat: Boolean,
     messages: List<Message>,
     alternatives: Map<String, Int>,
@@ -126,10 +130,11 @@ fun ChatScreen(
     onRetry: () -> Unit,
     onSwitchAlternative: (String, Int) -> Unit,
     onNewChat: () -> Unit,
+    onEndPrivateChat: (() -> Unit)?,
     onOpenDrawer: () -> Unit,
     onSettings: () -> Unit,
     onPickModel: () -> Unit,
-    onBranch: (Message) -> Unit,
+    onBranch: ((Message) -> Unit)?,
     onEditPrompt: (String, String) -> Unit,
     onDeleteMessage: (String) -> Unit,
     webSearchEnabled: Boolean = false,
@@ -144,8 +149,8 @@ fun ChatScreen(
     var exportOpen by rememberSaveable(messageChatId) { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
-        ChatHeader(title, busy, onOpenDrawer, onNewChat, onExport =
-            if (!busy && !loadingChat && messages.isNotEmpty()) ({ exportOpen = true }) else null
+        ChatHeader(title, busy, onOpenDrawer, onNewChat, onEndPrivateChat, onExport =
+            if (privateSession == null && !busy && !loadingChat && messages.isNotEmpty()) ({ exportOpen = true }) else null
         )
         ModelControl(model, !busy && !loadingChat) {
             focus.clearFocus()
@@ -185,12 +190,13 @@ fun ChatScreen(
                 loadingChat -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     ReplyDots("Loading chat")
                 }
-                messages.isEmpty() -> Welcome(model != null, hasApiKeys, onSettings)
+                messages.isEmpty() -> Welcome(model != null, hasApiKeys, privateSession != null, onSettings)
                 else -> key(messageChatId) {
                     ConversationThread(
                         messages, searchTargetMessageId, searchJump, liveReply, busy, canReply, onRetry, onBranch,
                         onEdit = { editingId = it.id }, onDelete = { deletingId = it.id }, speech = speech,
-                        appearance = appearance, alternatives = alternatives, onSwitchAlternative = onSwitchAlternative
+                        appearance = appearance, alternatives = alternatives, onSwitchAlternative = onSwitchAlternative,
+                        attachmentStore = privateSession?.attachmentStore
                     )
                 }
             }
@@ -198,6 +204,7 @@ fun ChatScreen(
         Composer(
             draft = draft,
             attachments = attachments,
+            privateSession = privateSession,
             importingAttachment = importingAttachment,
             busy = busy,
             canStop = canStop,
@@ -214,7 +221,7 @@ fun ChatScreen(
             onStop = onStop
         )
     }
-    if (exportOpen && !loadingChat && messages.isNotEmpty()) {
+    if (privateSession == null && exportOpen && !loadingChat && messages.isNotEmpty()) {
         ChatExportDialog(title ?: "Chat", messages.map { it.toExportMessage() }) { exportOpen = false }
     }
     messages.firstOrNull { it.id == editingId }?.let { message ->
@@ -276,6 +283,7 @@ private fun ChatHeader(
     busy: Boolean,
     onOpenDrawer: () -> Unit,
     onNewChat: () -> Unit,
+    onEndPrivateChat: (() -> Unit)?,
     onExport: (() -> Unit)?
 ) {
     val colors = MaterialTheme.colorScheme
@@ -285,6 +293,7 @@ private fun ChatHeader(
             verticalAlignment = Alignment.CenterVertically
         ) {
             GlyphButton(GlyphShape.MENU, "Open chat history", onOpenDrawer)
+            if (onEndPrivateChat != null) Glyph(GlyphShape.LOCK, colors.primary, 18.dp)
             Text(
                 title ?: stringResource(R.string.app_name),
                 Modifier.weight(1f).padding(horizontal = 6.dp).semantics { heading() },
@@ -293,7 +302,8 @@ private fun ChatHeader(
                 overflow = TextOverflow.Ellipsis
             )
             if (onExport != null) GlyphButton(GlyphShape.BACKUP, "Export chat", onExport)
-            if (title != null) GlyphButton(GlyphShape.PLUS, "New chat", onNewChat, enabled = !busy)
+            if (onEndPrivateChat != null) GlyphButton(GlyphShape.CLOSE, "End private chat", onEndPrivateChat)
+            else if (title != null) GlyphButton(GlyphShape.PLUS, "New chat", onNewChat, enabled = !busy)
         }
         HorizontalDivider(color = colors.outlineVariant)
     }
@@ -336,13 +346,25 @@ private fun ModelControl(model: ChatModel?, enabled: Boolean, onClick: () -> Uni
 }
 
 @Composable
-private fun Welcome(hasModel: Boolean, hasApiKeys: Boolean, onSettings: () -> Unit) {
+private fun Welcome(hasModel: Boolean, hasApiKeys: Boolean, privateChat: Boolean, onSettings: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val needsSetup = !hasModel && !hasApiKeys
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 18.dp)
     ) {
-        Text("Start a chat", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
+        Text(
+            if (privateChat) "Start a private chat" else "Start a chat",
+            Modifier.semantics { heading() },
+            style = MaterialTheme.typography.headlineLarge
+        )
+        if (privateChat) {
+            Text(
+                "This chat disappears when you leave it. Your model provider still receives what you send.",
+                Modifier.padding(top = 6.dp, bottom = 8.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.onSurfaceVariant
+            )
+        }
         Spacer(Modifier.height(5.dp))
         Text(
             when {
@@ -370,6 +392,7 @@ private fun Welcome(hasModel: Boolean, hasApiKeys: Boolean, onSettings: () -> Un
 private fun Composer(
     draft: String,
     attachments: List<ChatAttachment>,
+    privateSession: PrivateChatSession?,
     importingAttachment: Boolean,
     busy: Boolean,
     canStop: Boolean,
@@ -403,7 +426,10 @@ private fun Composer(
         if (attachments.isNotEmpty() || importingAttachment) {
             Box(Modifier.padding(horizontal = 17.dp)) {
                 Column {
-                    AttachmentList(attachments, onRemove = onRemoveAttachment.takeIf { !busy && !importingAttachment })
+                    AttachmentList(
+                        attachments, onRemove = onRemoveAttachment.takeIf { !busy && !importingAttachment },
+                        store = privateSession?.attachmentStore
+                    )
                     if (importingAttachment) ReplyDots("Reading attachment")
                 }
             }
@@ -415,7 +441,7 @@ private fun Composer(
             border = BorderStroke(if (focused) 2.dp else 1.dp, if (focused) colors.primary else colors.outline)
         ) {
             Row(Modifier.padding(start = 13.dp, end = 5.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.Bottom) {
-                AttachMenu(canAttach, onAttach)
+                AttachMenu(canAttach, onAttach, privateSession?.cameraDirectory)
                 BasicTextField(
                     value = draft,
                     onValueChange = onDraft,
@@ -425,6 +451,7 @@ private fun Composer(
                         color = colors.onSurface, fontFamily = font, fontSize = (14f * appearance.textScale).sp
                     ),
                     cursorBrush = SolidColor(colors.primary),
+                    keyboardOptions = if (privateSession == null) KeyboardOptions.Default else KeyboardOptions(autoCorrectEnabled = false),
                     maxLines = 5,
                     decorationBox = { field ->
                         Box(Modifier.heightIn(min = 48.dp).padding(end = 8.dp, top = 9.dp, bottom = 9.dp), contentAlignment = Alignment.CenterStart) {
@@ -468,13 +495,14 @@ private fun ConversationThread(
     busy: Boolean,
     canRetry: Boolean,
     onRetry: () -> Unit,
-    onBranch: (Message) -> Unit,
+    onBranch: ((Message) -> Unit)?,
     onEdit: (Message) -> Unit,
     onDelete: (Message) -> Unit,
     speech: ChatSpeechController,
     appearance: ChatAppearance,
     alternatives: Map<String, Int>,
-    onSwitchAlternative: (String, Int) -> Unit
+    onSwitchAlternative: (String, Int) -> Unit,
+    attachmentStore: AttachmentStore?
 ) {
     val targetIndex = remember(messages, searchTargetMessageId) {
         if (searchTargetMessageId == null) -1 else messages.indexOfFirst { it.id == searchTargetMessageId }
@@ -536,7 +564,7 @@ private fun ConversationThread(
                 Column {
                     MessageItem(
                         message, live, !busy, index == messages.lastIndex, canRetryLast,
-                        onRetry, onBranch, onEdit, onDelete, speech, appearance
+                        onRetry, onBranch, onEdit, onDelete, speech, appearance, attachmentStore
                     )
                     val total = alternatives[message.id] ?: 0
                     if (total > 1 && message.status != MessageStatus.STREAMING) {
@@ -567,11 +595,12 @@ private fun MessageItem(
     isLast: Boolean,
     canRetry: Boolean,
     onRetry: () -> Unit,
-    onBranch: (Message) -> Unit,
+    onBranch: ((Message) -> Unit)?,
     onEdit: (Message) -> Unit,
     onDelete: (Message) -> Unit,
     speech: ChatSpeechController,
-    appearance: ChatAppearance
+    appearance: ChatAppearance,
+    attachmentStore: AttachmentStore?
 ) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -584,7 +613,9 @@ private fun MessageItem(
             Text("You", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                 MessageActions(enabled = idle, onEdit = { onEdit(message) }.takeIf { canRetry }, onDelete = { onDelete(message) })
-                GlyphButton(GlyphShape.BRANCH, "Try this prompt with another model", { onBranch(message) }, enabled = idle, tint = colors.primary, iconSize = 17.dp)
+                if (onBranch != null) {
+                    GlyphButton(GlyphShape.BRANCH, "Try this prompt with another model", { onBranch(message) }, enabled = idle, tint = colors.primary, iconSize = 17.dp)
+                }
                 Surface(
                     modifier = Modifier.weight(1f, fill = false),
                     color = colors.primaryContainer,
@@ -598,7 +629,7 @@ private fun MessageItem(
                                 style = MaterialTheme.typography.bodyLarge.copy(fontFamily = font, fontSize = (17f * appearance.textScale).sp)
                             )
                         }
-                        if (files.isNotEmpty()) AttachmentList(files)
+                        if (files.isNotEmpty()) AttachmentList(files, store = attachmentStore)
                     }
                 }
             }
@@ -645,7 +676,7 @@ private fun MessageItem(
                         Text(if (reading) "Stop reading" else "Read aloud")
                     }
                 }
-                ReplyAction(GlyphShape.BRANCH, "Try another model", idle) { onBranch(message) }
+                if (onBranch != null) ReplyAction(GlyphShape.BRANCH, "Try another model", idle) { onBranch(message) }
                 if (isLast) ReplyAction(GlyphShape.RETRY, "Retry", idle && canRetry, onRetry)
                 MessageActions(enabled = idle, onEdit = null, onDelete = { onDelete(message) })
             }

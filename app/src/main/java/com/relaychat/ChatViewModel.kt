@@ -21,6 +21,7 @@ import com.relaychat.data.AttachmentStore
 import com.relaychat.data.AssistantFilter
 import com.relaychat.data.AssistantProfile
 import com.relaychat.data.ChatAttachment
+import com.relaychat.data.ChatDao
 import com.relaychat.data.ChatModel
 import com.relaychat.data.ChatProtocol
 import com.relaychat.data.ChatTurn
@@ -136,6 +137,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         private set
     var sharedInputRevision by mutableStateOf(0)
         private set
+    internal var privateChat by mutableStateOf<PrivateChatSession?>(null)
+        private set
     private var rememberedModel by mutableStateOf<ChatModel?>(null)
     var draftAssistantId by mutableStateOf(savedState.get<String>("draftAssistant"))
         private set
@@ -183,7 +186,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     private var replyJob: Job? = null
     private val drafts = mutableMapOf<String, String>()
     private val attachmentDrafts = mutableMapOf<String, List<ChatAttachment>>()
-    private val sharedInputs = Channel<SharedInput>(capacity = 4)
+    private val sharedInputs = Channel<IncomingShare>(capacity = 4)
     private val _completedReplies = MutableSharedFlow<CompletedReply>(extraBufferCapacity = 1)
     val completedReplies = _completedReplies.asSharedFlow()
     private val modelJobs = mutableMapOf<ProviderProfile, Job>()
@@ -191,6 +194,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     init {
         viewModelScope.launch {
             try {
+                withContext(Dispatchers.IO) { PrivateChatSession.removeAbandonedFiles(application) }
                 database.withTransaction {
                     dao.recoverInterruptedReplies()
                     dao.recoverReplyAlternatives()
@@ -228,27 +232,37 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             }
         }
         viewModelScope.launch {
-            for (input in sharedInputs) {
+            for ((input, privateId) in sharedInputs) {
                 snapshotFlow { ready && !busy && !importingAttachment }.first { it }
-                select(null)
+                val session = privateChat
+                if (session?.id != privateId) continue
+                if (session == null) select(null)
                 sharedInputRevision++
-                val text = input.text
-                if (text != null) {
-                    val combined = if (draft.isBlank()) text else "$draft\n\n$text"
-                    saveDraft(null, combined.take(MAX_PROMPT_CHARS))
+                input.text?.let { text ->
+                    val prior = session?.draft ?: draft
+                    val combined = if (prior.isBlank()) text else "$prior\n\n$text"
+                    updateDraft(combined.take(MAX_PROMPT_CHARS), privateId)
                     if (combined.length > MAX_PROMPT_CHARS) notice = "Shared text exceeded the draft limit."
                 }
-                if (input.uris.isNotEmpty()) importAttachments(null, input.uris)
+                if (input.uris.isNotEmpty()) {
+                    if (session == null) importAttachments(null, input.uris)
+                    else session.scope.launch { importAttachments(null, input.uris, session) }.join()
+                }
             }
         }
     }
 
     internal fun acceptSharedInput(input: SharedInput) {
-        if (sharedInputs.trySend(input).isFailure) notice = "ChatDeck is already importing shared items."
+        if (sharedInputs.trySend(IncomingShare(input, privateChat?.id)).isFailure) {
+            notice = "ChatDeck is already importing shared items."
+        }
     }
 
-    fun updateDraft(value: String) {
-        if (ready && value.length <= MAX_PROMPT_CHARS) saveDraft(selectedId.value, value)
+    internal fun updateDraft(value: String, privateId: String?) {
+        val session = privateChat
+        if (!ready || value.length > MAX_PROMPT_CHARS || privateId != session?.id) return
+        if (session == null) saveDraft(selectedId.value, value)
+        else session.draft = value
     }
 
     private fun saveDraft(chatId: String?, value: String) {
@@ -270,28 +284,34 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     private fun draftName(chatId: String?) = draftPreferencePrefix + (chatId ?: "new")
 
-    fun attach(uri: Uri) {
-        if (!ready || busy || importingAttachment) return
+    internal fun attach(uri: Uri, privateId: String?) {
+        val session = privateChat
+        if (!ready || busy || importingAttachment || privateId != session?.id) return
         val id = selectedId.value
-        viewModelScope.launch { importAttachments(id, listOf(uri)) }
+        (session?.scope ?: viewModelScope).launch { importAttachments(id, listOf(uri), session) }
     }
 
-    private suspend fun importAttachments(id: String?, uris: List<Uri>) {
+    private suspend fun importAttachments(id: String?, uris: List<Uri>, session: PrivateChatSession? = null) {
         val name = attachmentDraftName(id)
+        val store = session?.attachmentStore ?: attachmentStore
         importingAttachment = true
         try {
             for (uri in uris) {
-                if (attachmentDrafts[name].orEmpty().size >= AttachmentStore.MAX_FILES) {
+                val attachments = session?.draftAttachments ?: attachmentDrafts[name].orEmpty()
+                if (attachments.size >= AttachmentStore.MAX_FILES) {
                     notice = "Attach up to ${AttachmentStore.MAX_FILES} files per message."
                     break
                 }
                 try {
-                    val attachment = withContext(Dispatchers.IO) { attachmentStore.import(uri) }
-                    if (id != null && dao.conversation(id) == null) {
-                        withContext(Dispatchers.IO) { attachmentStore.remove(attachment) }
+                    val attachment = withContext(Dispatchers.IO) { store.import(uri) }
+                    if (session != null) {
+                        session.draftAttachments += attachment
+                    } else if (id != null && dao.conversation(id) == null) {
+                        withContext(Dispatchers.IO) { store.remove(attachment) }
                         break
+                    } else {
+                        saveAttachmentDraft(id, attachmentDrafts[name].orEmpty() + attachment)
                     }
-                    saveAttachmentDraft(id, attachmentDrafts[name].orEmpty() + attachment)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: IOException) {
@@ -305,10 +325,14 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         }
     }
 
-    fun removeDraftAttachment(attachment: ChatAttachment) {
-        if (busy || importingAttachment || attachment !in draftAttachments) return
-        saveAttachmentDraft(selectedId.value, draftAttachments - attachment)
-        viewModelScope.launch(Dispatchers.IO) { attachmentStore.remove(attachment) }
+    internal fun removeDraftAttachment(attachment: ChatAttachment, privateId: String?) {
+        val session = privateChat
+        val attachments = session?.draftAttachments ?: draftAttachments
+        if (busy || importingAttachment || privateId != session?.id || attachment !in attachments) return
+        if (session == null) saveAttachmentDraft(selectedId.value, attachments - attachment)
+        else session.draftAttachments = attachments - attachment
+        val store = session?.attachmentStore ?: attachmentStore
+        (session?.scope ?: viewModelScope).launch(Dispatchers.IO) { store.remove(attachment) }
     }
 
     private fun saveAttachmentDraft(chatId: String?, value: List<ChatAttachment>) {
@@ -340,15 +364,40 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         }
     }
 
-    fun openChat(id: String) = select(id)
+    fun openChat(id: String) {
+        endPrivateChat()
+        select(id)
+    }
 
     fun searchMessages(term: String, limit: Int, sort: MessageSearchSort, assistant: AssistantFilter?) =
         dao.searchMessages(term, limit, sort, assistant)
 
     fun newChat() {
+        endPrivateChat()
         selectAssistant(null)
         saveChatOverrides(null, GenerationPreferences())
         select(null)
+    }
+
+    internal fun newPrivateChat() {
+        if (!ready || busy || importingAttachment) return
+        val active = conversations.value.firstOrNull { it.id == selectedId.value }
+        val initialModel = active?.let(::modelFor) ?: draftModel
+        endPrivateChat()
+        privateChat = PrivateChatSession(getApplication(), initialModel)
+    }
+
+    internal fun endPrivateChat() {
+        val session = privateChat ?: return
+        privateChat = null
+        liveReply = null
+        notice = null
+        session.discard()
+    }
+
+    override fun onCleared() {
+        endPrivateChat()
+        super.onCleared()
     }
 
     fun clearNotice() {
@@ -370,8 +419,24 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     private fun storedModel(providerId: String, modelId: String, label: String): ChatModel? =
         providerSettings.provider(providerId)?.let { resolveModel(ChatModel(it, modelId, label)) }
 
+    internal fun modelFor(session: PrivateChatSession): ChatModel? =
+        modelFor(session, assistantFor(session.assistantId))
+
+    private fun modelFor(session: PrivateChatSession, assistant: AssistantProfile?): ChatModel? =
+        if (assistant != null && !session.modelOverride) modelFor(assistant)
+        else session.modelChoice?.let(::resolveModel)
+
     fun selectAssistant(id: String?) {
         if (!ready || busy || (id != null && assistantFor(id)?.archived != false)) return
+        privateChat?.let { session ->
+            session.assistantId = id
+            session.modelOverride = false
+            return
+        }
+        setDraftAssistant(id)
+    }
+
+    private fun setDraftAssistant(id: String?) {
         draftAssistantId = id
         savedState["draftAssistant"] = id
         setDraftModelOverride(null)
@@ -399,11 +464,21 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     internal fun setAssistantArchived(id: String, archived: Boolean) = updateChatSettings {
         dao.setAssistantArchived(id, archived)
-        if (archived && draftAssistantId == id) selectAssistant(null)
+        if (archived) {
+            if (draftAssistantId == id) setDraftAssistant(null)
+            privateChat?.takeIf { it.assistantId == id }?.let {
+                it.assistantId = null
+                it.modelOverride = false
+            }
+        }
     }
 
     internal fun saveChatOverrides(id: String?, overrides: GenerationPreferences) {
         val checked = overrides.validated()
+        privateChat?.let { session ->
+            session.overrides = checked
+            return
+        }
         if (id == null) {
             draftOverrides = checked
             savedState["draftOverrides"] = checked.encode()
@@ -411,6 +486,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     }
 
     internal fun resetAssistantModel(id: String?) {
+        privateChat?.let { session ->
+            session.modelOverride = false
+            return
+        }
         if (id == null) setDraftModelOverride(null)
         else updateChatSettings { dao.resetAssistantModel(id) }
     }
@@ -437,6 +516,11 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     fun selectModel(model: ChatModel) {
         if (busy || !ready || !canUse(model)) return
+        privateChat?.let { session ->
+            session.modelChoice = model
+            session.modelOverride = session.assistantId != null
+            return
+        }
         val id = selectedId.value
         val assigned = if (id == null) draftAssistantId else conversations.value.firstOrNull { it.id == id }?.assistantId
         if (assigned == null) rememberModel(model)
@@ -462,33 +546,47 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     }
 
     fun send() {
-        val originalDraft = draft
+        val session = privateChat
+        val originalDraft = session?.draft ?: draft
         val prompt = originalDraft.trim()
-        val attachments = draftAttachments
+        val attachments = session?.draftAttachments ?: draftAttachments
         if ((!ready || busy || importingAttachment) || (prompt.isEmpty() && attachments.isEmpty())) return
-        val chatId = selectedId.value
-        val model = (if (chatId == null) draftModel else conversations.value.firstOrNull { it.id == chatId }?.let(::modelFor))
-            ?: return
+        val chatId = session?.id ?: selectedId.value
+        val model = when {
+            session != null -> modelFor(session)
+            chatId == null -> draftModel
+            else -> conversations.value.firstOrNull { it.id == chatId }?.let(::modelFor)
+        } ?: return
         if (!canUse(model)) return
-        val assistantId = draftAssistantId
-        val modelOverride = hasDraftModelOverride
-        val overrides = draftOverrides.encode()
-        startReply(onPrepared = {
-            if (drafts[draftName(chatId)] == originalDraft) saveDraft(chatId, "")
-            saveAttachmentDraft(chatId, emptyList())
-            if (chatId == null) {
-                draftAssistantId = null
-                savedState["draftAssistant"] = null
-                setDraftModelOverride(null)
-                saveChatOverrides(null, GenerationPreferences())
+        val assistantId = if (session == null) draftAssistantId else session.assistantId
+        val modelOverride = session?.modelOverride ?: hasDraftModelOverride
+        val overrides = (session?.overrides ?: draftOverrides).encode()
+        startReply(session, onPrepared = {
+            if (session != null) {
+                if (session.draft == originalDraft) session.draft = ""
+                session.draftAttachments = emptyList()
+            } else {
+                if (drafts[draftName(chatId)] == originalDraft) saveDraft(chatId, "")
+                saveAttachmentDraft(chatId, emptyList())
+                if (chatId == null) {
+                    setDraftAssistant(null)
+                    saveChatOverrides(null, GenerationPreferences())
+                }
             }
-        }) {
+        }) { dao ->
             val now = System.currentTimeMillis()
-            val chat = chatId?.let { dao.conversation(it) ?: error("Missing chat") }
-                ?: newConversation(uuid(), titleFrom(prompt.ifEmpty { attachments.first().name }), model, now)
+            val existing = chatId?.let { dao.conversation(it) }
+            check(session != null || chatId == null || existing != null) { "Missing chat" }
+            val chat = existing
+                ?: newConversation(
+                    session?.id ?: uuid(),
+                    if (session == null) titleFrom(prompt.ifEmpty { attachments.first().name }) else "Private chat",
+                    model,
+                    now
+                )
                     .copy(assistantId = assistantId, assistantOverrides = overrides, assistantModelOverride = modelOverride)
                     .also { dao.insert(it) }
-            val settings = replySettings(chat)
+            val settings = replySettings(chat, session)
             val history = dao.messages(chat.id)
             val allAttachments = history.filter { it.role == Role.USER }.flatMap { decodeAttachments(it.attachmentData) } + attachments
             checkAttachments(settings.model, allAttachments)
@@ -507,11 +605,13 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     fun editPrompt(messageId: String, input: String) {
         val prompt = input.trim()
         if (!ready || busy || prompt.isEmpty() || prompt.length > MAX_PROMPT_CHARS) return
-        val id = selectedId.value ?: return
-        if (!canUse(conversations.value.firstOrNull { it.id == id }?.let(::modelFor))) return
-        startReply {
+        val session = privateChat
+        val id = session?.id ?: selectedId.value ?: return
+        val model = if (session == null) conversations.value.firstOrNull { it.id == id }?.let(::modelFor) else modelFor(session)
+        if (!canUse(model)) return
+        startReply(session) { dao ->
             val chat = dao.conversation(id) ?: error("Missing chat")
-            val settings = replySettings(chat)
+            val settings = replySettings(chat, session)
             val history = dao.messages(id)
             val original = history.firstOrNull { it.id == messageId && it.role == Role.USER }
                 ?: error("Missing prompt")
@@ -529,10 +629,13 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     fun deleteMessage(messageId: String) {
         if (!ready || busy) return
-        val id = selectedId.value ?: return
-        viewModelScope.launch {
+        val session = privateChat
+        val id = session?.id ?: selectedId.value ?: return
+        val targetDatabase = session?.database ?: database
+        val dao = targetDatabase.chatDao()
+        (session?.scope ?: viewModelScope).launch {
             try {
-                database.withTransaction {
+                targetDatabase.withTransaction {
                     if (dao.deleteMessage(id, messageId) != 0) dao.touch(id, System.currentTimeMillis())
                 }
             } catch (failure: CancellationException) {
@@ -545,11 +648,13 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     fun retry() {
         if (!ready || busy) return
-        val id = selectedId.value ?: return
-        if (!canUse(conversations.value.firstOrNull { it.id == id }?.let(::modelFor))) return
-        startReply {
+        val session = privateChat
+        val id = session?.id ?: selectedId.value ?: return
+        val model = if (session == null) conversations.value.firstOrNull { it.id == id }?.let(::modelFor) else modelFor(session)
+        if (!canUse(model)) return
+        startReply(session) { dao ->
             val chat = dao.conversation(id) ?: error("Missing chat")
-            val settings = replySettings(chat)
+            val settings = replySettings(chat, session)
             val history = dao.messages(id)
             val last = history.lastOrNull()?.takeIf { it.role == Role.ASSISTANT } ?: error("Missing reply")
             check(history.any { it.role == Role.USER })
@@ -566,10 +671,13 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     fun switchAlternative(messageId: String, offset: Int) {
         if (!ready || busy) return
-        val chatId = selectedId.value ?: return
-        viewModelScope.launch {
+        val session = privateChat
+        val chatId = session?.id ?: selectedId.value ?: return
+        val targetDatabase = session?.database ?: database
+        val dao = targetDatabase.chatDao()
+        (session?.scope ?: viewModelScope).launch {
             try {
-                database.withTransaction {
+                targetDatabase.withTransaction {
                     val current = dao.message(chatId, messageId) ?: return@withTransaction
                     val alternate = dao.replyAlternative(messageId, current.variantOrdinal + offset) ?: return@withTransaction
                     dao.update(current.copy(
@@ -586,8 +694,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     }
 
     fun branch(chatId: String, messageId: String, model: ChatModel) {
-        if (!ready || busy || !canUse(model)) return
-        startReply {
+        if (!ready || busy || privateChat != null || !canUse(model)) return
+        startReply { dao ->
             val source = dao.conversation(chatId) ?: error("Missing chat")
             val history = dao.messages(chatId)
             val chosen = history.indexOfFirst { it.id == messageId }
@@ -615,6 +723,9 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     }
 
     internal fun webSearchFor(chat: Conversation?): Boolean {
+        privateChat?.let { session ->
+            return session.overrides.over(assistantFor(session.assistantId)?.generation ?: GenerationPreferences()).webSearch == true
+        }
         val overrides = if (chat == null) draftOverrides else GenerationPreferences.decode(chat.assistantOverrides)
         val profile = assistantFor(if (chat == null) draftAssistantId else chat.assistantId)
         return overrides.over(profile?.generation ?: GenerationPreferences()).webSearch == true
@@ -622,6 +733,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     fun updateWebSearch(enabled: Boolean) {
         if (busy) return
+        privateChat?.let { session ->
+            saveChatOverrides(null, session.overrides.copy(webSearch = enabled))
+            return
+        }
         val id = selectedId.value
         val chat = if (id == null) null else conversations.value.firstOrNull { it.id == id } ?: return
         val overrides = if (chat == null) draftOverrides else GenerationPreferences.decode(chat.assistantOverrides)
@@ -865,27 +980,33 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     }
 
     private fun startReply(
+        session: PrivateChatSession? = null,
         onPrepared: () -> Unit = {},
-        prepare: suspend () -> PendingReply
+        prepare: suspend (ChatDao) -> PendingReply
     ) {
         busy = true
         val previousId = selectedId.value
         val context = getApplication<Application>()
-        replyJob = viewModelScope.launch {
+        val targetDatabase = session?.database ?: database
+        replyJob = (session?.scope ?: viewModelScope).launch {
             var notifying = false
             try {
-                val reply = database.withTransaction { prepare() }
+                val reply = targetDatabase.withTransaction { prepare(targetDatabase.chatDao()) }
+                if (session != null && session !== privateChat) return@launch
                 onPrepared()
-                if (selectedId.value == previousId) select(reply.chat.id)
-                notifying = ReplyNotificationProgress.start(context)
+                if (session == null) {
+                    if (selectedId.value == previousId) select(reply.chat.id)
+                    notifying = ReplyNotificationProgress.start(context)
+                }
                 canStop = true
-                generate(reply)
+                generate(reply, targetDatabase, session)
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: ChatFailure) {
-                notice = failure.message
+                if (session == null || session === privateChat) notice = failure.message
             } catch (_: Exception) {
-                notice = "$appName couldn’t save this chat. Try again."
+                if (session == null) notice = "$appName couldn’t save this chat. Try again."
+                else if (session === privateChat) notice = "$appName couldn’t start the private reply. Try again."
             } finally {
                 if (notifying) ReplyNotificationProgress.stop(context)
                 canStop = false
@@ -895,7 +1016,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         }
     }
 
-    private suspend fun generate(reply: PendingReply) {
+    private suspend fun generate(reply: PendingReply, targetDatabase: ChatDatabase, session: PrivateChatSession?) {
+        val dao = targetDatabase.chatDao()
         val progress = ReplyProgress()
         var status = MessageStatus.STOPPED
         var error: String? = null
@@ -903,21 +1025,22 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         try {
             val model = reply.settings.model
             val connection = providerSettings.connection(model.provider)
-            val turns = withContext(Dispatchers.IO) { requestTurns(model, reply.history) }
+            val store = session?.attachmentStore ?: attachmentStore
+            val turns = withContext(Dispatchers.IO) { requestTurns(model, reply.history, store) }
             val search = reply.settings.generation.webSearch == true && model.supportsNativeWebSearch()
             val generation = reply.settings.generation.copy(webSearch = search)
             val options = (connection.options ?: ChatRequestOptions()).withGeneration(generation)
             progress.startedAt = SystemClock.elapsedRealtime()
             api.streamEvents(model, connection.key, turns, options).collect { event ->
                 val now = SystemClock.elapsedRealtime()
-                if (event is ChatStreamEvent.TextDelta && progress.content.isEmpty()) {
+                if (session == null && event is ChatStreamEvent.TextDelta && progress.content.isEmpty()) {
                     ReplyNotificationProgress.update(getApplication<Application>())
                 }
                 progress.consume(event, now)
                 val text = progress.content.toString()
                 val metadata = progress.metadata(now)
                 liveReply = LiveReply(reply.message.id, text, metadata)
-                if (now - savedAt >= 500) {
+                if (session == null && now - savedAt >= 500) {
                     dao.update(reply.message.copy(text = text, replyMetadata = metadata.encode()))
                     savedAt = now
                 }
@@ -937,21 +1060,23 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             withContext(NonCancellable) {
                 val text = progress.content.toString()
                 val completed = reply.message.copy(text = text, status = status, error = error, replyMetadata = metadata)
-                database.withTransaction {
+                targetDatabase.withTransaction {
                     dao.update(completed)
                     if (completed.variantOrdinal > 0) dao.saveAlternative(completed.toAlternative())
                 }
-                if (status == MessageStatus.COMPLETE && text.isNotBlank()) {
+                if (session == null && status == MessageStatus.COMPLETE && text.isNotBlank()) {
                     _completedReplies.tryEmit(CompletedReply(reply.chat.id, reply.message.id, text))
                 }
             }
-            progress.startedAt?.let { started ->
-                val outcome = when (status) {
-                    MessageStatus.COMPLETE -> RequestStatus.SUCCESS
-                    MessageStatus.STOPPED -> RequestStatus.CANCELLED
-                    else -> RequestStatus.ERROR
+            if (session == null) {
+                progress.startedAt?.let { started ->
+                    val outcome = when (status) {
+                        MessageStatus.COMPLETE -> RequestStatus.SUCCESS
+                        MessageStatus.STOPPED -> RequestStatus.CANCELLED
+                        else -> RequestStatus.ERROR
+                    }
+                    recordRequest(reply.settings.model, RequestSource.CHAT, outcome, started, details.usage)
                 }
-                recordRequest(reply.settings.model, RequestSource.CHAT, outcome, started, details.usage)
             }
         }
     }
@@ -965,7 +1090,9 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         withContext(NonCancellable + Dispatchers.IO) { runCatching { requestActivity.record(entry) } }
     }
 
-    private fun requestTurns(model: ChatModel, history: List<Message>): List<ChatTurn> {
+    private fun requestTurns(
+        model: ChatModel, history: List<Message>, store: AttachmentStore = attachmentStore
+    ): List<ChatTurn> {
         val messages = history.filter { it.role == Role.USER || it.status == MessageStatus.COMPLETE }
             .dropWhile { it.role == Role.ASSISTANT }
         val attachments = messages.map { decodeAttachments(it.attachmentData) }
@@ -977,10 +1104,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     for (file in files.filter { it.isText }) {
                         if (isNotEmpty()) append("\n\n")
                         append("Attached document: ").append(file.name).append('\n')
-                        append(attachmentStore.previewText(file, AttachmentStore.TEXT_LIMIT))
+                        append(store.previewText(file, AttachmentStore.TEXT_LIMIT))
                     }
                 }
-                ChatTurn(message.role, content, files.filterNot { it.isText }.map(attachmentStore::input))
+                ChatTurn(message.role, content, files.filterNot { it.isText }.map(store::input))
             } catch (_: IOException) {
                 throw ChatFailure("An attachment is missing or unreadable. Reattach it and try again.")
             }
@@ -1060,11 +1187,12 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     private fun uuid() = UUID.randomUUID().toString()
 
-    private suspend fun replySettings(chat: Conversation): ReplySettings {
-        val assistant = chat.assistantId?.let { dao.assistant(it) }
-        val model = modelFor(chat, assistant)
+    private suspend fun replySettings(chat: Conversation, session: PrivateChatSession? = null): ReplySettings {
+        val assistantId = if (session == null) chat.assistantId else session.assistantId
+        val assistant = assistantId?.let { dao.assistant(it) }
+        val model = if (session == null) modelFor(chat, assistant) else modelFor(session, assistant)
         check(model != null && canUse(model))
-        val generation = GenerationPreferences.decode(chat.assistantOverrides)
+        val generation = (session?.overrides ?: GenerationPreferences.decode(chat.assistantOverrides))
             .over(assistant?.generation ?: GenerationPreferences())
         val contextLimit = model.settings.contextTokens
         val outputLimit = generation.maxOutputTokens
@@ -1078,6 +1206,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     private data class PendingReply(
         val chat: Conversation, val history: List<Message>, val message: Message, val settings: ReplySettings
     )
+    private data class IncomingShare(val input: SharedInput, val privateChatId: String?)
 
     companion object {
         const val MAX_PROMPT_CHARS = 32_000

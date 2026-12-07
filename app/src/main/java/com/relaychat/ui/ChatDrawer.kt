@@ -23,6 +23,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -76,6 +77,7 @@ fun ChatDrawer(
     onClose: () -> Unit,
     onSettings: () -> Unit,
     onNewChat: () -> Unit,
+    onNewPrivateChat: (() -> Unit)?,
     onOpen: (String) -> Unit,
     onOpenMessage: (String, String) -> Unit,
     onRename: (String, String) -> Unit,
@@ -159,6 +161,14 @@ fun ChatDrawer(
                 shape = RoundedCornerShape(11.dp)
             ) {
                 ActionLabel(GlyphShape.PLUS, "New chat")
+            }
+            OutlinedButton(
+                onClick = { focus.clearFocus(); onNewPrivateChat?.invoke() },
+                enabled = onNewPrivateChat != null,
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp).heightIn(min = 48.dp),
+                shape = RoundedCornerShape(11.dp)
+            ) {
+                ActionLabel(GlyphShape.LOCK, "New private chat")
             }
             OutlinedTextField(
                 value = search,

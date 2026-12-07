@@ -37,15 +37,16 @@ import com.relaychat.data.AttachmentStore
 import com.relaychat.data.ChatAttachment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.IOException
 
 @Composable
-internal fun AttachMenu(enabled: Boolean, onAttach: (Uri) -> Unit) {
+internal fun AttachMenu(enabled: Boolean, onAttach: (Uri) -> Unit, cameraDirectory: File? = null) {
     var menuOpen by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(onAttach) }
     val photo = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { it?.let(onAttach) }
-    CameraCapture(onAttach, onError = { error = it }) { launchCamera ->
+    CameraCapture(onAttach, onError = { error = it }, captureDirectory = cameraDirectory) { launchCamera ->
         Box {
             GlyphButton(GlyphShape.PLUS, "Add attachment", { menuOpen = true }, enabled = enabled)
             DropdownMenu(expanded = menuOpen && enabled, onDismissRequest = { menuOpen = false }) {
@@ -84,7 +85,8 @@ internal fun AttachMenu(enabled: Boolean, onAttach: (Uri) -> Unit) {
 @Composable
 internal fun AttachmentList(
     attachments: List<ChatAttachment>,
-    onRemove: ((ChatAttachment) -> Unit)? = null
+    onRemove: ((ChatAttachment) -> Unit)? = null,
+    store: AttachmentStore? = null
 ) {
     var selected by remember { mutableStateOf<ChatAttachment?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -99,19 +101,19 @@ internal fun AttachmentList(
             }
         }
     }
-    selected?.takeIf { it in attachments }?.let { AttachmentDialog(it) { selected = null } }
+    selected?.takeIf { it in attachments }?.let { AttachmentDialog(it, store) { selected = null } }
 }
 
 @Composable
-private fun AttachmentDialog(attachment: ChatAttachment, onDismiss: () -> Unit) {
+private fun AttachmentDialog(attachment: ChatAttachment, store: AttachmentStore?, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val preview by produceState<Preview?>(null, attachment) {
+    val preview by produceState<Preview?>(null, attachment, store) {
         value = withContext(Dispatchers.IO) {
-            val store = AttachmentStore(context.applicationContext)
+            val files = store ?: AttachmentStore(context.applicationContext)
             try {
                 when {
-                    attachment.isImage -> store.previewImage(attachment)?.let { Preview.Photo(it) } ?: Preview.Unavailable
-                    attachment.isText -> Preview.TextContent(store.previewText(attachment, 12_000))
+                    attachment.isImage -> files.previewImage(attachment)?.let { Preview.Photo(it) } ?: Preview.Unavailable
+                    attachment.isText -> Preview.TextContent(files.previewText(attachment, 12_000))
                     else -> Preview.Metadata
                 }
             } catch (_: IOException) {

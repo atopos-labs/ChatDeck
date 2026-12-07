@@ -45,9 +45,11 @@ class CameraFileProvider : FileProvider()
 internal fun CameraCapture(
     onAttach: (Uri) -> Unit,
     onError: (String) -> Unit,
+    captureDirectory: File? = null,
     content: @Composable (launchCamera: () -> Unit) -> Unit
 ) {
     val context = LocalContext.current
+    val directory = captureDirectory ?: File(context.cacheDir, "camera")
     val scope = rememberCoroutineScope()
     var pendingPath by rememberSaveable { mutableStateOf<String?>(null) }
     var cropPath by rememberSaveable { mutableStateOf<String?>(null) }
@@ -65,9 +67,10 @@ internal fun CameraCapture(
     }
     content {
         try {
-            val directory = File(context.cacheDir, "camera").apply { mkdirs() }
-            // Outputs may still be importing; only remove files older than one day.
-            directory.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 86_400_000L }?.forEach { it.delete() }
+            directory.mkdirs()
+            // Outputs may still be importing; only remove old capture files.
+            directory.listFiles()?.filter { it.isFile && System.currentTimeMillis() - it.lastModified() > 86_400_000L }
+                ?.forEach { it.delete() }
             val file = File(directory, "capture-${UUID.randomUUID()}.jpg")
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.camera", file)
             pendingPath = file.path
@@ -112,7 +115,7 @@ internal fun CameraCapture(
                     scope.launch {
                         val result = withContext(Dispatchers.IO) {
                             runCatching {
-                                val output = File(File(context.cacheDir, "camera"), "crop-${UUID.randomUUID()}.jpg")
+                                val output = File(directory, "crop-${UUID.randomUUID()}.jpg")
                                 try {
                                     output.outputStream().use { if (!cropPhoto(image, chosenRatio).compress(Bitmap.CompressFormat.JPEG, 90, it)) throw IOException("Could not save photo") }
                                     FileProvider.getUriForFile(context, "${context.packageName}.camera", output)

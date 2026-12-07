@@ -39,12 +39,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -76,20 +80,37 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
     val conversations by viewModel.conversations.collectAsStateWithLifecycle()
     val assistants by viewModel.assistants.collectAsStateWithLifecycle()
     val selectedId by viewModel.selectedId.collectAsStateWithLifecycle()
-    val transcript by viewModel.transcript.collectAsStateWithLifecycle()
-    val chat = conversations.firstOrNull { it.id == selectedId }
-    val assistantId = if (selectedId == null) viewModel.draftAssistantId else chat?.assistantId
+    val savedTranscript by viewModel.transcript.collectAsStateWithLifecycle()
+    val privateSession = viewModel.privateChat
+    val chat = if (privateSession == null) conversations.firstOrNull { it.id == selectedId } else null
+    val transcript = if (privateSession == null) savedTranscript.takeIf { it.chatId == selectedId }
+    else key(privateSession.id) { privateSession.transcript.collectAsStateWithLifecycle().value }
+    val assistantId = when {
+        privateSession != null -> privateSession.assistantId
+        selectedId == null -> viewModel.draftAssistantId
+        else -> chat?.assistantId
+    }
     val assistant = assistants.firstOrNull { it.id == assistantId }
-    val model = if (selectedId == null) viewModel.draftModel else chat?.let(viewModel::modelFor)
+    val model = when {
+        privateSession != null -> viewModel.modelFor(privateSession)
+        selectedId == null -> viewModel.draftModel
+        else -> chat?.let(viewModel::modelFor)
+    }
     var screen by rememberSaveable { mutableStateOf(Screen.CHAT) }
     var keysFrom by rememberSaveable { mutableStateOf(Screen.CHAT) }
     var branchMessageId by rememberSaveable { mutableStateOf<String?>(null) }
     var searchTargetMessageId by rememberSaveable { mutableStateOf<String?>(null) }
     var searchJump by rememberSaveable { mutableIntStateOf(0) }
-    var chatSettingsOpen by rememberSaveable(selectedId) { mutableStateOf(false) }
+    var savedSettingsOpen by rememberSaveable(selectedId) { mutableStateOf(false) }
+    var privateSettingsOpen by remember(privateSession?.id) { mutableStateOf(false) }
+    val chatSettingsOpen = if (privateSession == null) savedSettingsOpen else privateSettingsOpen
+    val showChatSettings: (Boolean) -> Unit = { open ->
+        if (privateSession == null) savedSettingsOpen = open else privateSettingsOpen = open
+    }
     var assistantsFrom by rememberSaveable { mutableStateOf(Screen.CHAT) }
     val pageState = rememberSaveableStateHolder()
     val drawer = rememberDrawerState(DrawerValue.Closed)
+    val drawerVisible = drawer.isOpen || drawer.targetValue == DrawerValue.Open
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     val snackbars = remember { SnackbarHostState() }
@@ -113,10 +134,11 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
             viewModel.clearNotice()
         }
     }
+    LaunchedEffect(privateSession?.id) { speech.stop() }
     LaunchedEffect(viewModel, speech, lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             viewModel.completedReplies.collect { reply ->
-                if (speech.autoRead && reply.chatId == viewModel.selectedId.value) {
+                if (speech.autoRead && viewModel.privateChat == null && reply.chatId == viewModel.selectedId.value) {
                     speech.speak(reply.messageId, reply.text)
                 }
             }
@@ -157,23 +179,30 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
         viewModel.newChat()
         screen = Screen.CHAT
     }
+    val endPrivateChat = {
+        focus.clearFocus()
+        viewModel.endPrivateChat()
+        screen = Screen.CHAT
+    }
     val closeDrawer: () -> Unit = {
         focus.clearFocus()
         scope.launch { drawer.close() }
     }
-    BackHandler(screen != Screen.CHAT, closePage)
+    BackHandler(screen != Screen.CHAT || (privateSession != null && !drawerVisible)) {
+        if (screen == Screen.CHAT) endPrivateChat() else closePage()
+    }
 
     RelayLayout(
         drawer = drawer,
         gesturesEnabled = screen == Screen.CHAT && drawer.isOpen,
         snackbars = snackbars,
         drawerContent = {
-            if (screen == Screen.CHAT && (drawer.isOpen || drawer.targetValue == DrawerValue.Open)) {
-                pageState.SaveableStateProvider("chat-drawer") {
+            if (screen == Screen.CHAT && drawerVisible) {
+                ChatPageState(pageState, "chat-drawer", privateSession?.id) {
                     ChatDrawer(
                         conversations = conversations,
                         assistants = assistants,
-                        activeId = selectedId,
+                        activeId = if (privateSession == null) selectedId else null,
                         busy = viewModel.busy,
                         generatingTitleFor = viewModel.generatingTitleFor,
                         searchMessages = viewModel::searchMessages,
@@ -185,6 +214,12 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                             }
                         },
                         onNewChat = { newChat(); closeDrawer() },
+                        onNewPrivateChat = ({
+                            searchTargetMessageId = null
+                            savedSettingsOpen = false
+                            viewModel.newPrivateChat()
+                            closeDrawer()
+                        }).takeIf { viewModel.ready && !viewModel.busy && !viewModel.importingAttachment },
                         onOpen = { openChat(it, null); closeDrawer() },
                         onOpenMessage = { chatId, messageId ->
                             openChat(chatId, messageId)
@@ -201,7 +236,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
         }
     ) {
         when (screen) {
-            Screen.CHAT -> pageState.SaveableStateProvider(Screen.CHAT.name) {
+            Screen.CHAT -> ChatPageState(pageState, Screen.CHAT.name, privateSession?.id) {
                 ChatScreen(
                     model = model,
                     appearance = chatAppearance.value,
@@ -210,43 +245,45 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                         AssistantControl(
                             assistant = assistant,
                             choices = assistants,
-                            canAssign = selectedId == null,
-                            enabled = viewModel.ready && !viewModel.busy && (selectedId == null || chat != null),
+                            canAssign = if (privateSession == null) selectedId == null else transcript?.messages.isNullOrEmpty(),
+                            enabled = viewModel.ready && !viewModel.busy && (privateSession != null || selectedId == null || chat != null),
                             onAssign = viewModel::selectAssistant,
                             onManage = openAssistants,
-                            onSettings = { chatSettingsOpen = true }
+                            onSettings = { showChatSettings(true) }
                         )
                     },
-                    title = chat?.title,
-                    loadingChat = !viewModel.ready || (selectedId != null && transcript.chatId != selectedId),
-                    messages = if (transcript.chatId == selectedId) transcript.messages else emptyList(),
-                    alternatives = if (transcript.chatId == selectedId) transcript.alternatives else emptyMap(),
+                    title = if (privateSession == null) chat?.title else "Private chat",
+                    privateSession = privateSession,
+                    loadingChat = !viewModel.ready || transcript == null,
+                    messages = transcript?.messages.orEmpty(),
+                    alternatives = transcript?.alternatives.orEmpty(),
                     searchTargetMessageId = searchTargetMessageId,
                     searchJump = searchJump,
                     liveReply = viewModel.liveReply,
-                    draft = viewModel.draft,
-                    attachments = viewModel.draftAttachments,
+                    draft = privateSession?.draft ?: viewModel.draft,
+                    attachments = privateSession?.draftAttachments ?: viewModel.draftAttachments,
                     importingAttachment = viewModel.importingAttachment,
                     busy = viewModel.busy,
                     canStop = viewModel.canStop,
                     hasApiKeys = viewModel.configured.isNotEmpty(),
                     needsKey = model != null && model.provider !in viewModel.configured,
                     speech = speech,
-                    onDraft = viewModel::updateDraft,
-                    onAttach = viewModel::attach,
-                    onRemoveAttachment = viewModel::removeDraftAttachment,
+                    onDraft = { viewModel.updateDraft(it, privateSession?.id) },
+                    onAttach = { viewModel.attach(it, privateSession?.id) },
+                    onRemoveAttachment = { viewModel.removeDraftAttachment(it, privateSession?.id) },
                     onSend = viewModel::send,
                     onStop = viewModel::stop,
                     onRetry = viewModel::retry,
                     onSwitchAlternative = viewModel::switchAlternative,
                     onNewChat = newChat,
+                    onEndPrivateChat = endPrivateChat.takeIf { privateSession != null },
                     onOpenDrawer = {
                         focus.clearFocus()
                         scope.launch { drawer.open() }
                     },
                     onSettings = openKeys,
                     onPickModel = { openPicker(null) },
-                    onBranch = { openPicker(it.id) },
+                    onBranch = if (privateSession == null) ({ openPicker(it.id) }) else null,
                     onEditPrompt = viewModel::editPrompt,
                     onDeleteMessage = viewModel::deleteMessage,
                     webSearchEnabled = viewModel.webSearchFor(chat),
@@ -294,7 +331,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
             Screen.BACKUP -> pageState.SaveableStateProvider(Screen.BACKUP.name) {
                 BackupScreen(onBack = closePage)
             }
-            Screen.MODEL_PICKER -> pageState.SaveableStateProvider(Screen.MODEL_PICKER.name) {
+            Screen.MODEL_PICKER -> ChatPageState(pageState, Screen.MODEL_PICKER.name, privateSession?.id) {
                 ModelPicker(
                     viewModel = viewModel,
                     selected = model,
@@ -316,18 +353,35 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
         }
     }
     if (screen == Screen.CHAT && chatSettingsOpen) {
-        ChatSettingsDialog(
-            overrides = if (selectedId == null) viewModel.draftOverrides else GenerationPreferences.decode(chat?.assistantOverrides),
-            assistant = assistant,
-            modelOverride = chat?.assistantModelOverride ?: viewModel.hasDraftModelOverride,
-            onResetModel = { viewModel.resetAssistantModel(selectedId) },
-            onDismiss = { chatSettingsOpen = false },
-            onSave = { overrides ->
-                viewModel.saveChatOverrides(selectedId, overrides)
-                chatSettingsOpen = false
-            }
-        )
+        PrivateComposition(privateSession?.id) {
+            ChatSettingsDialog(
+                overrides = privateSession?.overrides ?: if (selectedId == null) viewModel.draftOverrides
+                else GenerationPreferences.decode(chat?.assistantOverrides),
+                assistant = assistant,
+                modelOverride = privateSession?.modelOverride ?: chat?.assistantModelOverride ?: viewModel.hasDraftModelOverride,
+                onResetModel = { viewModel.resetAssistantModel(selectedId) },
+                onDismiss = { showChatSettings(false) },
+                onSave = { overrides ->
+                    viewModel.saveChatOverrides(selectedId, overrides)
+                    showChatSettings(false)
+                }
+            )
+        }
     }
+}
+
+@Composable
+private fun ChatPageState(
+    state: SaveableStateHolder, page: String, privateId: String?, content: @Composable () -> Unit
+) {
+    if (privateId == null) state.SaveableStateProvider(page, content)
+    else PrivateComposition(privateId, content)
+}
+
+@Composable
+private fun PrivateComposition(privateId: String?, content: @Composable () -> Unit) {
+    if (privateId == null) content()
+    else key(privateId) { CompositionLocalProvider(LocalSaveableStateRegistry provides null, content = content) }
 }
 
 @Composable

@@ -176,6 +176,10 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 - [ ] Translate selected text through Android's text action menu.
 - [ ] Add Android app shortcuts for translation and media creation.
 
+## ChatDeck additions
+
+- [x] Start a private chat that keeps its messages, drafts, and attachments out of saved history, search, and backups, and skips request logging.
+
 ## Reference material
 
 - [RikkaHub 3.3.4 source](https://github.com/rikkahub/rikkahub/tree/3.3.4)
