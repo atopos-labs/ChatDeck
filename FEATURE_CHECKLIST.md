@@ -35,7 +35,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 
 ### Conversation organization
 
-- [ ] **P1** Create, rename, and delete chat folders, and move chats between them.
+- [x] **P1** Create, rename, and delete chat folders, and move chats between them.
 - [ ] Move a chat to a different assistant.
 - [ ] Sort conversations by creation time or latest activity.
 - [x] **P1** Select and delete multiple conversations at once.
@@ -61,8 +61,8 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 - [ ] Render Mermaid diagrams.
 - [ ] Show color swatches for supported color values and highlight quotations in replies.
 - [ ] Open a message in a WebView preview.
-- [ ] **P1** Export an entire chat or selected messages as Markdown or an image.
-- [ ] **P1** Save or share exports, with options to include timestamps and reasoning.
+- [x] **P1** Export an entire chat or selected messages as Markdown or an image.
+- [x] **P1** Save or share exports, with options to include timestamps and reasoning.
 
 ### Media creation and translation
 
