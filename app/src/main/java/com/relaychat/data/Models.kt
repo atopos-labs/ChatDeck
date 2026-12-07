@@ -174,4 +174,4 @@ enum class Role { USER, ASSISTANT }
 
 enum class MessageStatus { COMPLETE, STREAMING, STOPPED, FAILED }
 
-data class ChatTurn(val role: Role, val text: String)
+data class ChatTurn(val role: Role, val text: String, val attachments: List<AttachmentInput> = emptyList())

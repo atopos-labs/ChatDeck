@@ -1,6 +1,7 @@
 package com.relaychat
 
 import com.relaychat.data.ChatModel
+import com.relaychat.data.AttachmentInput
 import com.relaychat.data.ChatTurn
 import com.relaychat.data.Provider
 import com.relaychat.data.Role
@@ -79,6 +80,41 @@ class ChatApiTest {
         val messages = JSONObject(request.body.readUtf8()).getJSONArray("messages")
         assertEquals(1, messages.length())
         assertEquals("Hello\n\nAgain", messages.getJSONObject(0).getString("content"))
+    }
+
+    @Test
+    fun attachmentInputsAreSerializedForEachProviderProtocol() = runBlocking {
+        val image = AttachmentInput("image/png", "aW1hZ2U=")
+        val turns = prompt + ChatTurn(Role.USER, "", listOf(image))
+        val models = listOf(
+            ChatModel(Provider.OPENAI, "gpt-4.1-mini", "GPT"),
+            ChatModel(Provider.ANTHROPIC, "claude-sonnet-4-6", "Claude"),
+            ChatModel(Provider.GEMINI, "gemini-2.5-flash", "Gemini"),
+            ChatModel(Provider.NANOGPT, "vision-test", "Vision")
+        )
+        val endpoint = server.url("/v1/")
+        val api = ChatApi(endpoints = models.associate { it.provider to endpoint })
+        val completions = listOf(
+            """{"type":"response.output_text.delta","delta":"OK"}""" to """{"type":"response.completed"}""",
+            """{"type":"content_block_delta","delta":{"type":"text_delta","text":"OK"}}""" to """{"type":"message_stop"}""",
+            """{"candidates":[{"content":{"parts":[{"text":"OK"}]}}]}""" to """{"candidates":[{"finishReason":"STOP"}]}""",
+            """{"choices":[{"delta":{"content":"OK"}}]}""" to "[DONE]"
+        )
+        val bodies = models.zip(completions) { model, (delta, done) ->
+            events("data: $delta\n\n", "data: $done\n\n")
+            assertEquals(listOf("OK"), api.stream(model, "test-key", turns).toList())
+            JSONObject(server.takeRequest().body.readUtf8())
+        }
+        val responses = bodies[0].getJSONArray("input").getJSONObject(0).getJSONArray("content")
+        assertEquals("Hello", responses.getJSONObject(0).getString("text"))
+        assertEquals("input_image", responses.getJSONObject(1).getString("type"))
+        assertEquals("data:image/png;base64,aW1hZ2U=", responses.getJSONObject(1).getString("image_url"))
+        val messages = bodies[1].getJSONArray("messages").getJSONObject(0).getJSONArray("content")
+        assertEquals("image/png", messages.getJSONObject(1).getJSONObject("source").getString("media_type"))
+        val gemini = bodies[2].getJSONArray("contents").getJSONObject(0).getJSONArray("parts")
+        assertEquals("aW1hZ2U=", gemini.getJSONObject(1).getJSONObject("inline_data").getString("data"))
+        val compatible = bodies[3].getJSONArray("messages").getJSONObject(0).getJSONArray("content")
+        assertEquals("data:image/png;base64,aW1hZ2U=", compatible.getJSONObject(1).getJSONObject("image_url").getString("url"))
     }
 
     @Test

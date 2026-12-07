@@ -1,0 +1,170 @@
+package com.relaychat.data
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.io.InputStreamReader
+import java.nio.charset.CodingErrorAction
+import java.util.Base64
+import java.util.UUID
+
+data class ChatAttachment(val id: String, val name: String, val mediaType: String, val size: Long) {
+    val isImage: Boolean get() = mediaType.startsWith("image/")
+    val isText: Boolean get() = mediaType == "text/plain"
+}
+
+data class AttachmentInput(val mediaType: String, val base64: String)
+
+internal class AttachmentStore(private val context: Context) {
+    private val root = File(context.filesDir, "chat-attachments")
+
+    fun import(uri: Uri): ChatAttachment {
+        val resolver = context.contentResolver
+        val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }?.filterNot(Char::isISOControl)?.trim()?.take(160)?.takeIf(String::isNotEmpty) ?: "Attachment"
+        val declaredType = resolver.getType(uri).orEmpty().substringBefore(';').lowercase()
+        if (!root.isDirectory && !root.mkdirs()) throw IOException("Could not open attachment storage.")
+        val id = UUID.randomUUID().toString()
+        val destination = file(id)
+        var keep = false
+        try {
+            val max = if (declaredType.startsWith("audio/") || declaredType.startsWith("video/")) MEDIA_LIMIT else FILE_LIMIT
+            val source = resolver.openInputStream(uri) ?: throw IOException("Could not open $name.")
+            val bytes = source.use { input ->
+                destination.outputStream().use { output ->
+                    val buffer = ByteArray(32 * 1024)
+                    var size = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        size += read
+                        if (size > max) throw IOException("$name exceeds the ${max / MIB} MB attachment limit.")
+                        output.write(buffer, 0, read)
+                    }
+                    size
+                }
+            }
+            if (bytes == 0L) throw IOException("$name is empty.")
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(destination.path, bounds)
+            val detectedType = bounds.outMimeType.orEmpty()
+            if (detectedType in imageTypes && (bounds.outWidth > MAX_IMAGE_SIDE || bounds.outHeight > MAX_IMAGE_SIDE)) {
+                throw IOException("$name exceeds the ${MAX_IMAGE_SIDE}px image dimension limit.")
+            }
+            val mediaType = when {
+                detectedType in imageTypes -> detectedType
+                declaredType in geminiMediaTypes -> declaredType
+                else -> {
+                    val text = extractText(destination, name, declaredType)
+                    destination.writeText(text)
+                    "text/plain"
+                }
+            }
+            keep = true
+            return ChatAttachment(id, name, mediaType, destination.length())
+        } finally {
+            if (!keep) destination.delete()
+        }
+    }
+
+    fun remove(attachment: ChatAttachment) {
+        file(attachment.id).delete()
+    }
+
+    fun previewText(attachment: ChatAttachment, limit: Int): String =
+        file(attachment.id).reader(Charsets.UTF_8).use { reader ->
+            val buffer = CharArray(limit)
+            var count = 0
+            while (count < buffer.size) {
+                val read = reader.read(buffer, count, buffer.size - count)
+                if (read < 0) break
+                count += read
+            }
+            String(buffer, 0, count)
+        }
+
+    fun previewImage(attachment: ChatAttachment): Bitmap? {
+        val source = file(attachment.id)
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(source.path, options)
+        if (options.outWidth < 1 || options.outHeight < 1) return null
+        var sample = 1
+        val largestSide = maxOf(options.outWidth, options.outHeight)
+        while (largestSide / sample > 720) sample *= 2
+        return BitmapFactory.decodeFile(source.path, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+
+    fun input(attachment: ChatAttachment): AttachmentInput = AttachmentInput(
+        attachment.mediaType,
+        Base64.getEncoder().encodeToString(file(attachment.id).readBytes())
+    )
+
+    fun file(id: String): File {
+        require(UUID.fromString(id).toString() == id) { "Invalid attachment ID" }
+        return File(root, id)
+    }
+
+    private fun extractText(file: File, name: String, mime: String): String {
+        val extension = name.substringAfterLast('.', "").lowercase()
+        if (extension in textExtensions || mime.startsWith("text/") || mime in setOf("application/json", "application/xml")) {
+            val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+            val text = try {
+                InputStreamReader(file.inputStream(), decoder).use { reader ->
+                    val buffer = CharArray(TEXT_LIMIT + 1)
+                    var offset = 0
+                    while (offset < buffer.size) {
+                        val read = reader.read(buffer, offset, buffer.size - offset)
+                        if (read < 0) break
+                        offset += read
+                    }
+                    if (offset > TEXT_LIMIT) throw IOException("$name exceeds the $TEXT_LIMIT character limit.")
+                    String(buffer, 0, offset).removePrefix("\uFEFF")
+                }
+            } catch (_: java.nio.charset.CharacterCodingException) {
+                throw IOException("$name is not UTF-8 text.")
+            }
+            if (text.isBlank() || '\u0000' in text) throw IOException("$name does not contain readable text.")
+            return text
+        }
+        if (mime == "application/pdf" || extension == "pdf") PDFBoxResourceLoader.init(context)
+        return DocumentText.extract(file, mime, name)
+    }
+
+    companion object {
+        const val MAX_FILES = 4
+        const val MIB = 1024L * 1024L
+        const val MAX_INLINE_BYTES = 12 * MIB
+        const val TEXT_LIMIT = 100_000
+        private const val FILE_LIMIT = 8 * MIB
+        private const val MEDIA_LIMIT = 12 * MIB
+        private const val MAX_IMAGE_SIDE = 16_384
+        private val imageTypes = setOf("image/jpeg", "image/png", "image/webp", "image/gif")
+        private val geminiMediaTypes = setOf(
+            "audio/mpeg", "audio/mp3", "audio/wav", "audio/aac", "audio/flac", "audio/ogg", "audio/mp4",
+            "video/mp4", "video/mpeg", "video/mov", "video/quicktime", "video/webm"
+        )
+        private val textExtensions = setOf("txt", "md", "markdown", "csv", "tsv", "json", "xml", "log")
+    }
+}
+
+internal fun encodeAttachments(attachments: List<ChatAttachment>): String = JSONArray().apply {
+    for (attachment in attachments) put(JSONObject()
+        .put("id", attachment.id).put("name", attachment.name)
+        .put("mediaType", attachment.mediaType).put("size", attachment.size))
+}.toString()
+
+internal fun decodeAttachments(value: String): List<ChatAttachment> {
+    val array = JSONArray(value)
+    return List(array.length()) { index ->
+        val entry = array.getJSONObject(index)
+        ChatAttachment(entry.getString("id"), entry.getString("name"), entry.getString("mediaType"), entry.getLong("size"))
+    }
+}

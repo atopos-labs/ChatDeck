@@ -2,6 +2,7 @@ package com.relaychat
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -14,7 +15,10 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
 import com.relaychat.data.ChatDatabase
+import com.relaychat.data.AttachmentStore
+import com.relaychat.data.ChatAttachment
 import com.relaychat.data.ChatModel
+import com.relaychat.data.ChatProtocol
 import com.relaychat.data.ChatTurn
 import com.relaychat.data.Conversation
 import com.relaychat.data.KeyVault
@@ -22,6 +26,8 @@ import com.relaychat.data.Message
 import com.relaychat.data.MessageStatus
 import com.relaychat.data.Provider
 import com.relaychat.data.Role
+import com.relaychat.data.decodeAttachments
+import com.relaychat.data.encodeAttachments
 import com.relaychat.data.model
 import com.relaychat.network.ChatApi
 import com.relaychat.network.ChatFailure
@@ -50,6 +56,7 @@ private val defaultModelPreference = stringPreferencesKey("default_model")
 private val defaultLabelPreference = stringPreferencesKey("default_label")
 private val appearancePreference = stringPreferencesKey("appearance")
 private const val draftPreferencePrefix = "chat_draft:"
+private const val attachmentPreferencePrefix = "attachment_draft:"
 
 enum class AppearanceMode { LIGHT, DARK, SYSTEM }
 data class Transcript(val chatId: String?, val messages: List<Message>)
@@ -62,6 +69,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     private val dao = database.chatDao()
     private val api = ChatApi()
     private val vault = KeyVault(application)
+    private val attachmentStore = AttachmentStore(application)
     private val preferences = application.relayPreferences
     private val appName = application.getString(R.string.app_name)
 
@@ -84,6 +92,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     }.stateIn(viewModelScope, SharingStarted.Eagerly, Transcript(null, emptyList()))
 
     var draft by mutableStateOf("")
+        private set
+    var draftAttachments by mutableStateOf(emptyList<ChatAttachment>())
+        private set
+    var importingAttachment by mutableStateOf(false)
         private set
     var draftModel by mutableStateOf<ChatModel?>(null)
         private set
@@ -114,6 +126,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     private var replyJob: Job? = null
     private val drafts = mutableMapOf<String, String>()
+    private val attachmentDrafts = mutableMapOf<String, List<ChatAttachment>>()
     private val _completedReplies = MutableSharedFlow<CompletedReply>(extraBufferCapacity = 1)
     val completedReplies = _completedReplies.asSharedFlow()
 
@@ -128,8 +141,13 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     emptyPreferences()
                 }
                 for ((key, value) in saved.asMap()) {
-                    if (key.name.startsWith(draftPreferencePrefix) && value is String) {
-                        drafts[key.name] = value
+                    if (value !is String) continue
+                    when {
+                        key.name.startsWith(draftPreferencePrefix) -> drafts[key.name] = value
+                        key.name.startsWith(attachmentPreferencePrefix) -> {
+                            val attachments = runCatching { decodeAttachments(value) }.getOrDefault(emptyList())
+                            attachmentDrafts[key.name] = attachments
+                        }
                     }
                 }
                 val savedProvider = Provider.entries.firstOrNull { it.name == saved[defaultProviderPreference] }
@@ -169,6 +187,60 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     }
 
     private fun draftName(chatId: String?) = draftPreferencePrefix + (chatId ?: "new")
+
+    fun attach(uri: Uri) {
+        if (!ready || busy || importingAttachment) return
+        val id = selectedId.value
+        val name = attachmentDraftName(id)
+        if (attachmentDrafts[name].orEmpty().size >= AttachmentStore.MAX_FILES) {
+            notice = "Attach up to ${AttachmentStore.MAX_FILES} files per message."
+            return
+        }
+        importingAttachment = true
+        viewModelScope.launch {
+            try {
+                val attachment = withContext(Dispatchers.IO) { attachmentStore.import(uri) }
+                if (id != null && dao.conversation(id) == null) {
+                    withContext(Dispatchers.IO) { attachmentStore.remove(attachment) }
+                    return@launch
+                }
+                saveAttachmentDraft(id, attachmentDrafts[name].orEmpty() + attachment)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: IOException) {
+                notice = failure.message ?: "Could not attach this file."
+            } catch (_: Exception) {
+                notice = "Could not attach this file."
+            } finally {
+                importingAttachment = false
+            }
+        }
+    }
+
+    fun removeDraftAttachment(attachment: ChatAttachment) {
+        if (busy || importingAttachment || attachment !in draftAttachments) return
+        saveAttachmentDraft(selectedId.value, draftAttachments - attachment)
+        viewModelScope.launch(Dispatchers.IO) { attachmentStore.remove(attachment) }
+    }
+
+    private fun saveAttachmentDraft(chatId: String?, value: List<ChatAttachment>) {
+        val name = attachmentDraftName(chatId)
+        if (attachmentDrafts[name].orEmpty() == value) return
+        if (value.isEmpty()) attachmentDrafts.remove(name) else attachmentDrafts[name] = value
+        if (selectedId.value == chatId) draftAttachments = value
+        val key = stringPreferencesKey(name)
+        viewModelScope.launch {
+            try {
+                preferences.edit { saved ->
+                    if (value.isEmpty()) saved.remove(key) else saved[key] = encodeAttachments(value)
+                }
+            } catch (_: IOException) {
+                notice = "Could not save the attachment draft on this device."
+            }
+        }
+    }
+
+    private fun attachmentDraftName(chatId: String?) = attachmentPreferencePrefix + (chatId ?: "new")
 
     fun setAppearance(mode: AppearanceMode) {
         viewModelScope.launch {
@@ -211,22 +283,26 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     fun send() {
         val originalDraft = draft
         val prompt = originalDraft.trim()
-        if (prompt.isEmpty() || !ready || busy) return
+        val attachments = draftAttachments
+        if ((!ready || busy || importingAttachment) || (prompt.isEmpty() && attachments.isEmpty())) return
         val chatId = selectedId.value
         val model = (if (chatId == null) draftModel else conversations.value.firstOrNull { it.id == chatId }?.model)
             ?: return
         if (!canUse(model)) return
         startReply(onPrepared = {
             if (drafts[draftName(chatId)] == originalDraft) saveDraft(chatId, "")
+            saveAttachmentDraft(chatId, emptyList())
         }) {
             val now = System.currentTimeMillis()
             val chat = chatId?.let { dao.conversation(it) ?: error("Missing chat") }
-                ?: Conversation(uuid(), titleFrom(prompt), model.provider, model.id, model.label, now)
+                ?: Conversation(uuid(), titleFrom(prompt.ifEmpty { attachments.first().name }), model.provider, model.id, model.label, now)
                     .also { dao.insert(it) }
             check(canUse(chat.model))
             val history = dao.messages(chat.id)
+            val allAttachments = history.filter { it.role == Role.USER }.flatMap { decodeAttachments(it.attachmentData) } + attachments
+            checkAttachments(model, allAttachments)
             val position = (history.lastOrNull()?.position ?: -1) + 1
-            val user = Message(uuid(), chat.id, position, Role.USER, prompt)
+            val user = Message(uuid(), chat.id, position, Role.USER, prompt, attachmentData = encodeAttachments(attachments))
             val assistant = blankReply(chat.id, position + 1)
             dao.insert(listOf(user, assistant))
             dao.touch(chat.id, now)
@@ -300,7 +376,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 message.copy(id = uuid(), conversationId = id, position = position)
             }
             val chat = Conversation(
-                id, titleFrom(messages.last().text), model.provider, model.id, model.label, System.currentTimeMillis()
+                id, titleFrom(messages.last().text.ifEmpty { "Attachment chat" }), model.provider, model.id, model.label, System.currentTimeMillis()
             )
             val assistant = blankReply(id, messages.size)
             dao.insert(chat)
@@ -344,6 +420,9 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             try {
                 dao.delete(id)
                 saveDraft(id, "")
+                val attachments = attachmentDrafts[attachmentDraftName(id)].orEmpty()
+                saveAttachmentDraft(id, emptyList())
+                withContext(Dispatchers.IO) { attachments.forEach(attachmentStore::remove) }
                 if (selectedId.value == id) newChat()
             } catch (_: Exception) {
                 notice = "$appName couldn’t delete this chat."
@@ -437,6 +516,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 generate(reply)
             } catch (failure: CancellationException) {
                 throw failure
+            } catch (failure: ChatFailure) {
+                notice = failure.message
             } catch (_: Exception) {
                 notice = "$appName couldn’t save this chat. Try again."
             } finally {
@@ -455,9 +536,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         try {
             val model = checkNotNull(reply.chat.model)
             val key = loadKey(model.provider)
-            val turns = reply.history.filter {
-                it.role == Role.USER || it.status == MessageStatus.COMPLETE
-            }.dropWhile { it.role == Role.ASSISTANT }.map { ChatTurn(it.role, it.text) }
+            val turns = withContext(Dispatchers.IO) { requestTurns(model, reply.history) }
             api.stream(model, key, turns).collect { delta ->
                 content.append(delta)
                 liveReply = LiveReply(reply.message.id, content.toString())
@@ -487,6 +566,52 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         }
     }
 
+    private fun requestTurns(model: ChatModel, history: List<Message>): List<ChatTurn> {
+        val messages = history.filter { it.role == Role.USER || it.status == MessageStatus.COMPLETE }
+            .dropWhile { it.role == Role.ASSISTANT }
+        val attachments = messages.map { decodeAttachments(it.attachmentData) }
+        checkAttachments(model, attachments.flatten())
+        return messages.zip(attachments) { message, files ->
+            try {
+                val content = buildString {
+                    append(message.text)
+                    for (file in files.filter { it.isText }) {
+                        if (isNotEmpty()) append("\n\n")
+                        append("Attached document: ").append(file.name).append('\n')
+                        append(attachmentStore.previewText(file, AttachmentStore.TEXT_LIMIT))
+                    }
+                }
+                ChatTurn(message.role, content, files.filterNot { it.isText }.map(attachmentStore::input))
+            } catch (_: IOException) {
+                throw ChatFailure("An attachment is missing or unreadable. Reattach it and try again.")
+            }
+        }
+    }
+
+    private fun checkAttachments(model: ChatModel, attachments: List<ChatAttachment>) {
+        val media = attachments.filterNot { it.isText }
+        if (media.sumOf { it.size } > AttachmentStore.MAX_INLINE_BYTES) {
+            throw ChatFailure("This chat exceeds the 12 MB media limit. Remove an attachment or start a new chat.")
+        }
+        if (media.any { !it.isImage } && model.provider.protocol != ChatProtocol.GEMINI) {
+            throw ChatFailure("Choose a Gemini model that supports audio or video to send this attachment.")
+        }
+        if (media.any { it.isImage } && !supportsImageInput(model)) {
+            throw ChatFailure("Choose a model that supports image input to send this attachment.")
+        }
+    }
+
+    private fun supportsImageInput(model: ChatModel): Boolean {
+        val id = model.id.lowercase()
+        return when (model.provider.protocol) {
+            ChatProtocol.GEMINI -> id.startsWith("gemini-")
+            ChatProtocol.MESSAGES -> id.startsWith("claude-3") || id.startsWith("claude-") && "-4" in id
+            ChatProtocol.RESPONSES -> listOf("gpt-4o", "gpt-4.1", "gpt-5", "o3", "o4-mini").any(id::startsWith)
+            ChatProtocol.CHAT_COMPLETIONS -> listOf("vision", "-vl", "gpt-4o", "gpt-4.1", "gpt-5", "gemini-", "claude-3", "claude-sonnet-4", "claude-opus-4")
+                .any { it in id }
+        }
+    }
+
     private suspend fun loadKey(provider: Provider): String {
         val key = try {
             withContext(Dispatchers.IO) { vault.read(provider) }
@@ -500,6 +625,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     private fun select(id: String?) {
         draft = drafts[draftName(id)].orEmpty()
+        draftAttachments = attachmentDrafts[attachmentDraftName(id)].orEmpty()
         savedState["selectedChat"] = id
     }
 

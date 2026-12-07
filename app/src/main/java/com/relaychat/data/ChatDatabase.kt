@@ -47,7 +47,8 @@ data class Message(
     val role: Role,
     val text: String,
     val status: MessageStatus = MessageStatus.COMPLETE,
-    val error: String? = null
+    val error: String? = null,
+    @ColumnInfo(defaultValue = "'[]'") val attachmentData: String = "[]"
 )
 
 data class MessageSearchHit(
@@ -125,7 +126,7 @@ interface ChatDao {
     suspend fun recoverInterruptedReplies()
 }
 
-@Database(entities = [Conversation::class, Message::class], version = 2, exportSchema = false)
+@Database(entities = [Conversation::class, Message::class], version = 3, exportSchema = false)
 abstract class ChatDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
 
@@ -136,13 +137,18 @@ abstract class ChatDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE Conversation ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
             }
         }
+        private val migration2To3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE Message ADD COLUMN attachmentData TEXT NOT NULL DEFAULT '[]'")
+            }
+        }
 
         fun get(context: Context): ChatDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext,
                 ChatDatabase::class.java,
                 "relay-chat.db"
-            ).addMigrations(migration1To2).build().also { instance = it }
+            ).addMigrations(migration1To2, migration2To3).build().also { instance = it }
         }
     }
 }

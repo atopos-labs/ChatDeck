@@ -285,21 +285,24 @@ private fun httpFailure(provider: Provider, code: Int): ChatFailure = ChatFailur
 private fun payload(model: ChatModel, turns: List<ChatTurn>): JSONObject {
     val messages = JSONArray()
     val body = JSONObject()
+    val protocol = model.provider.protocol
     for (turn in mergeConsecutiveTurns(turns)) {
         val role = when {
             turn.role == Role.USER -> "user"
-            model.provider == Provider.GEMINI -> "model"
+            protocol == ChatProtocol.GEMINI -> "model"
             else -> "assistant"
         }
         val message = JSONObject().put("role", role)
-        if (model.provider == Provider.GEMINI) {
-            message.put("parts", JSONArray().put(JSONObject().put("text", turn.text)))
+        if (protocol == ChatProtocol.GEMINI) {
+            message.put("parts", contentParts(protocol, turn))
+        } else if (turn.attachments.isNotEmpty()) {
+            message.put("content", contentParts(protocol, turn))
         } else {
             message.put("content", turn.text)
         }
         messages.put(message)
     }
-    return when (model.provider.protocol) {
+    return when (protocol) {
         ChatProtocol.RESPONSES -> body.put("model", model.id).put("input", messages)
             .put("stream", true).put("store", false)
         ChatProtocol.MESSAGES -> body.put("model", model.id).put("messages", messages)
@@ -310,11 +313,37 @@ private fun payload(model: ChatModel, turns: List<ChatTurn>): JSONObject {
     }
 }
 
+private fun contentParts(protocol: ChatProtocol, turn: ChatTurn): JSONArray = JSONArray().apply {
+    if (turn.text.isNotEmpty() || turn.attachments.isEmpty()) {
+        put(JSONObject().put("text", turn.text).apply {
+            when (protocol) {
+                ChatProtocol.RESPONSES -> put("type", "input_text")
+                ChatProtocol.GEMINI -> Unit
+                else -> put("type", "text")
+            }
+        })
+    }
+    for (attachment in turn.attachments) {
+        val mediaType = attachment.mediaType
+        put(when (protocol) {
+            ChatProtocol.RESPONSES -> JSONObject().put("type", "input_image")
+                .put("image_url", "data:$mediaType;base64,${attachment.base64}")
+            ChatProtocol.CHAT_COMPLETIONS -> JSONObject().put("type", "image_url")
+                .put("image_url", JSONObject().put("url", "data:$mediaType;base64,${attachment.base64}"))
+            ChatProtocol.MESSAGES -> JSONObject().put("type", "image").put("source", JSONObject()
+                .put("type", "base64").put("media_type", mediaType).put("data", attachment.base64))
+            ChatProtocol.GEMINI -> JSONObject().put("inline_data", JSONObject()
+                .put("mime_type", mediaType).put("data", attachment.base64))
+        })
+    }
+}
+
 private fun mergeConsecutiveTurns(turns: List<ChatTurn>): List<ChatTurn> = buildList {
     for (turn in turns) {
         val previous = lastOrNull()
         if (previous?.role == turn.role) {
-            set(lastIndex, previous.copy(text = "${previous.text}\n\n${turn.text}"))
+            val text = listOf(previous.text, turn.text).filter(String::isNotEmpty).joinToString("\n\n")
+            set(lastIndex, previous.copy(text = text, attachments = previous.attachments + turn.attachments))
         } else {
             add(turn)
         }

@@ -77,10 +77,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.relaychat.ChatViewModel
 import com.relaychat.LiveReply
 import com.relaychat.R
+import com.relaychat.data.ChatAttachment
 import com.relaychat.data.ChatModel
 import com.relaychat.data.Message
 import com.relaychat.data.MessageStatus
 import com.relaychat.data.Role as MessageRole
+import com.relaychat.data.decodeAttachments
 import io.noties.markwon.AbstractMarkwonPlugin
 import io.noties.markwon.Markwon
 import io.noties.markwon.MarkwonConfiguration
@@ -96,12 +98,16 @@ fun ChatScreen(
     searchTargetMessageId: String?,
     liveReply: LiveReply?,
     draft: String,
+    attachments: List<ChatAttachment>,
+    importingAttachment: Boolean,
     busy: Boolean,
     canStop: Boolean,
     hasApiKeys: Boolean,
     needsKey: Boolean,
     speech: ChatSpeechController,
     onDraft: (String) -> Unit,
+    onAttach: (Uri) -> Unit,
+    onRemoveAttachment: (ChatAttachment) -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
     onRetry: () -> Unit,
@@ -164,10 +170,15 @@ fun ChatScreen(
         }
         Composer(
             draft = draft,
+            attachments = attachments,
+            importingAttachment = importingAttachment,
             busy = busy,
             canStop = canStop,
             ready = !loadingChat && canReply,
+            canAttach = !loadingChat && !busy && !importingAttachment,
             onDraft = onDraft,
+            onAttach = onAttach,
+            onRemoveAttachment = onRemoveAttachment,
             onSend = { focus.clearFocus(); onSend() },
             onStop = onStop
         )
@@ -348,10 +359,15 @@ private fun Welcome(hasModel: Boolean, hasApiKeys: Boolean, onSettings: () -> Un
 @Composable
 private fun Composer(
     draft: String,
+    attachments: List<ChatAttachment>,
+    importingAttachment: Boolean,
     busy: Boolean,
     canStop: Boolean,
     ready: Boolean,
+    canAttach: Boolean,
     onDraft: (String) -> Unit,
+    onAttach: (Uri) -> Unit,
+    onRemoveAttachment: (ChatAttachment) -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit
 ) {
@@ -359,6 +375,14 @@ private fun Composer(
     var focused by remember { mutableStateOf(false) }
     Column {
         HorizontalDivider(color = colors.outlineVariant)
+        if (attachments.isNotEmpty() || importingAttachment) {
+            Box(Modifier.padding(horizontal = 17.dp)) {
+                Column {
+                    AttachmentList(attachments, onRemove = onRemoveAttachment.takeIf { !busy && !importingAttachment })
+                    if (importingAttachment) ReplyDots("Reading attachment")
+                }
+            }
+        }
         Surface(
             Modifier.fillMaxWidth().padding(horizontal = 17.dp, vertical = 10.dp),
             shape = RoundedCornerShape(13.dp),
@@ -366,6 +390,7 @@ private fun Composer(
             border = BorderStroke(if (focused) 2.dp else 1.dp, if (focused) colors.primary else colors.outline)
         ) {
             Row(Modifier.padding(start = 13.dp, end = 5.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.Bottom) {
+                AttachMenu(canAttach, onAttach)
                 BasicTextField(
                     value = draft,
                     onValueChange = onDraft,
@@ -389,7 +414,7 @@ private fun Composer(
                 DictationButton(draft, onDraft, enabled = ready && !busy)
                 Button(
                     onClick = if (busy) onStop else onSend,
-                    enabled = if (busy) canStop else ready && draft.isNotBlank(),
+                    enabled = if (busy) canStop else ready && !importingAttachment && (draft.isNotBlank() || attachments.isNotEmpty()),
                     modifier = Modifier.heightIn(min = 48.dp),
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -493,6 +518,7 @@ private fun MessageItem(
     val context = LocalContext.current
 
     if (message.role == MessageRole.USER) {
+        val files = remember(message.attachmentData) { runCatching { decodeAttachments(message.attachmentData) }.getOrDefault(emptyList()) }
         Column(Modifier.fillMaxWidth().padding(start = 15.dp), horizontalAlignment = Alignment.End) {
             Text("You", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
@@ -503,11 +529,14 @@ private fun MessageItem(
                     color = colors.primaryContainer,
                     shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 14.dp, bottomEnd = 4.dp)
                 ) {
-                    SelectionContainer {
-                        Text(
-                            text, Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
-                            color = colors.onPrimaryContainer, style = MaterialTheme.typography.bodyLarge
-                        )
+                    Column {
+                        if (text.isNotEmpty()) SelectionContainer {
+                            Text(
+                                text, Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
+                                color = colors.onPrimaryContainer, style = MaterialTheme.typography.bodyLarge
+                            )
+                        }
+                        if (files.isNotEmpty()) AttachmentList(files)
                     }
                 }
             }
