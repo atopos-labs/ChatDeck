@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Typeface
 import android.net.Uri
 import android.widget.TextView
 import androidx.compose.animation.core.RepeatMode
@@ -73,6 +74,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.relaychat.ChatViewModel
 import com.relaychat.LiveReply
@@ -92,6 +94,7 @@ import io.noties.markwon.ext.tables.TablePlugin
 @Composable
 fun ChatScreen(
     model: ChatModel?,
+    appearance: ChatAppearance,
     title: String?,
     loadingChat: Boolean,
     messages: List<Message>,
@@ -168,7 +171,8 @@ fun ChatScreen(
                 messages.isEmpty() -> Welcome(model != null, hasApiKeys, onSettings)
                 else -> ConversationThread(
                     title, messages, searchTargetMessageId, liveReply, busy, canReply, onRetry, onBranch,
-                    onEdit = { editingId = it.id }, onDelete = { deletingId = it.id }, speech = speech
+                    onEdit = { editingId = it.id }, onDelete = { deletingId = it.id }, speech = speech,
+                    appearance = appearance
                 )
             }
         }
@@ -180,6 +184,7 @@ fun ChatScreen(
             canStop = canStop,
             ready = !loadingChat && canReply,
             canAttach = !loadingChat && !busy && !importingAttachment,
+            appearance = appearance,
             onDraft = onDraft,
             onAttach = onAttach,
             onRemoveAttachment = onRemoveAttachment,
@@ -369,6 +374,7 @@ private fun Composer(
     canStop: Boolean,
     ready: Boolean,
     canAttach: Boolean,
+    appearance: ChatAppearance,
     onDraft: (String) -> Unit,
     onAttach: (Uri) -> Unit,
     onRemoveAttachment: (ChatAttachment) -> Unit,
@@ -376,6 +382,7 @@ private fun Composer(
     onStop: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val font = remember(appearance.font, appearance.fontPath) { appearance.fontFamily() }
     var focused by remember { mutableStateOf(false) }
     Column {
         HorizontalDivider(color = colors.outlineVariant)
@@ -400,7 +407,9 @@ private fun Composer(
                     onValueChange = onDraft,
                     modifier = Modifier.weight(1f).onFocusChanged { focused = it.hasFocus }
                         .semantics { contentDescription = "Message" },
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = colors.onSurface, fontFamily = font, fontSize = (14f * appearance.textScale).sp
+                    ),
                     cursorBrush = SolidColor(colors.primary),
                     maxLines = 5,
                     decorationBox = { field ->
@@ -448,7 +457,8 @@ private fun ConversationThread(
     onBranch: (Message) -> Unit,
     onEdit: (Message) -> Unit,
     onDelete: (Message) -> Unit,
-    speech: ChatSpeechController
+    speech: ChatSpeechController,
+    appearance: ChatAppearance
 ) {
     val targetIndex = remember(messages, searchTargetMessageId) {
         if (searchTargetMessageId == null) -1 else messages.indexOfFirst { it.id == searchTargetMessageId }
@@ -460,21 +470,32 @@ private fun ConversationThread(
     val lastMessageId = messages.last().id
     val canRetryLast = canRetry && messages.any { it.role == MessageRole.USER }
     val outline = MaterialTheme.colorScheme.outline
-    var follow by rememberSaveable(chatId) { mutableStateOf(targetIndex < 0) }
+    var follow by rememberSaveable(chatId) { mutableStateOf(targetIndex < 0 && !appearance.keepPromptVisible) }
+    var holdPrompt by remember(chatId) { mutableStateOf(false) }
     var previousLastMessageId by remember(chatId) { mutableStateOf(lastMessageId) }
 
-    LaunchedEffect(dragged, list.canScrollForward) {
-        if (dragged) follow = false
-        else if (list.layoutInfo.totalItemsCount > 0 && !list.canScrollForward) follow = true
+    LaunchedEffect(dragged, list.canScrollForward, appearance.keepPromptVisible) {
+        if (dragged) {
+            follow = false
+            holdPrompt = false
+        } else if (!appearance.keepPromptVisible && list.layoutInfo.totalItemsCount > 0 && !list.canScrollForward) {
+            follow = true
+        }
     }
     LaunchedEffect(lastMessageId) {
         if (previousLastMessageId != lastMessageId) {
             previousLastMessageId = lastMessageId
-            follow = true
+            follow = !appearance.keepPromptVisible
+            holdPrompt = appearance.keepPromptVisible && messages.last().role == MessageRole.ASSISTANT
         }
     }
-    LaunchedEffect(lastMessageId, liveReply?.text?.length, follow, messages.last().status, titleItems) {
+    LaunchedEffect(lastMessageId, liveReply?.text?.length, follow, holdPrompt, messages.last().status, titleItems) {
         if (follow && !dragged) list.scrollToItem(messages.size + titleItems)
+        else if (holdPrompt && !dragged) {
+            val promptIndex = messages.indexOfLast { it.role == MessageRole.USER }
+            if (promptIndex >= 0) list.scrollToItem(promptIndex + titleItems)
+            if (messages.last().status != MessageStatus.STREAMING) holdPrompt = false
+        }
     }
 
     LazyColumn(
@@ -496,7 +517,7 @@ private fun ConversationThread(
             Box(highlight) {
                 MessageItem(
                     message, live?.text ?: message.text, !busy, index == messages.lastIndex, canRetryLast,
-                    onRetry, onBranch, onEdit, onDelete, speech
+                    onRetry, onBranch, onEdit, onDelete, speech, appearance
                 )
             }
         }
@@ -516,10 +537,12 @@ private fun MessageItem(
     onBranch: (Message) -> Unit,
     onEdit: (Message) -> Unit,
     onDelete: (Message) -> Unit,
-    speech: ChatSpeechController
+    speech: ChatSpeechController,
+    appearance: ChatAppearance
 ) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
+    val font = remember(appearance.font, appearance.fontPath) { appearance.fontFamily() }
 
     if (message.role == MessageRole.USER) {
         val files = remember(message.attachmentData) { runCatching { decodeAttachments(message.attachmentData) }.getOrDefault(emptyList()) }
@@ -537,7 +560,8 @@ private fun MessageItem(
                         if (text.isNotEmpty()) SelectionContainer {
                             Text(
                                 text, Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
-                                color = colors.onPrimaryContainer, style = MaterialTheme.typography.bodyLarge
+                                color = colors.onPrimaryContainer,
+                                style = MaterialTheme.typography.bodyLarge.copy(fontFamily = font, fontSize = (17f * appearance.textScale).sp)
                             )
                         }
                         if (files.isNotEmpty()) AttachmentList(files)
@@ -555,7 +579,7 @@ private fun MessageItem(
             Text(stringResource(R.string.app_name), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
         }
         Spacer(Modifier.height(7.dp))
-        if (text.isNotEmpty()) MarkdownWithCodeBlocks(text) { Markdown(it) }
+        if (text.isNotEmpty()) MarkdownWithCodeBlocks(text) { Markdown(it, appearance) }
         when (message.status) {
             MessageStatus.STREAMING -> ReplyDots("Waiting for reply")
             MessageStatus.STOPPED -> Text(
@@ -615,11 +639,19 @@ private fun ReplyAction(icon: GlyphShape, label: String, enabled: Boolean, onCli
 }
 
 @Composable
-private fun Markdown(text: String) {
+private fun Markdown(text: String, appearance: ChatAppearance) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     val bodyColor = colors.onSurface.toArgb()
     val linkColor = colors.primary.toArgb()
+    val face = remember(appearance.font, appearance.fontPath) {
+        when (appearance.font) {
+            ChatFont.SYSTEM -> Typeface.DEFAULT
+            ChatFont.SERIF -> Typeface.SERIF
+            ChatFont.MONOSPACE -> Typeface.MONOSPACE
+            ChatFont.IMPORTED -> runCatching { Typeface.createFromFile(appearance.fontPath) }.getOrDefault(Typeface.DEFAULT)
+        }
+    }
     val markwon = remember(context) {
         Markwon.builder(context)
             .usePlugin(object : AbstractMarkwonPlugin() {
@@ -644,13 +676,14 @@ private fun Markdown(text: String) {
         modifier = Modifier.fillMaxWidth(),
         factory = {
             TextView(it).apply {
-                textSize = 17f
                 setLineSpacing(0f, 1.25f)
                 includeFontPadding = false
                 setTextIsSelectable(true)
             }
         },
         update = { view ->
+            view.textSize = 17f * appearance.textScale
+            view.typeface = face
             view.setTextColor(bodyColor)
             view.setLinkTextColor(linkColor)
             if (view.tag != text) {

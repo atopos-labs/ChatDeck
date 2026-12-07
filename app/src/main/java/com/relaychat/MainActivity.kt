@@ -15,6 +15,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.relaychat.ui.RelayApp
 import com.relaychat.ui.RelayTheme
+import com.relaychat.ui.rememberChatAppearance
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -30,6 +31,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val chatViewModel: ChatViewModel = viewModel()
             val appearance by chatViewModel.appearance.collectAsStateWithLifecycle()
+            val chatAppearance = rememberChatAppearance()
             val dark = when (appearance) {
                 AppearanceMode.LIGHT -> false
                 AppearanceMode.DARK -> true
@@ -40,7 +42,7 @@ class MainActivity : ComponentActivity() {
                 systemBars.isAppearanceLightNavigationBars = !dark
             }
             RelayTheme(dark) {
-                RelayApp(chatViewModel, appearance)
+                RelayApp(chatViewModel, appearance, chatAppearance)
             }
         }
     }

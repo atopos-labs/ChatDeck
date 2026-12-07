@@ -3,6 +3,7 @@ package com.relaychat.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,12 +17,9 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -56,10 +54,10 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.relaychat.AppearanceMode
 import com.relaychat.ChatViewModel
 
-private enum class Screen { CHAT, HISTORY, API_KEYS, MODEL_PICKER, BACKUP }
+private enum class Screen { CHAT, HISTORY, API_KEYS, MODEL_PICKER, BACKUP, APPEARANCE }
 
 @Composable
-fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode) {
+fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearance: ChatAppearanceState) {
     val conversations by viewModel.conversations.collectAsStateWithLifecycle()
     val selectedId by viewModel.selectedId.collectAsStateWithLifecycle()
     val transcript by viewModel.transcript.collectAsStateWithLifecycle()
@@ -69,7 +67,6 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode) {
     var keysFrom by rememberSaveable { mutableStateOf(Screen.CHAT) }
     var branchMessageId by rememberSaveable { mutableStateOf<String?>(null) }
     var searchTargetMessageId by rememberSaveable { mutableStateOf<String?>(null) }
-    var appearanceOpen by rememberSaveable { mutableStateOf(false) }
     val pageState = rememberSaveableStateHolder()
     val snackbars = remember { SnackbarHostState() }
     val speech = rememberChatSpeechController()
@@ -105,7 +102,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode) {
         if (screen == Screen.MODEL_PICKER) branchMessageId = null
         screen = when (screen) {
             Screen.API_KEYS -> keysFrom
-            Screen.BACKUP -> Screen.HISTORY
+            Screen.BACKUP, Screen.APPEARANCE -> Screen.HISTORY
             else -> Screen.CHAT
         }
     }
@@ -128,6 +125,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode) {
                 when (screen) {
                     Screen.CHAT -> ChatScreen(
                         model = model,
+                        appearance = chatAppearance.value,
                         title = chat?.title,
                         loadingChat = !viewModel.ready || (selectedId != null && transcript.chatId != selectedId),
                         messages = if (transcript.chatId == selectedId) transcript.messages else emptyList(),
@@ -163,7 +161,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode) {
                             searchMessages = viewModel::searchMessages,
                             onBack = closePage,
                             onSettings = openKeys,
-                            onAppearance = { appearanceOpen = true },
+                            onAppearance = { screen = Screen.APPEARANCE },
                             onBackup = { screen = Screen.BACKUP },
                             onNewChat = newChat,
                             onOpen = { openChat(it, null) },
@@ -175,6 +173,12 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode) {
                         )
                     }
                     Screen.API_KEYS -> SettingsScreen(viewModel, speech, closePage)
+                    Screen.APPEARANCE -> Column {
+                        PageHeader("Appearance", closePage)
+                        ChatAppearanceSettings(chatAppearance) {
+                            ThemeChoices(appearance, viewModel::setAppearance)
+                        }
+                    }
                     Screen.BACKUP -> pageState.SaveableStateProvider(Screen.BACKUP.name) {
                         BackupScreen(onBack = closePage)
                     }
@@ -202,51 +206,25 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode) {
             }
         }
     }
-    if (appearanceOpen) {
-        AppearanceDialog(appearance, onDismiss = { appearanceOpen = false }) { mode ->
-            viewModel.setAppearance(mode)
-            appearanceOpen = false
-        }
-    }
 }
 
 @Composable
-private fun AppearanceDialog(
-    selected: AppearanceMode,
-    onDismiss: () -> Unit,
-    onSelect: (AppearanceMode) -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Appearance") },
-        text = {
-            Column(Modifier.selectableGroup().verticalScroll(rememberScrollState())) {
-                AppearanceMode.entries.forEach { option ->
-                    val label = when (option) {
-                        AppearanceMode.LIGHT -> "Light"
-                        AppearanceMode.DARK -> "Dark"
-                        AppearanceMode.SYSTEM -> "System"
-                    }
-                    Row(
-                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            .selectable(option == selected, role = Role.RadioButton, onClick = { onSelect(option) })
-                            .padding(horizontal = 4.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(selected = option == selected, onClick = null)
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text(label, style = MaterialTheme.typography.titleMedium)
-                            if (option == AppearanceMode.SYSTEM) {
-                                Text("Follow Android settings", style = MaterialTheme.typography.bodySmall)
-                            }
-                        }
-                    }
-                }
+private fun ThemeChoices(selected: AppearanceMode, onSelect: (AppearanceMode) -> Unit) {
+    Text("Theme", style = MaterialTheme.typography.titleMedium)
+    Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.SpaceBetween) {
+        AppearanceMode.entries.forEach { option ->
+            val label = option.name.lowercase().replaceFirstChar { it.uppercase() }
+            Row(
+                Modifier.heightIn(min = 48.dp)
+                    .selectable(option == selected, role = Role.RadioButton, onClick = { onSelect(option) }),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                RadioButton(selected = option == selected, onClick = null)
+                Spacer(Modifier.width(6.dp))
+                Text(label)
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
-    )
+        }
+    }
 }
 
 @Composable
