@@ -102,7 +102,6 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
     var screen by rememberSaveable { mutableStateOf(Screen.CHAT) }
     var keysFrom by rememberSaveable { mutableStateOf(Screen.CHAT) }
     var branchMessageId by rememberSaveable { mutableStateOf<String?>(null) }
-    var attachmentPicker by rememberSaveable { mutableStateOf(false) }
     var searchTargetMessageId by rememberSaveable { mutableStateOf<String?>(null) }
     var searchJump by rememberSaveable { mutableIntStateOf(0) }
     var savedSettingsOpen by rememberSaveable(selectedId) { mutableStateOf(false) }
@@ -161,7 +160,6 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
     val openPicker: (String?) -> Unit = { messageId ->
         pageState.removeState(Screen.MODEL_PICKER.name)
         branchMessageId = messageId
-        attachmentPicker = false
         screen = Screen.MODEL_PICKER
     }
     val openKeys = {
@@ -183,7 +181,6 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
     val closePage = {
         if (screen == Screen.MODEL_PICKER) {
             branchMessageId = null
-            attachmentPicker = false
         }
         screen = when (screen) {
             Screen.API_KEYS -> keysFrom
@@ -318,7 +315,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                     },
                     onSettings = openKeys,
                     onPickModel = { openPicker(null) },
-                    onPickAttachmentModel = { openPicker(null); attachmentPicker = true },
+                    onPickAttachmentModel = { openPicker(null) },
                     onBranch = if (privateSession == null) ({ openPicker(it.id) }) else null,
                     onEditPrompt = viewModel::editPrompt,
                     onDeleteMessage = viewModel::deleteMessage,
@@ -383,16 +380,21 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                 BackupScreen(onBack = closePage)
             }
             Screen.MODEL_PICKER -> ChatPageState(pageState, Screen.MODEL_PICKER.name, privateSession?.id) {
+                val source = branchMessageId
+                val pickerFiles = if (source == null) attachments + historyAttachments else {
+                    val messages = transcript?.messages.orEmpty()
+                    val count = messages.indexOfFirst { it.id == source } + 1
+                    messages.take(count).filter { it.role == Role.USER }
+                        .flatMap { runCatching { decodeAttachments(it.attachmentData) }.getOrDefault(emptyList()) }
+                }
                 ModelPicker(
                     viewModel = viewModel,
                     selected = model,
                     branching = branchMessageId != null,
                     onDismiss = closePage,
                     onSettings = openKeys,
-                    requiredInputs = if (attachmentPicker) (attachments + historyAttachments)
-                        .mapNotNull { it.inputModality }.toSet() else emptySet(),
+                    requiredInputs = pickerFiles.mapNotNull { it.inputModality }.toSet(),
                     onSelect = { choice ->
-                        val source = branchMessageId
                         val id = selectedId
                         closePage()
                         if (source == null) viewModel.selectModel(choice)

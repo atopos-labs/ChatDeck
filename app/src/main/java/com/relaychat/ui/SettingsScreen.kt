@@ -54,6 +54,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.relaychat.ChatViewModel
 import com.relaychat.R
@@ -450,10 +451,10 @@ private fun KeyDialog(
 }
 
 @Composable
-fun ProviderMark(provider: ProviderProfile) {
+fun ProviderMark(provider: ProviderProfile, size: Dp = 32.dp) {
     val colors = MaterialTheme.colorScheme
     Box(
-        Modifier.size(32.dp).background(colors.primaryContainer, RoundedCornerShape(8.dp)),
+        Modifier.size(size).background(colors.primaryContainer, RoundedCornerShape(8.dp)),
         contentAlignment = Alignment.Center
     ) {
         Text(

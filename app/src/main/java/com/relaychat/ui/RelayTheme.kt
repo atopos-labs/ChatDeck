@@ -138,6 +138,7 @@ enum class GlyphShape(val commands: String) {
     CHAT("M20 11.5C20 16 16.3 19 12 19H9L4 21V17C2.8 15.6 2 13.7 2 11.5C2 7 6.1 4 11 4C16 4 20 7 20 11.5Z"),
     PIN("M16 3L21 8L18 9L14 13L13 17L7 11L11 10L15 6L16 3Z M10 14L4 20"),
     BOOKMARK("M6 4H18V21L12 17L6 21Z"),
+    STAR("M12 3L14.8 8.7L21 9.6L16.5 14L17.6 20.2L12 17.3L6.4 20.2L7.5 14L3 9.6L9.2 8.7Z"),
     APPEARANCE("M12 3A9 9 0 1 0 12 21A9 9 0 0 0 12 3Z M12 3V21 M12 10L17 5 M12 16L20 8 M13 21L21 13"),
     DECK("M6 7H17A2 2 0 0 1 19 9V16A2 2 0 0 1 17 18H12L8 21V18H6A2 2 0 0 1 4 16V9A2 2 0 0 1 6 7Z M8 3H20A2 2 0 0 1 22 5V11 M8 12H15"),
     KEY("M15.5 14A5.5 5.5 0 1 0 10.2 7L3 14.3V21H7V18H10V15.5L12 13.5C13 13.9 14 14 15.5 14Z M17 8H17.1"),
@@ -156,7 +157,7 @@ enum class GlyphShape(val commands: String) {
 }
 
 @Composable
-fun Glyph(shape: GlyphShape, tint: Color, size: Dp = 20.dp, description: String? = null) {
+fun Glyph(shape: GlyphShape, tint: Color, size: Dp = 20.dp, description: String? = null, filled: Boolean = false) {
     val modifier = Modifier.size(size).then(
         if (description == null) Modifier else Modifier.semantics { contentDescription = description }
     )
@@ -164,7 +165,8 @@ fun Glyph(shape: GlyphShape, tint: Color, size: Dp = 20.dp, description: String?
     Canvas(modifier) {
         scale(this.size.width / 24f, this.size.height / 24f, Offset.Zero) {
             val width = if (shape == GlyphShape.MORE) 3f else 1.65f
-            drawPath(path, tint, style = Stroke(width, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            if (filled) drawPath(path, tint)
+            else drawPath(path, tint, style = Stroke(width, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
     }
 }

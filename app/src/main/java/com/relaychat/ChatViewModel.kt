@@ -39,6 +39,7 @@ import com.relaychat.data.ReplyMetadata
 import com.relaychat.data.ReplySource
 import com.relaychat.data.ReplyTool
 import com.relaychat.data.ReplyUsage
+import com.relaychat.data.RecentModels
 import com.relaychat.data.SavedPrompt
 import com.relaychat.data.RequestActivity
 import com.relaychat.data.RequestActivityStore
@@ -114,6 +115,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     private val vault = KeyVault(application)
     private val attachmentStore = AttachmentStore(application)
     private val requestActivity = RequestActivityStore.get(application)
+    internal val recentModels = RecentModels(application)
     internal val providerSettings = ProviderConfiguration(vault, api, requestActivity)
     private val preferences = application.relayPreferences
     private val appName = application.getString(R.string.app_name)
@@ -596,11 +598,12 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         val assigned = if (id == null) draftAssistantId else conversations.value.firstOrNull { it.id == id }?.assistantId
         if (assigned == null) rememberModel(model)
         else if (id == null) setDraftModelOverride(model)
-        if (id != null) {
+        if (id == null) recentModels.record(model)
+        else {
             viewModelScope.launch {
                 try {
-                    database.withTransaction {
-                        val chat = dao.conversation(id) ?: return@withTransaction
+                    val updated = database.withTransaction {
+                        val chat = dao.conversation(id) ?: return@withTransaction false
                         dao.update(chat.copy(
                             provider = model.provider as? Provider ?: Provider.DEMO,
                             customProviderId = (model.provider as? CustomProvider)?.name,
@@ -608,7 +611,9 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                             modelLabel = model.label,
                             assistantModelOverride = chat.assistantId != null
                         ))
+                        true
                     }
+                    if (updated) recentModels.record(model)
                 } catch (_: Exception) {
                     notice = "$appName couldn’t save the model for this conversation."
                 }
@@ -824,7 +829,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     fun branch(chatId: String, messageId: String, model: ChatModel) {
         if (!ready || busy || privateChat != null || !canUse(model)) return
-        startReply { dao ->
+        startReply(onPrepared = { recentModels.record(model) }) { dao ->
             val source = dao.conversation(chatId) ?: error("Missing chat")
             val history = dao.messages(chatId)
             val chosen = history.indexOfFirst { it.id == messageId }

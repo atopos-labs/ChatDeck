@@ -16,12 +16,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -42,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.relaychat.ChatViewModel
 import com.relaychat.R
@@ -87,6 +91,7 @@ fun ModelPicker(
     var favoritesRevision by remember { mutableIntStateOf(0) }
     var savingFavorites by remember { mutableStateOf(false) }
     var favoritesError by remember { mutableStateOf(false) }
+    var manageFavorites by rememberSaveable(provider.name) { mutableStateOf(false) }
     val savedFavorites = remember(provider.name, favoritesRevision) { favoritesStore.load(provider.name) }
     val favoriteIds = pendingFavorites[provider.name] ?: savedFavorites
     fun updateFavorites(ids: List<String>) {
@@ -99,19 +104,18 @@ fun ModelPicker(
     val loading = provider in viewModel.loadingModels
     val modelError = viewModel.modelErrors[provider]
     val catalog = viewModel.models[provider].orEmpty().map(viewModel::resolveModel)
-    val compatible = catalog.filter { model -> requiredInputs.all(model::supportsAttachmentInput) }
+    val current = selected?.let(viewModel::resolveModel)
+    val recent = remember(provider.name) { viewModel.recentModels.load(provider) }
+    val availableById = (catalog + listOfNotNull(current?.takeIf { it.provider.name == provider.name }) + recent +
+        favoriteIds.map { ChatModel(provider, it, it) }).distinctBy { it.id }.associateBy { it.id }
     val query = search.trim()
     val terms = query.split(Regex("\\s+")).filter { it.isNotEmpty() }
-    val models = compatible.filter { model ->
-        terms.all { term -> model.label.contains(term, ignoreCase = true) || model.id.contains(term, ignoreCase = true) }
-    }.sortedWith(compareBy<ChatModel> { favoriteIds.indexOf(it.id).let { index -> if (index < 0) Int.MAX_VALUE else index } }
-        .thenByDescending { provider.offersUncensoredModels && it.isUncensoredVariant })
-    val visibleFavorites = models.map { it.id }.filter { it in favoriteIds }
+    val sections = pickerSections(catalog, favoriteIds, recent, availableById, requiredInputs, terms, viewModel::resolveModel)
     val choice = when {
         !connected -> null
-        choiceId != null -> catalog.firstOrNull { it.id == choiceId }
+        choiceId != null -> availableById[choiceId]?.let(viewModel::resolveModel)
             ?: manualModelId?.takeIf { it == choiceId }?.let { viewModel.resolveModel(ChatModel(provider, it, it)) }
-        selected?.provider?.name == provider.name -> viewModel.resolveModel(selected)
+        current?.provider?.name == provider.name -> current
         else -> null
     }
 
@@ -136,15 +140,15 @@ fun ModelPicker(
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (!managing) {
+            if (!managing && current != null) {
+                item("current") { CurrentModel(current) }
+            }
+            if (!managing && (branching || requiredInputs.isNotEmpty())) {
                 item("intro") {
                     Text(
-                        when {
-                            branching -> stringResource(R.string.branch_description)
-                            requiredInputs.isNotEmpty() -> "Choose a model that accepts the attachments in this chat."
-                            else -> "Choose what will answer in this chat."
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
+                        if (requiredInputs.isNotEmpty()) "Showing models that accept ${requiredInputs.joinToString { it.inputLabel.lowercase() }}."
+                        else stringResource(R.string.branch_description),
+                        style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant
                     )
                 }
@@ -161,25 +165,39 @@ fun ModelPicker(
                     )
                 }
                 else -> {
-                    if (choice != null && (managing || choice.id == manualModelId) && models.none { it.id == choice.id }) {
+                    if (choice != null && choice.id == manualModelId && !sections.contains(choice.id)) {
                         item("selectedModel") {
                             Text("Selected model", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                             Text(choice.label, style = MaterialTheme.typography.titleMedium)
                         }
                     }
                     item("search") {
-                        OutlinedTextField(
-                            value = search,
-                            onValueChange = { search = it.take(100) },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            label = { Text("Search models") },
-                            leadingIcon = { Glyph(GlyphShape.SEARCH, colors.onSurfaceVariant, 18.dp) },
-                            shape = RoundedCornerShape(11.dp)
-                        )
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = search, onValueChange = { search = it.take(100) }, modifier = Modifier.weight(1f),
+                                singleLine = true, label = { Text("Search models") },
+                                leadingIcon = { Glyph(GlyphShape.SEARCH, colors.onSurfaceVariant, 18.dp) },
+                                shape = RoundedCornerShape(11.dp)
+                            )
+                            GlyphButton(GlyphShape.RETRY, "Refresh models", { viewModel.refreshModels(provider) }, enabled = !loading)
+                        }
                     }
-                    item("refresh") {
-                        TextButton(onClick = { viewModel.refreshModels(provider) }, enabled = !loading) { Text("Refresh models") }
+                    if (favoriteIds.isNotEmpty()) item("favorites") {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Favorites", style = MaterialTheme.typography.titleMedium)
+                            TextButton(onClick = { manageFavorites = true }, enabled = !savingFavorites) { Text("Manage favorites") }
+                        }
+                    }
+                    val renderModel: @Composable (ChatModel) -> Unit = { model ->
+                        val favorite = model.id in favoriteIds
+                        ModelRow(model, model.id == choice?.id, favorite, requiredInputs.isNotEmpty(), !savingFavorites,
+                            onFavorite = { updateFavorites(if (favorite) favoriteIds - model.id else favoriteIds + model.id) },
+                            onClick = { choiceId = model.id })
+                    }
+                    items(sections.favorites, key = { "model:" + it.id }) { renderModel(it) }
+                    if (sections.recent.isNotEmpty()) {
+                        item("recent") { Text("Recent models", style = MaterialTheme.typography.titleMedium) }
+                        items(sections.recent, key = { "model:" + it.id }) { renderModel(it) }
                     }
                     if (loading) {
                         item("loading") {
@@ -196,7 +214,7 @@ fun ModelPicker(
                                 TextButton(onClick = { viewModel.refreshModels(provider) }) { Text("Reload models") }
                             }
                         }
-                    } else if (models.isEmpty()) {
+                    } else if (sections.isEmpty()) {
                         item("empty") {
                             Text(
                                 when {
@@ -208,32 +226,9 @@ fun ModelPicker(
                             )
                         }
                     }
-                    if (models.isNotEmpty()) {
+                    if (sections.catalog.isNotEmpty()) {
                         item("available") { Text("Available models", style = MaterialTheme.typography.titleMedium) }
-                        items(models, key = { "model:" + it.id }) { model ->
-                            val favoriteIndex = favoriteIds.indexOf(model.id)
-                            val visibleIndex = visibleFavorites.indexOf(model.id)
-                            ModelRow(
-                                model, model.id == choice?.id, favoriteIndex >= 0,
-                                canMoveUp = visibleIndex > 0,
-                                canMoveDown = visibleIndex >= 0 && visibleIndex < visibleFavorites.lastIndex,
-                                canEditFavorites = !savingFavorites,
-                                onFavorite = {
-                                    updateFavorites(if (favoriteIndex >= 0) favoriteIds - model.id else favoriteIds + model.id)
-                                },
-                                onMove = { offset ->
-                                    val next = favoriteIds.toMutableList()
-                                    val neighbor = visibleFavorites.getOrNull(visibleIndex + offset)
-                                    val target = next.indexOf(neighbor)
-                                    if (favoriteIndex in next.indices && target in next.indices) {
-                                        next[favoriteIndex] = next[target]
-                                        next[target] = model.id
-                                        updateFavorites(next)
-                                    }
-                                },
-                                onClick = { choiceId = model.id }
-                            )
-                        }
+                        items(sections.catalog, key = { "model:" + it.id }) { renderModel(it) }
                     }
                     item("custom") {
                         TextButton(onClick = { custom = true }, modifier = Modifier.heightIn(min = 48.dp)) {
@@ -287,6 +282,17 @@ fun ModelPicker(
                     else -> "Use model"
                 }
             )
+        }
+    }
+    if (manageFavorites) {
+        ManageFavorites(favoriteIds.mapNotNull(availableById::get), onDismiss = { manageFavorites = false }) { index, direction ->
+            val next = favoriteIds.toMutableList()
+            val target = index + direction
+            if (index in next.indices && target in next.indices) {
+                val moved = next.removeAt(index)
+                next.add(target, moved)
+                updateFavorites(next)
+            }
         }
     }
     if (custom) {
@@ -370,8 +376,8 @@ private fun ProviderMenu(
 
 @Composable
 private fun ModelRow(
-    model: ChatModel, isSelected: Boolean, favorite: Boolean, canMoveUp: Boolean, canMoveDown: Boolean,
-    canEditFavorites: Boolean, onFavorite: () -> Unit, onMove: (Int) -> Unit, onClick: () -> Unit
+    model: ChatModel, isSelected: Boolean, favorite: Boolean, fitsAttachments: Boolean,
+    canEditFavorites: Boolean, onFavorite: () -> Unit, onClick: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
@@ -382,31 +388,118 @@ private fun ModelRow(
         border = BorderStroke(1.dp, if (isSelected) colors.primary else colors.outline)
     ) {
         Row(
-            Modifier.heightIn(min = 64.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier.heightIn(min = 64.dp).padding(start = 12.dp, end = 3.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(model.label, style = MaterialTheme.typography.titleMedium)
                 if (model.id != model.label) {
                     Text(
                         model.id,
-                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant
+                        style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                 }
-            }
-            Column(horizontalAlignment = Alignment.End) {
-                TextButton(onClick = onFavorite, enabled = canEditFavorites) { Text(if (favorite) "Unfavorite" else "Favorite") }
-                if (favorite) {
-                    Row {
-                        TextButton(onClick = { onMove(-1) }, enabled = canEditFavorites && canMoveUp) { Text("Up") }
-                        TextButton(onClick = { onMove(1) }, enabled = canEditFavorites && canMoveDown) { Text("Down") }
-                    }
+                Text(model.inputSummary(), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                if (fitsAttachments) {
+                    Text("Fits attachments", style = MaterialTheme.typography.labelSmall, color = colors.onTertiaryContainer)
                 }
-                if (isSelected) Text("Selected", style = MaterialTheme.typography.labelMedium, color = colors.primary)
+            }
+            if (isSelected) Glyph(GlyphShape.CHECK, colors.primary, 16.dp)
+            IconButton(onClick = onFavorite, enabled = canEditFavorites) {
+                Glyph(GlyphShape.STAR, if (favorite) colors.secondary else colors.onSurfaceVariant, 19.dp,
+                    if (favorite) "Remove ${model.label} from favorites" else "Add ${model.label} to favorites", filled = favorite)
             }
         }
     }
+}
+
+@Composable
+private fun CurrentModel(model: ChatModel) {
+    val colors = MaterialTheme.colorScheme
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = colors.surfaceVariant) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text("Current model", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+            Text(model.label, style = MaterialTheme.typography.titleMedium)
+            Text("${model.provider.label} · ${model.inputSummary()}", style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun ManageFavorites(models: List<ChatModel>, onDismiss: () -> Unit, onMove: (Int, Int) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Manage favorites") },
+        text = {
+            Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                models.forEachIndexed { index, model ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(model.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        TextButton(onClick = { onMove(index, -1) }, enabled = index > 0) { Text("Up") }
+                        TextButton(onClick = { onMove(index, 1) }, enabled = index < models.lastIndex) { Text("Down") }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } }
+    )
+}
+
+private val ModelModality.inputLabel: String
+    get() = when (this) {
+        ModelModality.TEXT -> "Text"
+        ModelModality.IMAGE -> "Images"
+        ModelModality.AUDIO -> "Audio"
+        ModelModality.VIDEO -> "Video"
+        ModelModality.FILE -> "Files"
+    }
+
+internal fun ChatModel.inputSummary(): String {
+    val media = listOf(ModelModality.IMAGE, ModelModality.AUDIO, ModelModality.VIDEO)
+        .filter(::supportsAttachmentInput)
+    if (media.isEmpty() && supportsInput(ModelModality.TEXT)) return "Text only"
+    val inputs = if (supportsInput(ModelModality.TEXT)) listOf(ModelModality.TEXT) + media else media
+    return inputs.joinToString(" · ") { it.inputLabel }.ifBlank { "Input support unavailable" }
+}
+
+internal fun modelHeaderLabel(name: String, fits: (String) -> Boolean): String {
+    if (fits(name)) return name
+    val words = Regex("[^\\s/-]+").findAll(name).toList()
+    for (suffixWords in minOf(3, words.size - 2) downTo 1) {
+        val suffix = name.substring(words[words.size - suffixWords].range.first)
+        for (prefixWords in minOf(2, words.size - suffixWords - 1) downTo 1) {
+            val prefix = name.substring(0, words[prefixWords - 1].range.last + 1)
+            val candidate = "$prefix … $suffix"
+            if (fits(candidate)) return candidate
+        }
+    }
+    val last = words.lastOrNull()?.let { "… ${name.substring(it.range.first)}" }
+    return last?.takeIf(fits) ?: name
+}
+
+internal data class ModelPickerSections(val favorites: List<ChatModel>, val recent: List<ChatModel>, val catalog: List<ChatModel>) {
+    fun contains(id: String) = favorites.any { it.id == id } || recent.any { it.id == id } || catalog.any { it.id == id }
+    fun isEmpty() = favorites.isEmpty() && recent.isEmpty() && catalog.isEmpty()
+}
+
+internal fun pickerSections(
+    catalog: List<ChatModel>, favoriteIds: List<String>, recentModels: List<ChatModel>, availableById: Map<String, ChatModel>,
+    required: Set<ModelModality>, terms: List<String>, resolve: (ChatModel) -> ChatModel
+): ModelPickerSections {
+    fun visible(model: ChatModel) = required.all(model::supportsAttachmentInput) && terms.all { term ->
+        model.label.contains(term, ignoreCase = true) || model.id.contains(term, ignoreCase = true)
+    }
+
+    val favorites = favoriteIds.mapNotNull(availableById::get).map(resolve).filter(::visible)
+    val recent = recentModels.mapNotNull { availableById[it.id] }.map(resolve)
+        .filter { it.id !in favoriteIds && visible(it) }.take(4)
+    val featuredIds = (favorites + recent).mapTo(mutableSetOf()) { it.id }
+    val other = catalog.filter { it.id !in featuredIds && visible(it) }
+        .sortedByDescending { it.provider.offersUncensoredModels && it.isUncensoredVariant }
+    return ModelPickerSections(favorites, recent, other)
 }
 
 @Composable

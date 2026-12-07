@@ -21,6 +21,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -32,7 +33,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -73,11 +73,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.widget.TextViewCompat
@@ -365,25 +367,29 @@ private fun ModelControl(model: ChatModel?, enabled: Boolean, modifier: Modifier
         border = BorderStroke(1.dp, colors.outline)
     ) {
         Row(
-            Modifier.heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                model?.label ?: "Choose a model",
-                Modifier.weight(1f),
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.titleMedium
-            )
-            if (model != null) {
-                Text(
-                    model.provider.label,
-                    style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 94.dp)
-                )
+            if (model == null) {
+                Text("Choose a model", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleMedium)
+            } else {
+                Box(Modifier.semantics { contentDescription = model.provider.label }) { ProviderMark(model.provider, 24.dp) }
+                val style = MaterialTheme.typography.titleMedium
+                BoxWithConstraints(Modifier.weight(1f)) {
+                    val width = constraints.maxWidth
+                    val measurer = rememberTextMeasurer()
+                    val label = remember(model.label, style, width, measurer) {
+                        modelHeaderLabel(model.label) { candidate ->
+                            measurer.measure(candidate, style, softWrap = false, maxLines = 1).size.width <= width
+                        }
+                    }
+                    Text(label, Modifier.clearAndSetSemantics { contentDescription = model.label },
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, style = style)
+                }
             }
-            Glyph(GlyphShape.DOWN, colors.onSurfaceVariant, 17.dp)
+            Glyph(GlyphShape.DOWN, colors.onSurfaceVariant, 14.dp)
         }
     }
 }
