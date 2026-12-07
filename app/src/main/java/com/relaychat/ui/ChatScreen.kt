@@ -551,7 +551,7 @@ private fun MessageItem(
             Text(stringResource(R.string.app_name), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
         }
         Spacer(Modifier.height(7.dp))
-        if (text.isNotEmpty()) Markdown(text)
+        if (text.isNotEmpty()) MarkdownWithCodeBlocks(text) { Markdown(it) }
         when (message.status) {
             MessageStatus.STREAMING -> ReplyDots("Waiting for reply")
             MessageStatus.STOPPED -> Text(
