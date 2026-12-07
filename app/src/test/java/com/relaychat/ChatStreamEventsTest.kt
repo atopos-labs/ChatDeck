@@ -74,7 +74,8 @@ class ChatStreamEventsTest {
         assertEquals(listOf("https://other.example/page", "https://example.org/item"), sources.map { it.url })
         assertEquals(9, sources.last().answerEnd)
         assertEquals("😀 Today. [2](<https://example.org/item>)", inlineReplyCitations("😀 Today.", sources))
-        val metadata = ReplyMetadata("Looking up the date.", ReplyUsage(22, 7, 29, 2), listOf(tools.last()), sources, 200, 50)
+        val metadata = ReplyMetadata("Looking up the date.", ReplyUsage(22, 7, 29, 2), listOf(tools.last()), sources, 200, 50,
+            providerLabel = "Fixture provider", modelLabel = "Fixture model")
         assertEquals(metadata, decodeReplyMetadata(metadata.encode()))
         assertEquals(ReplyMetadata(), decodeReplyMetadata(null))
     }

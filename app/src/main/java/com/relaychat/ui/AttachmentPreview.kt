@@ -44,10 +44,7 @@ import java.io.IOException
 internal fun AttachMenu(
     enabled: Boolean,
     onAttach: (Uri) -> Unit,
-    cameraDirectory: File?,
-    onPrompts: () -> Unit,
-    searchAction: String?,
-    onSearch: (() -> Unit)?
+    cameraDirectory: File?
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -57,10 +54,6 @@ internal fun AttachMenu(
         Box {
             GlyphButton(GlyphShape.PLUS, "Add attachment", { menuOpen = true }, enabled = enabled)
             DropdownMenu(expanded = menuOpen && enabled, onDismissRequest = { menuOpen = false }) {
-                DropdownMenuItem(text = { Text("Saved prompts") }, onClick = {
-                    menuOpen = false
-                    onPrompts()
-                })
                 DropdownMenuItem(text = { Text("Photo library") }, onClick = {
                     menuOpen = false
                     try {
@@ -81,12 +74,6 @@ internal fun AttachMenu(
                         error = "No file picker is available."
                     }
                 })
-                if (searchAction != null && onSearch != null) {
-                    DropdownMenuItem(text = { Text(searchAction) }, onClick = {
-                        menuOpen = false
-                        onSearch()
-                    })
-                }
             }
         }
     }

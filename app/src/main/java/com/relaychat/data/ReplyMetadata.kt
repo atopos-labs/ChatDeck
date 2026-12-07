@@ -49,13 +49,16 @@ data class ReplyMetadata(
     val tools: List<ReplyTool> = emptyList(),
     val sources: List<ReplySource> = emptyList(),
     val elapsedMillis: Long? = null,
-    val firstTextMillis: Long? = null
+    val firstTextMillis: Long? = null,
+    val providerLabel: String? = null,
+    val modelLabel: String? = null
 )
 
 internal fun ReplyMetadata.encode(): String? {
     if (this == ReplyMetadata()) return null
     return JSONObject().put("reasoning", reasoning).put("usage", usage?.toJson())
-        .put("elapsedMs", elapsedMillis).put("firstTextMs", firstTextMillis).apply {
+        .put("elapsedMs", elapsedMillis).put("firstTextMs", firstTextMillis)
+        .put("providerLabel", providerLabel?.take(160)).put("modelLabel", modelLabel?.take(240)).apply {
             if (tools.isNotEmpty()) put("tools", JSONArray().apply {
                 tools.forEach { tool ->
                     put(JSONObject().put("id", tool.id).put("name", tool.name).put("status", tool.status)
@@ -87,7 +90,9 @@ internal fun decodeReplyMetadata(data: String?): ReplyMetadata {
             ReplySource.from(it.string("url"), it.string("title"), it.count("end")?.takeIf { end -> end <= Int.MAX_VALUE }?.toInt())
         },
         elapsedMillis = json.count("elapsedMs"),
-        firstTextMillis = json.count("firstTextMs")
+        firstTextMillis = json.count("firstTextMs"),
+        providerLabel = json.string("providerLabel")?.take(160)?.takeIf(String::isNotBlank),
+        modelLabel = json.string("modelLabel")?.take(240)?.takeIf(String::isNotBlank)
     )
 }
 

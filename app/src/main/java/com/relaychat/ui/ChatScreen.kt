@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,7 +49,10 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedButton
@@ -78,6 +83,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
@@ -95,7 +101,6 @@ import com.relaychat.data.ChatAttachment
 import com.relaychat.data.ChatModel
 import com.relaychat.data.Message
 import com.relaychat.data.MessageStatus
-import com.relaychat.data.ModelModality
 import com.relaychat.data.SavedPrompt
 import com.relaychat.data.Role as MessageRole
 import com.relaychat.data.decodeAttachments
@@ -189,16 +194,12 @@ internal fun ChatScreen(
                 color = colors.primaryContainer,
                 shape = RoundedCornerShape(11.dp)
             ) {
-                Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp)) {
-                    Text(
-                        if (model.provider.enabled) "Add an API key for ${model.provider.label} to use this model."
-                        else "Enable ${model.provider.label} in Settings to use this model.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    TextButton(onClick = onSettings, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text("Open provider settings")
-                    }
-                }
+                Text(
+                    if (model.provider.enabled) "Add an API key for ${model.provider.label} to send messages."
+                    else "Enable ${model.provider.label} to send messages.",
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    style = MaterialTheme.typography.bodyMedium
+                )
             }
         } else if (model == null && messages.isNotEmpty()) {
             Text(
@@ -250,6 +251,12 @@ internal fun ChatScreen(
             canStop = canStop,
             ready = !loadingChat && canReply,
             canAttach = !loadingChat && !busy && !importingAttachment,
+            setupAction = when {
+                loadingChat -> null
+                model == null -> "Choose model" to onPickModel
+                needsKey -> (if (model.provider.enabled) "Add key" else "Enable provider") to onSettings
+                else -> null
+            },
             appearance = appearance,
             model = model,
             webSearchEnabled = webSearchEnabled,
@@ -263,6 +270,7 @@ internal fun ChatScreen(
             onAttach = onAttach,
             onRemoveAttachment = onRemoveAttachment,
             onPickAttachmentModel = { focus.clearFocus(); onPickAttachmentModel() },
+            onNewChat = { focus.clearFocus(); onNewChat() },
             onSend = { focus.clearFocus(); onSend() },
             onStop = onStop
         )
@@ -304,7 +312,7 @@ private fun EditPromptDialog(message: Message, busy: Boolean, onDismiss: () -> U
         title = { Text("Edit prompt") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("ChatDeck will replace the messages after this prompt with a new reply.")
+                Text("A successful reply replaces the messages after this prompt. The current conversation stays intact if generation fails or you stop it.")
                 OutlinedTextField(
                     value = input,
                     onValueChange = { if (it.length <= ChatViewModel.MAX_PROMPT_CHARS) input = it },
@@ -347,7 +355,7 @@ private fun ChatHeader(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (onExport != null) GlyphButton(GlyphShape.BACKUP, "Export chat", onExport)
+            if (onExport != null) GlyphButton(GlyphShape.EXPORT, "Export chat", onExport)
             if (onEndPrivateChat != null) GlyphButton(GlyphShape.CLOSE, "End private chat", onEndPrivateChat)
             else if (title != null) GlyphButton(GlyphShape.PLUS, "New chat", onNewChat, enabled = !busy)
         }
@@ -375,7 +383,7 @@ private fun ModelControl(model: ChatModel?, enabled: Boolean, modifier: Modifier
                 Text("Choose a model", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleMedium)
             } else {
-                Box(Modifier.semantics { contentDescription = model.provider.label }) { ProviderMark(model.provider, 24.dp) }
+                Box(Modifier.clearAndSetSemantics {}) { ProviderMark(model.provider, 24.dp) }
                 val style = MaterialTheme.typography.titleMedium
                 BoxWithConstraints(Modifier.weight(1f)) {
                     val width = constraints.maxWidth
@@ -385,8 +393,12 @@ private fun ModelControl(model: ChatModel?, enabled: Boolean, modifier: Modifier
                             measurer.measure(candidate, style, softWrap = false, maxLines = 1).size.width <= width
                         }
                     }
-                    Text(label, Modifier.clearAndSetSemantics { contentDescription = model.label },
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, style = style)
+                    Column {
+                        Text(label, Modifier.clearAndSetSemantics { contentDescription = model.label },
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, style = style)
+                        Text(model.provider.label, style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
             Glyph(GlyphShape.DOWN, colors.onSurfaceVariant, 14.dp)
@@ -437,6 +449,7 @@ private fun Welcome(hasModel: Boolean, hasApiKeys: Boolean, privateChat: Boolean
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Composer(
     draft: String,
@@ -448,6 +461,7 @@ private fun Composer(
     canStop: Boolean,
     ready: Boolean,
     canAttach: Boolean,
+    setupAction: Pair<String, () -> Unit>?,
     appearance: ChatAppearance,
     model: ChatModel?,
     webSearchEnabled: Boolean,
@@ -461,34 +475,34 @@ private fun Composer(
     onAttach: (Uri) -> Unit,
     onRemoveAttachment: (ChatAttachment) -> Unit,
     onPickAttachmentModel: () -> Unit,
+    onNewChat: () -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val font = remember(appearance.font, appearance.fontPath) { appearance.fontFamily() }
     val composerStyle = chatContentStyle(appearance.textSizeSp, font).copy(color = colors.onSurface)
-    val unsupportedDraft = attachments.unsupportedInput(model)
-    val unsupportedHistory = historyAttachments.unsupportedInput(model)
-    val unsupported = unsupportedDraft ?: unsupportedHistory
-    val bytes = attachments.sumOf { if (it.inputModality == null) 0L else it.size } +
-        historyAttachments.sumOf { if (it.inputModality == null) 0L else it.size }
-    val overLimit = bytes > AttachmentStore.MAX_INLINE_BYTES
+    val draftMedia = attachments.filter { it.inputModality != null }
+    val historyMedia = historyAttachments.filter { it.inputModality != null }
+    val unsupportedDraft = draftMedia.filter { it.isUnsupportedBy(model) }
+    val unsupportedHistory = historyMedia.filter { it.isUnsupportedBy(model) }
+    val historyBytes = historyMedia.sumOf { it.size }
+    val historyOverLimit = historyBytes > AttachmentStore.MAX_INLINE_BYTES
+    val overLimit = historyBytes + draftMedia.sumOf { it.size } > AttachmentStore.MAX_INLINE_BYTES
     val attachmentWarning = when {
-        overLimit -> "This chat exceeds the 12 MB media limit."
-        unsupported != null -> {
-            val type = if (unsupported == ModelModality.IMAGE) "photos" else unsupported.name.lowercase()
-            if (unsupportedDraft != null) "This model can’t read $type."
-            else "This chat contains $type the model can’t read."
-        }
+        historyOverLimit -> "Earlier attachments exceed the 12 MB media limit."
+        overLimit -> "Attachments exceed the 12 MB media limit."
+        unsupportedDraft.isNotEmpty() || unsupportedHistory.isNotEmpty() -> "This model can’t read some attachments."
         else -> null
     }
     var focused by remember { mutableStateOf(false) }
     var promptsOpen by rememberSaveable { mutableStateOf(false) }
+    var reviewingAttachments by rememberSaveable { mutableStateOf(false) }
     Column {
         HorizontalDivider(color = colors.outlineVariant)
         if (attachments.isNotEmpty() || importingAttachment) {
             Box(Modifier.padding(horizontal = 17.dp)) {
-                Column {
+                Column(Modifier.heightIn(max = 96.dp).verticalScroll(rememberScrollState())) {
                     AttachmentList(
                         attachments, onRemove = onRemoveAttachment.takeIf { !busy && !importingAttachment },
                         store = privateSession?.attachmentStore
@@ -497,15 +511,13 @@ private fun Composer(
                 }
             }
         }
-        if (attachmentWarning != null) {
+        if (attachmentWarning != null && setupAction == null) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 17.dp).semantics { liveRegion = LiveRegionMode.Polite },
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(attachmentWarning, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = colors.error)
-                if (!overLimit) TextButton(onClick = onPickAttachmentModel, enabled = !busy && !importingAttachment) {
-                    Text("Switch model")
-                }
+                TextButton(onClick = { reviewingAttachments = true }, enabled = !busy && !importingAttachment) { Text("Review files") }
             }
         }
         Surface(
@@ -514,27 +526,18 @@ private fun Composer(
             color = colors.surface,
             border = BorderStroke(if (focused) 2.dp else 1.dp, if (focused) colors.primary else colors.outline)
         ) {
-            Row(Modifier.padding(start = 13.dp, end = 5.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.Bottom) {
-                AttachMenu(
-                    canAttach, onAttach, privateSession?.cameraDirectory, onPrompts = { promptsOpen = true },
-                    searchAction = when {
-                        webSearchMode != null -> "Turn ${if (webSearchEnabled) "off" else "on"} ${webSearchMode.label.lowercase()}"
-                        model != null && onConfigureSearch != null -> "Set up web search"
-                        else -> null
-                    },
-                    onSearch = if (webSearchMode != null) ({ onWebSearchChange(!webSearchEnabled) }) else onConfigureSearch
-                )
+            Column(Modifier.padding(horizontal = 5.dp, vertical = 4.dp)) {
                 BasicTextField(
                     value = draft,
                     onValueChange = onDraft,
-                    modifier = Modifier.weight(1f).onFocusChanged { focused = it.hasFocus }
+                    modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.hasFocus }
                         .semantics { contentDescription = "Message" },
                     textStyle = composerStyle,
                     cursorBrush = SolidColor(colors.primary),
                     keyboardOptions = if (privateSession == null) KeyboardOptions.Default else KeyboardOptions(autoCorrectEnabled = false),
                     maxLines = 5,
                     decorationBox = { field ->
-                        Box(Modifier.heightIn(min = 48.dp).padding(end = 8.dp, top = 9.dp, bottom = 9.dp), contentAlignment = Alignment.CenterStart) {
+                        Box(Modifier.heightIn(min = 40.dp).padding(horizontal = 10.dp, vertical = 7.dp), contentAlignment = Alignment.CenterStart) {
                             if (draft.isEmpty()) {
                                 Text(
                                     stringResource(R.string.message_placeholder),
@@ -545,29 +548,77 @@ private fun Composer(
                         }
                     }
                 )
-                DictationButton(draft, onDraft, enabled = ready && !busy)
-                if (webSearchMode != null && webSearchEnabled) {
-                    GlyphButton(GlyphShape.SEARCH, "Turn off ${webSearchMode.label.lowercase()}",
-                        { onWebSearchChange(false) }, enabled = ready && !busy, tint = colors.primary, iconSize = 17.dp)
-                }
-                Button(
-                    onClick = if (busy) onStop else onSend,
-                    enabled = if (busy) canStop else ready && !importingAttachment && attachmentWarning == null &&
-                        (draft.isNotBlank() || attachments.isNotEmpty()),
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (busy) colors.primary else colors.secondary,
-                        contentColor = if (busy) colors.onPrimary else colors.onSecondary,
-                        disabledContainerColor = colors.primaryContainer,
-                        disabledContentColor = colors.onSurfaceVariant
-                    ),
-                    contentPadding = PaddingValues(horizontal = 15.dp, vertical = 8.dp)
+                FlowRow(
+                    Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(if (busy) "Stop" else "Send")
+                    Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
+                        AttachMenu(canAttach, onAttach, privateSession?.cameraDirectory)
+                        GlyphButton(GlyphShape.PROMPT, "Saved prompts", { promptsOpen = true }, enabled = canAttach)
+                        DictationButton(draft, onDraft, enabled = canAttach)
+                        if (webSearchMode != null) {
+                            FilledTonalIconToggleButton(
+                                checked = webSearchEnabled, onCheckedChange = onWebSearchChange,
+                                enabled = ready && canAttach,
+                                colors = IconButtonDefaults.filledTonalIconToggleButtonColors(
+                                    checkedContainerColor = colors.secondary, checkedContentColor = colors.onSecondary
+                                ),
+                                modifier = Modifier.semantics { stateDescription = if (webSearchEnabled) "On" else "Off" }
+                            ) {
+                                Glyph(GlyphShape.SEARCH, LocalContentColor.current, 20.dp, webSearchMode.label)
+                            }
+                        } else if (model != null && onConfigureSearch != null) {
+                            GlyphButton(GlyphShape.SEARCH, "Set up web search", onConfigureSearch, enabled = canAttach)
+                        }
+                    }
+                    Button(
+                        onClick = if (busy) onStop else setupAction?.second ?: onSend,
+                        enabled = if (busy) canStop else setupAction != null ||
+                            (ready && !importingAttachment && attachmentWarning == null && (draft.isNotBlank() || attachments.isNotEmpty())),
+                        modifier = Modifier.align(Alignment.CenterVertically).heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (busy) colors.primary else colors.secondary,
+                            contentColor = if (busy) colors.onPrimary else colors.onSecondary,
+                            disabledContainerColor = colors.primaryContainer,
+                            disabledContentColor = colors.onSurfaceVariant
+                        ),
+                        contentPadding = PaddingValues(horizontal = 15.dp, vertical = 8.dp)
+                    ) {
+                        Text(if (busy) "Stop" else setupAction?.first ?: "Send")
+                    }
                 }
             }
         }
+    }
+    if (reviewingAttachments && attachmentWarning != null) {
+        val draftFiles = if (overLimit) draftMedia else unsupportedDraft
+        val historyFiles = if (overLimit) historyMedia else unsupportedHistory
+        AlertDialog(
+            onDismissRequest = { reviewingAttachments = false },
+            title = { Text("Review attachments") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(attachmentWarning)
+                    if (draftFiles.isNotEmpty()) {
+                        Text("In your draft", style = MaterialTheme.typography.titleSmall)
+                        AttachmentList(draftFiles, onRemove = onRemoveAttachment, store = privateSession?.attachmentStore)
+                    }
+                    if (historyFiles.isNotEmpty()) {
+                        Text("From earlier messages", style = MaterialTheme.typography.titleSmall)
+                        AttachmentList(historyFiles.distinctBy { it.id }, store = privateSession?.attachmentStore)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { reviewingAttachments = false }) { Text("Done") } },
+            dismissButton = {
+                if (historyOverLimit || !overLimit) {
+                    TextButton(onClick = {
+                        reviewingAttachments = false
+                        if (historyOverLimit) onNewChat() else onPickAttachmentModel()
+                    }) { Text(if (historyOverLimit) "New chat" else "Switch model") }
+                }
+            }
+        )
     }
     if (promptsOpen) {
         SavedPromptPicker(
@@ -579,10 +630,8 @@ private fun Composer(
     }
 }
 
-private fun List<ChatAttachment>.unsupportedInput(model: ChatModel?): ModelModality? =
-    if (model == null) null else firstNotNullOfOrNull { file ->
-        file.inputModality?.takeUnless(model::supportsAttachmentInput)
-    }
+private fun ChatAttachment.isUnsupportedBy(model: ChatModel?): Boolean =
+    model != null && inputModality?.let(model::supportsAttachmentInput) == false
 
 @Composable
 private fun ConversationThread(
@@ -723,8 +772,8 @@ private fun MessageItem(
     if (message.role == MessageRole.USER) {
         val files = remember(message.attachmentData) { runCatching { decodeAttachments(message.attachmentData) }.getOrDefault(emptyList()) }
         Column(Modifier.fillMaxWidth().padding(start = 15.dp), horizontalAlignment = Alignment.End) {
-            Text("You", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("You", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                 MessageActions(
                     enabled = idle, onEdit = { onEdit(message) }.takeIf { canRetry }, onDelete = { onDelete(message) },
                     bookmarked = message.bookmarkedAt != null, onBookmark = bookmark
@@ -732,21 +781,20 @@ private fun MessageItem(
                 if (onBranch != null) {
                     GlyphButton(GlyphShape.BRANCH, "Try this prompt with another model", { onBranch(message) }, enabled = idle, tint = colors.primary, iconSize = 17.dp)
                 }
-                Surface(
-                    modifier = Modifier.weight(1f, fill = false),
-                    color = colors.primaryContainer,
-                    shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 14.dp, bottomEnd = 4.dp)
-                ) {
-                    Column {
-                        if (text.isNotEmpty()) SelectionContainer {
-                            Text(
-                                text, Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
-                                color = colors.onPrimaryContainer,
-                                style = messageStyle
-                            )
-                        }
-                        if (files.isNotEmpty()) AttachmentList(files, store = attachmentStore)
+            }
+            Surface(
+                color = colors.primaryContainer,
+                shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 14.dp, bottomEnd = 4.dp)
+            ) {
+                Column {
+                    if (text.isNotEmpty()) SelectionContainer {
+                        Text(
+                            text, Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
+                            color = colors.onPrimaryContainer,
+                            style = messageStyle
+                        )
                     }
+                    if (files.isNotEmpty()) AttachmentList(files, store = attachmentStore)
                 }
             }
         }
@@ -756,10 +804,17 @@ private fun MessageItem(
     val metadata = live?.metadata ?: remember(message.replyMetadata) { decodeReplyMetadata(message.replyMetadata) }
     val answer = remember(text, metadata.sources) { inlineReplyCitations(text, metadata.sources) }
     Column(Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.Top) {
             BrandMark(25.dp, filled = false)
             Spacer(Modifier.width(7.dp))
-            Text(stringResource(R.string.app_name), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+            Column(Modifier.weight(1f)) {
+                Text(metadata.modelLabel ?: stringResource(R.string.app_name), style = MaterialTheme.typography.labelMedium,
+                    color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                metadata.providerLabel?.takeUnless { it == metadata.modelLabel }?.let { provider ->
+                    Text(provider, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
         }
         Spacer(Modifier.height(7.dp))
         ReplyReasoning(message.id, metadata.reasoning, messageStyle)
