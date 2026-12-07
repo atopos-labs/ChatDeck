@@ -98,6 +98,7 @@ fun ChatScreen(
     title: String?,
     loadingChat: Boolean,
     messages: List<Message>,
+    alternatives: Map<String, Int>,
     searchTargetMessageId: String?,
     liveReply: LiveReply?,
     draft: String,
@@ -114,6 +115,7 @@ fun ChatScreen(
     onSend: () -> Unit,
     onStop: () -> Unit,
     onRetry: () -> Unit,
+    onSwitchAlternative: (String, Int) -> Unit,
     onNewChat: () -> Unit,
     onHistory: () -> Unit,
     onSettings: () -> Unit,
@@ -172,7 +174,7 @@ fun ChatScreen(
                 else -> ConversationThread(
                     title, messages, searchTargetMessageId, liveReply, busy, canReply, onRetry, onBranch,
                     onEdit = { editingId = it.id }, onDelete = { deletingId = it.id }, speech = speech,
-                    appearance = appearance
+                    appearance = appearance, alternatives = alternatives, onSwitchAlternative = onSwitchAlternative
                 )
             }
         }
@@ -458,7 +460,9 @@ private fun ConversationThread(
     onEdit: (Message) -> Unit,
     onDelete: (Message) -> Unit,
     speech: ChatSpeechController,
-    appearance: ChatAppearance
+    appearance: ChatAppearance,
+    alternatives: Map<String, Int>,
+    onSwitchAlternative: (String, Int) -> Unit
 ) {
     val targetIndex = remember(messages, searchTargetMessageId) {
         if (searchTargetMessageId == null) -1 else messages.indexOfFirst { it.id == searchTargetMessageId }
@@ -515,13 +519,28 @@ private fun ConversationThread(
                 Modifier.border(1.dp, outline, RoundedCornerShape(13.dp)).padding(8.dp)
             } else Modifier
             Box(highlight) {
-                MessageItem(
-                    message, live?.text ?: message.text, !busy, index == messages.lastIndex, canRetryLast,
-                    onRetry, onBranch, onEdit, onDelete, speech, appearance
-                )
+                Column {
+                    MessageItem(
+                        message, live?.text ?: message.text, !busy, index == messages.lastIndex, canRetryLast,
+                        onRetry, onBranch, onEdit, onDelete, speech, appearance
+                    )
+                    val total = alternatives[message.id] ?: 0
+                    if (total > 1 && message.status != MessageStatus.STREAMING) {
+                        ReplyVersions(message.variantOrdinal, total, !busy) { offset -> onSwitchAlternative(message.id, offset) }
+                    }
+                }
             }
         }
         item { Spacer(Modifier.height(2.dp)) }
+    }
+}
+
+@Composable
+private fun ReplyVersions(ordinal: Int, total: Int, enabled: Boolean, onSwitch: (Int) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        GlyphButton(GlyphShape.BACK, "Previous reply version", { onSwitch(-1) }, enabled = enabled && ordinal > 0)
+        Text("Reply ${ordinal + 1} of $total", style = MaterialTheme.typography.labelMedium)
+        GlyphButton(GlyphShape.RIGHT, "Next reply version", { onSwitch(1) }, enabled = enabled && ordinal + 1 < total)
     }
 }
 

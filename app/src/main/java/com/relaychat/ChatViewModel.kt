@@ -34,6 +34,7 @@ import com.relaychat.data.Role
 import com.relaychat.data.decodeAttachments
 import com.relaychat.data.encodeAttachments
 import com.relaychat.data.searchMessages
+import com.relaychat.data.toAlternative
 import com.relaychat.data.ModelModality
 import com.relaychat.network.ChatApi
 import com.relaychat.network.ChatFailure
@@ -49,6 +50,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -68,7 +70,7 @@ private const val draftPreferencePrefix = "chat_draft:"
 private const val attachmentPreferencePrefix = "attachment_draft:"
 
 enum class AppearanceMode { LIGHT, DARK, SYSTEM }
-data class Transcript(val chatId: String?, val messages: List<Message>)
+data class Transcript(val chatId: String?, val messages: List<Message>, val alternatives: Map<String, Int> = emptyMap())
 data class LiveReply(val messageId: String, val text: String)
 data class CompletedReply(val chatId: String, val messageId: String, val text: String)
 
@@ -98,7 +100,9 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     @OptIn(ExperimentalCoroutinesApi::class)
     val transcript = selectedId.flatMapLatest { id ->
         if (id == null) flowOf(Transcript(null, emptyList()))
-        else dao.observeMessages(id).map { Transcript(id, it) }
+        else combine(dao.observeMessages(id), dao.observeReplyAlternatives(id)) { messages, alternatives ->
+            Transcript(id, messages, alternatives.associate { it.messageId to it.total })
+        }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, Transcript(null, emptyList()))
 
     var draft by mutableStateOf("")
@@ -153,7 +157,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     init {
         viewModelScope.launch {
             try {
-                dao.recoverInterruptedReplies()
+                database.withTransaction {
+                    dao.recoverInterruptedReplies()
+                    dao.recoverReplyAlternatives()
+                }
                 builtInConfigured = withContext(Dispatchers.IO) { vault.providers() }
                 if (!providerSettings.load()) notice = "Android couldn’t unlock some provider settings."
                 val saved = try {
@@ -427,10 +434,35 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             val history = dao.messages(id)
             val last = history.lastOrNull()?.takeIf { it.role == Role.ASSISTANT } ?: error("Missing reply")
             check(history.any { it.role == Role.USER })
-            val assistant = last.copy(text = "", status = MessageStatus.STREAMING, error = null)
+            dao.saveAlternative(last.toAlternative())
+            val assistant = last.copy(
+                text = "", status = MessageStatus.STREAMING, error = null,
+                createdAt = System.currentTimeMillis(), variantOrdinal = dao.lastReplyOrdinal(last.id) + 1
+            )
             dao.update(assistant)
             dao.touch(id, System.currentTimeMillis())
             PendingReply(chat, history.dropLast(1), assistant)
+        }
+    }
+
+    fun switchAlternative(messageId: String, offset: Int) {
+        if (!ready || busy) return
+        val chatId = selectedId.value ?: return
+        viewModelScope.launch {
+            try {
+                database.withTransaction {
+                    val current = dao.message(chatId, messageId) ?: return@withTransaction
+                    val alternate = dao.replyAlternative(messageId, current.variantOrdinal + offset) ?: return@withTransaction
+                    dao.update(current.copy(
+                        text = alternate.text, status = alternate.status, error = alternate.error,
+                        createdAt = alternate.createdAt, variantOrdinal = alternate.ordinal
+                    ))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                notice = "Could not switch reply versions."
+            }
         }
     }
 
@@ -443,7 +475,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             check(promptIndex >= 0)
             val id = uuid()
             val messages = history.take(promptIndex + 1).mapIndexed { position, message ->
-                message.copy(id = uuid(), conversationId = id, position = position)
+                message.copy(id = uuid(), conversationId = id, position = position, variantOrdinal = 0)
             }
             val chat = newConversation(id, titleFrom(messages.last().text.ifEmpty { "Attachment chat" }), model, System.currentTimeMillis())
             val assistant = blankReply(id, messages.size)
@@ -697,7 +729,11 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         } finally {
             withContext(NonCancellable) {
                 val text = content.toString()
-                dao.update(reply.message.copy(text = text, status = status, error = error))
+                val completed = reply.message.copy(text = text, status = status, error = error)
+                database.withTransaction {
+                    dao.update(completed)
+                    if (completed.variantOrdinal > 0) dao.saveAlternative(completed.toAlternative())
+                }
                 if (status == MessageStatus.COMPLETE && text.isNotBlank()) {
                     _completedReplies.tryEmit(CompletedReply(reply.chat.id, reply.message.id, text))
                 }

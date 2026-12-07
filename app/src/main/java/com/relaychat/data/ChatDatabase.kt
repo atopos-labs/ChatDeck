@@ -10,6 +10,7 @@ import androidx.room.RawQuery
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
@@ -54,7 +55,8 @@ data class Message(
     val status: MessageStatus = MessageStatus.COMPLETE,
     val error: String? = null,
     @ColumnInfo(defaultValue = "'[]'") val attachmentData: String = "[]",
-    val createdAt: Long? = null
+    val createdAt: Long? = null,
+    @ColumnInfo(defaultValue = "0") val variantOrdinal: Int = 0
 )
 
 @Fts4(tokenizer = "unicode61")
@@ -78,6 +80,24 @@ interface ChatDao {
 
     @Query("SELECT * FROM Message WHERE conversationId = :chatId ORDER BY position")
     fun observeMessages(chatId: String): Flow<List<Message>>
+
+    @Query("SELECT ReplyAlternative.messageId, COUNT(*) AS total FROM ReplyAlternative JOIN Message ON ReplyAlternative.messageId = Message.id WHERE Message.conversationId = :chatId GROUP BY ReplyAlternative.messageId")
+    fun observeReplyAlternatives(chatId: String): Flow<List<ReplyAlternativeCount>>
+
+    @Query("SELECT * FROM Message WHERE conversationId = :chatId AND id = :messageId")
+    suspend fun message(chatId: String, messageId: String): Message?
+
+    @Query("SELECT * FROM ReplyAlternative WHERE messageId = :messageId AND ordinal = :ordinal")
+    suspend fun replyAlternative(messageId: String, ordinal: Int): ReplyAlternative?
+
+    @Query("SELECT COALESCE(MAX(ordinal), -1) FROM ReplyAlternative WHERE messageId = :messageId")
+    suspend fun lastReplyOrdinal(messageId: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveAlternative(reply: ReplyAlternative)
+
+    @Query("INSERT OR IGNORE INTO ReplyAlternative(messageId, ordinal, text, status, error, createdAt) SELECT id, variantOrdinal, text, status, error, createdAt FROM Message WHERE variantOrdinal > 0 AND role = 'ASSISTANT'")
+    suspend fun recoverReplyAlternatives()
 
     @RawQuery(observedEntities = [Message::class, Conversation::class, MessageSearchIndex::class])
     fun observeIndexedMessageSearch(query: SupportSQLiteQuery): Flow<List<MessageSearchHit>>
@@ -128,7 +148,7 @@ interface ChatDao {
     suspend fun recoverInterruptedReplies()
 }
 
-@Database(entities = [Conversation::class, Message::class, MessageSearchIndex::class], version = 6, exportSchema = false)
+@Database(entities = [Conversation::class, Message::class, MessageSearchIndex::class, ReplyAlternative::class], version = 7, exportSchema = false)
 abstract class ChatDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
 
@@ -162,13 +182,23 @@ abstract class ChatDatabase : RoomDatabase() {
                 installMessageSearchIndex(db)
             }
         }
+        private val migration6To7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE Message ADD COLUMN variantOrdinal INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("""CREATE TABLE IF NOT EXISTS `ReplyAlternative` (
+                    `messageId` TEXT NOT NULL, `ordinal` INTEGER NOT NULL, `text` TEXT NOT NULL,
+                    `status` TEXT NOT NULL, `error` TEXT, `createdAt` INTEGER, PRIMARY KEY(`messageId`, `ordinal`),
+                    FOREIGN KEY(`messageId`) REFERENCES `Message`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                )""".trimIndent())
+            }
+        }
 
         fun get(context: Context): ChatDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext,
                 ChatDatabase::class.java,
                 "relay-chat.db"
-            ).addMigrations(migration1To2, migration2To3, migration3To4, migration4To5, migration5To6)
+            ).addMigrations(migration1To2, migration2To3, migration3To4, migration4To5, migration5To6, migration6To7)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) { installMessageSearchIndex(db) }
                 }).build().also { instance = it }
