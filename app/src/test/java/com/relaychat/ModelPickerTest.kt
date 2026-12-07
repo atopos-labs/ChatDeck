@@ -1,6 +1,7 @@
 package com.relaychat
 
 import com.relaychat.data.ChatModel
+import com.relaychat.data.CustomProvider
 import com.relaychat.data.ModelCatalogInfo
 import com.relaychat.data.ModelCapability
 import com.relaychat.data.ModelModality
@@ -10,10 +11,15 @@ import com.relaychat.ui.catalogDetails
 import com.relaychat.ui.modelSummaryBadges
 import com.relaychat.ui.inputSummary
 import com.relaychat.ui.ModelCatalogState
+import com.relaychat.ui.ModelListFilter
+import com.relaychat.ui.isImageReady
+import com.relaychat.ui.matchesModelFilters
 import com.relaychat.ui.modelHeaderLabel
+import com.relaychat.ui.pickerFeatureBadges
 import com.relaychat.ui.pickerSections
 import com.relaychat.ui.reportedCapabilities
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -86,6 +92,55 @@ class ModelPickerTest {
         assertTrue(advertisedVision.reportedCapabilities(ModelCatalogState.LOADED).contains("Inputs text, image"))
         assertTrue(advertisedVision.modelSummaryBadges().contains("Input · Text, Image"))
         assertEquals("Text only", advertisedVision.inputSummary())
+        assertFalse(advertisedVision.isImageReady(providerConfigured = true, catalogOnly = false))
+        assertTrue(advertisedVision.matchesModelFilters(
+            ModelListFilter.IMAGES.mask, favorite = false, providerConfigured = true, catalogOnly = false, managing = true
+        ))
+        assertFalse(advertisedVision.matchesModelFilters(
+            ModelListFilter.IMAGES.mask, favorite = false, providerConfigured = true, catalogOnly = false, managing = false
+        ))
+    }
+
+    @Test
+    fun imageReadinessRequiresAnEnabledConfiguredChatProvider() {
+        val disabled = CustomProvider(
+            "custom_12345678-1234-1234-1234-123456789abc", "Disabled", "https://example.com/",
+            vision.provider.protocol, "models", "chat/completions", enabled = false
+        )
+
+        assertTrue(vision.isImageReady(providerConfigured = true, catalogOnly = false))
+        assertFalse(vision.isImageReady(providerConfigured = false, catalogOnly = false))
+        assertFalse(vision.isImageReady(providerConfigured = true, catalogOnly = true))
+        assertFalse(vision.copy(provider = disabled).isImageReady(providerConfigured = true, catalogOnly = false))
+    }
+
+    @Test
+    fun capabilityAndFavoriteFiltersIntersectWithSearchAndRequiredInputs() {
+        val match = vision.copy(
+            catalogInfo = ModelCatalogInfo(true, listOf("image"), listOf("text"),
+                setOf(ModelCapability.REASONING), null, null, null),
+            settings = vision.settings.copy(capabilities = setOf(ModelCapability.TOOLS))
+        )
+        val nonFavorite = match.copy(id = "non-favorite")
+        val wrongInput = match.copy(id = "wrong-input", settings = match.settings.copy(inputModalities = setOf(ModelModality.TEXT)))
+        val wrongName = match.copy(id = "off-topic", label = "Alternate")
+        val noReasoning = match.copy(id = "no-feature", catalogInfo = null)
+        val models = listOf(match, nonFavorite, wrongInput, wrongName, noReasoning)
+        val favorites = listOf(match.id, wrongInput.id, wrongName.id, noReasoning.id)
+        val filters = ModelListFilter.REASONING.mask or ModelListFilter.TOOLS.mask or ModelListFilter.FAVORITES.mask
+        val sections = pickerSections(
+            models, favorites, listOf(nonFavorite), models.associateBy(ChatModel::id),
+            setOf(ModelModality.IMAGE), listOf("everyday"),
+            matchesFilters = {
+                it.matchesModelFilters(filters, it.id in favorites, providerConfigured = true, catalogOnly = false, managing = false)
+            },
+            resolve = { it }
+        )
+
+        assertEquals(listOf(match), sections.favorites)
+        assertTrue(sections.recent.isEmpty())
+        assertTrue(sections.catalog.isEmpty())
+        assertEquals(listOf("Reasoning · Reported", "Tools · Configured"), match.pickerFeatureBadges())
     }
 
     @Test

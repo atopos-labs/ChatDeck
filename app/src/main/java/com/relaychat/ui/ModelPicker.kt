@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,6 +29,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -99,6 +102,7 @@ fun ModelPicker(
     }
     val provider = catalogProvider ?: providers.firstOrNull { it.name == providerName } ?: Provider.OPENAI
     var search by rememberSaveable(providerName) { mutableStateOf("") }
+    var modelFilters by rememberSaveable { mutableIntStateOf(0) }
     var custom by rememberSaveable(providerName) { mutableStateOf(false) }
     var choiceId by rememberSaveable(providerName) { mutableStateOf<String?>(null) }
     var manualModelId by rememberSaveable(providerName) { mutableStateOf<String?>(null) }
@@ -107,6 +111,7 @@ fun ModelPicker(
     var credentialProvider by remember { mutableStateOf<ProviderProfile?>(null) }
     var allFavorites by rememberSaveable { mutableStateOf(false) }
     var allFavoritesSearch by rememberSaveable { mutableStateOf("") }
+    var allFavoritesFilters by rememberSaveable { mutableIntStateOf(0) }
     var allFavoritesChoice by rememberSaveable { mutableStateOf<String?>(null) }
     val providerListState = rememberLazyListState()
     val allFavoritesListState = rememberLazyListState()
@@ -144,7 +149,8 @@ fun ModelPicker(
         }
     }
     BackHandler(savingFavorites || pendingFavorites.isNotEmpty() || allFavorites, onBack = goBack)
-    val connected = provider in viewModel.configured
+    val configuredProviders = viewModel.configured
+    val connected = provider in configuredProviders
     var browsedModels by remember(provider) { mutableStateOf(emptyList<ChatModel>()) }
     var browseLoading by remember(provider) { mutableStateOf(false) }
     var browseError by remember(provider) { mutableStateOf<String?>(null) }
@@ -174,7 +180,13 @@ fun ModelPicker(
         favoriteIds.map { ChatModel(provider, it, it) }).distinctBy { it.id }.associateBy { it.id }
     val query = search.trim()
     val terms = query.split(Regex("\\s+")).filter { it.isNotEmpty() }
-    val sections = pickerSections(catalog, favoriteIds, recent, availableById, requiredInputs, terms, viewModel::resolveModel)
+    val sections = pickerSections(
+        catalog, favoriteIds, recent, availableById, requiredInputs, terms,
+        matchesFilters = { model ->
+            model.matchesModelFilters(modelFilters, model.id in favoriteIds, connected, catalogOnly(model), managing)
+        },
+        resolve = viewModel::resolveModel
+    )
     val allFavoriteModels = if (allFavorites) providers.flatMap { candidate ->
         val ids = favoritesFor(candidate)
         if (ids.isEmpty()) emptyList() else {
@@ -185,18 +197,24 @@ fun ModelPicker(
     } else emptyList()
     val allFavoriteTerms = allFavoritesSearch.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
     val visibleFavorites = allFavoriteModels.filter { model ->
-        (managing || !catalogOnly(model)) && requiredInputs.all(model::supportsAttachmentInput) && allFavoriteTerms.all { term ->
-            model.label.contains(term, ignoreCase = true) || model.id.contains(term, ignoreCase = true) ||
-                model.provider.label.contains(term, ignoreCase = true)
-        }
+        val isCatalogOnly = catalogOnly(model)
+        (managing || !isCatalogOnly) && requiredInputs.all(model::supportsAttachmentInput) &&
+            model.matchesModelFilters(allFavoritesFilters, true, model.provider in configuredProviders, isCatalogOnly, managing) &&
+            allFavoriteTerms.all { term ->
+                model.label.contains(term, ignoreCase = true) || model.id.contains(term, ignoreCase = true) ||
+                    model.provider.label.contains(term, ignoreCase = true)
+            }
     }
-    val choice = when {
+    val selectedChoice = when {
         allFavorites -> visibleFavorites.firstOrNull { it.favoriteKey() == allFavoritesChoice }
         !connected -> null
         choiceId != null -> availableById[choiceId]?.let(viewModel::resolveModel)
             ?: manualModelId?.takeIf { it == choiceId }?.let { viewModel.resolveModel(ChatModel(provider, it, it)) }
         current?.provider?.name == provider.name -> availableById[current.id]
         else -> null
+    }
+    val choice = selectedChoice?.takeIf {
+        allFavorites || modelFilters == 0 || sections.contains(it.id) || it.id == manualModelId
     }
 
     fun saveFavorites(afterSave: () -> Unit = {}) {
@@ -251,7 +269,7 @@ fun ModelPicker(
             canEditFavorites = !savingFavorites,
             showDetails = managing,
             showProvider = allFavorites,
-            providerConfigured = model.provider in viewModel.configured,
+            providerConfigured = model.provider in configuredProviders,
             catalogOnly = catalogOnly(model),
             catalogState = catalogState(model.provider),
             onDetails = { viewingModel = model },
@@ -296,15 +314,20 @@ fun ModelPicker(
                         shape = RoundedCornerShape(11.dp)
                     )
                 }
+                item("favorites-filters") {
+                    ModelFilterChips(allFavoritesFilters, showFavorites = false) { allFavoritesFilters = it }
+                }
                 items(visibleFavorites, key = { it.favoriteKey() }) { renderModel(it) }
                 if (visibleFavorites.isEmpty()) item("favorites-empty") {
-                    Text(
+                    ModelFilterEmptyState(
                         when {
                             allFavoriteModels.isEmpty() -> "Star a model to find it here."
+                            allFavoritesFilters != 0 -> "No favorites match your filters."
                             allFavoritesSearch.isNotBlank() -> "No favorites match your search."
                             else -> "No favorites support these attachments."
                         },
-                        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant
+                        canClear = allFavoritesFilters != 0,
+                        onClear = { allFavoritesFilters = 0 }
                     )
                 }
                 return@LazyColumn
@@ -356,6 +379,9 @@ fun ModelPicker(
                             GlyphButton(GlyphShape.RETRY, "Refresh models", { refresh() }, enabled = !loading)
                         }
                     }
+                    item("model-filters") {
+                        ModelFilterChips(modelFilters) { modelFilters = it }
+                    }
                     if (favoriteIds.isNotEmpty()) item("favorites") {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text("Favorites", style = MaterialTheme.typography.titleMedium)
@@ -384,13 +410,15 @@ fun ModelPicker(
                         }
                     } else if (sections.isEmpty()) {
                         item("empty") {
-                            Text(
+                            ModelFilterEmptyState(
                                 when {
+                                    modelFilters != 0 -> "No models match your filters."
                                     query.isNotEmpty() -> "No models match your search."
                                     requiredInputs.isNotEmpty() -> "No compatible models listed. Try another provider."
                                     else -> "No models are listed for this key."
                                 },
-                                style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant
+                                canClear = modelFilters != 0,
+                                onClear = { modelFilters = 0 }
                             )
                         }
                     }
@@ -507,6 +535,29 @@ fun ModelPicker(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ModelFilterChips(filters: Int, showFavorites: Boolean = true, onChange: (Int) -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (filter in ModelListFilter.entries) {
+            if (filter == ModelListFilter.FAVORITES && !showFavorites) continue
+            FilterChip(
+                selected = filter.isActive(filters),
+                onClick = { onChange(filters xor filter.mask) },
+                label = { Text(filter.label) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ModelFilterEmptyState(message: String, canClear: Boolean, onClear: () -> Unit) {
+    Column {
+        Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (canClear) TextButton(onClick = onClear) { Text("Clear filters") }
+    }
+}
+
 @Composable
 private fun ProviderMenu(
     selected: ProviderProfile,
@@ -578,6 +629,14 @@ private fun ModelRow(
     val darkSurface = colors.surface.luminance() < 0.5f
     val selectionColor = if (darkSurface) Color(0xFFA9C7FE) else colors.secondary
     val favoriteColor = if (darkSurface) Color(0xFFFFD365) else Color(0xFF996700)
+    val imageReady = model.isImageReady(providerConfigured, catalogOnly)
+    val imageStatus = when {
+        imageReady && showDetails -> "Images ready in ChatDeck"
+        catalogOnly || imageReady -> null
+        model.supportsAttachmentInput(ModelModality.IMAGE) -> "Images need provider setup"
+        model.reportsImageInput() -> "Images need model setup"
+        else -> null
+    }
     Surface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth().semantics { selected = isSelected },
@@ -609,10 +668,20 @@ private fun ModelRow(
                         )
                     }
                     if (!showDetails) {
-                        Text(model.inputSummary(), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                        Text(
+                            model.inputSummary(showImageReadiness = imageReady),
+                            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant
+                        )
+                        ModelCapabilityBadges(model.pickerFeatureBadges())
+                    }
+                    if (imageStatus != null) {
+                        Text(
+                            imageStatus, style = MaterialTheme.typography.labelSmall,
+                            color = if (imageReady) colors.tertiary else colors.onSurfaceVariant
+                        )
                     }
                     if (catalogOnly) Text("Catalog only", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                    if (fitsAttachments) {
+                    if (fitsAttachments && providerConfigured && !catalogOnly) {
                         Text("Fits attachments", style = MaterialTheme.typography.labelSmall, color = colors.onTertiaryContainer)
                     }
                 }
@@ -635,7 +704,9 @@ private fun ModelRow(
             }
             if (showDetails) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val badges = remember(model.catalogInfo) { model.modelSummaryBadges() }
+                    val badges = remember(model.catalogInfo, model.settings.capabilities) {
+                        model.modelSummaryBadges(includePickerCapabilities = true)
+                    }
                     val tokens = remember(model.catalogInfo) { model.modelTokenSummary() }
                     ModelCapabilityBadges(badges)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -699,12 +770,14 @@ private val ModelModality.inputLabel: String
         ModelModality.FILE -> "Files"
     }
 
-internal fun ChatModel.inputSummary(): String {
+internal fun ChatModel.inputSummary(showImageReadiness: Boolean = false): String {
     val media = listOf(ModelModality.IMAGE, ModelModality.AUDIO, ModelModality.VIDEO)
         .filter(::supportsAttachmentInput)
     if (media.isEmpty() && supportsInput(ModelModality.TEXT)) return "Text only"
     val inputs = if (supportsInput(ModelModality.TEXT)) listOf(ModelModality.TEXT) + media else media
-    return inputs.joinToString(" · ") { it.inputLabel }.ifBlank { "Input support unavailable" }
+    return inputs.joinToString(" · ") {
+        if (it == ModelModality.IMAGE && showImageReadiness) "Images ready in ChatDeck" else it.inputLabel
+    }.ifBlank { "Input support unavailable" }
 }
 
 internal enum class ModelCatalogState { NOT_LOADED, LOADING, UNAVAILABLE, LOADED }
@@ -725,10 +798,12 @@ internal fun ChatModel.reportedCapabilities(state: ModelCatalogState): String {
     }
 }
 
-internal fun ChatModel.reportedFeatureLabels(includeConfigured: Boolean = false): List<String> = buildList {
+internal fun ChatModel.reportedFeatureLabels(
+    includeConfigured: Boolean = false, includeReasoningAndTools: Boolean = true
+): List<String> = buildList {
     val capabilities = catalogInfo?.capabilities.orEmpty() + settings.capabilities.takeIf { includeConfigured }.orEmpty()
-    if (ModelCapability.REASONING in capabilities) add("Reasoning")
-    if (ModelCapability.TOOLS in capabilities) add("Tools")
+    if (includeReasoningAndTools && ModelCapability.REASONING in capabilities) add("Reasoning")
+    if (includeReasoningAndTools && ModelCapability.TOOLS in capabilities) add("Tools")
     val features = catalogInfo?.features.orEmpty()
     if (CatalogFeature.STREAMING in features) add("Streaming")
     if (CatalogFeature.WEB_ACCESS in features) add("Provider web access")
@@ -773,11 +848,13 @@ internal data class ModelPickerSections(val favorites: List<ChatModel>, val rece
 
 internal fun pickerSections(
     catalog: List<ChatModel>, favoriteIds: List<String>, recentModels: List<ChatModel>, availableById: Map<String, ChatModel>,
-    required: Set<ModelModality>, terms: List<String>, resolve: (ChatModel) -> ChatModel
+    required: Set<ModelModality>, terms: List<String>, matchesFilters: (ChatModel) -> Boolean = { true },
+    resolve: (ChatModel) -> ChatModel
 ): ModelPickerSections {
-    fun visible(model: ChatModel) = required.all(model::supportsAttachmentInput) && terms.all { term ->
-        model.label.contains(term, ignoreCase = true) || model.id.contains(term, ignoreCase = true)
-    }
+    fun visible(model: ChatModel) =
+        required.all(model::supportsAttachmentInput) && matchesFilters(model) && terms.all { term ->
+            model.label.contains(term, ignoreCase = true) || model.id.contains(term, ignoreCase = true)
+        }
 
     val favorites = favoriteIds.mapNotNull(availableById::get).map(resolve).filter(::visible)
     val recent = recentModels.mapNotNull { availableById[it.id] }.map(resolve)

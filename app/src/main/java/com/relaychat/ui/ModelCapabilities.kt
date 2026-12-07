@@ -16,6 +16,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.relaychat.data.ChatModel
+import com.relaychat.data.ModelCapability
+import com.relaychat.data.ModelModality
+import com.relaychat.data.supportsAttachmentInput
 import java.text.NumberFormat
 
 private fun List<String>.modalities() = joinToString { value ->
@@ -39,11 +42,51 @@ internal fun ModelCapabilityBadges(labels: List<String>) {
     }
 }
 
-internal fun ChatModel.modelSummaryBadges(): List<String> = buildList {
+internal enum class ModelListFilter(val label: String, val capability: ModelCapability? = null) {
+    IMAGES("Images"),
+    REASONING("Reasoning", ModelCapability.REASONING),
+    TOOLS("Tools", ModelCapability.TOOLS),
+    FAVORITES("Favorites");
+
+    val mask: Int get() = 1 shl ordinal
+
+    fun isActive(filters: Int): Boolean = filters and mask != 0
+}
+
+internal fun ChatModel.isImageReady(providerConfigured: Boolean, catalogOnly: Boolean): Boolean =
+    provider.enabled && providerConfigured && !catalogOnly && supportsAttachmentInput(ModelModality.IMAGE)
+
+internal fun ChatModel.reportsImageInput(): Boolean =
+    catalogInfo?.inputs.orEmpty().any { it.equals("image", ignoreCase = true) }
+
+internal fun ChatModel.matchesModelFilters(
+    filters: Int, favorite: Boolean, providerConfigured: Boolean, catalogOnly: Boolean, managing: Boolean
+): Boolean = ModelListFilter.entries.all { filter ->
+    !filter.isActive(filters) || when (filter) {
+        ModelListFilter.IMAGES -> isImageReady(providerConfigured, catalogOnly) ||
+            managing && (reportsImageInput() || !catalogOnly && supportsAttachmentInput(ModelModality.IMAGE))
+        ModelListFilter.FAVORITES -> favorite
+        ModelListFilter.REASONING, ModelListFilter.TOOLS -> capabilitySource(filter.capability) != null
+    }
+}
+
+internal fun ChatModel.pickerFeatureBadges(): List<String> = ModelListFilter.entries.mapNotNull { filter ->
+    capabilitySource(filter.capability)?.let { source -> "${filter.label} · $source" }
+}
+
+private fun ChatModel.capabilitySource(capability: ModelCapability?): String? = when {
+    capability == null -> null
+    capability in catalogInfo?.capabilities.orEmpty() -> "Reported"
+    capability in settings.capabilities -> "Configured"
+    else -> null
+}
+
+internal fun ChatModel.modelSummaryBadges(includePickerCapabilities: Boolean = false): List<String> = buildList {
     val info = catalogInfo
     info?.inputs?.takeIf { it.isNotEmpty() }?.let { add("Input · ${it.modalities()}") }
     info?.outputs?.takeIf { it.isNotEmpty() }?.let { add("Output · ${it.modalities()}") }
-    addAll(reportedFeatureLabels())
+    addAll(reportedFeatureLabels(includeReasoningAndTools = !includePickerCapabilities))
+    if (includePickerCapabilities) addAll(pickerFeatureBadges())
 }
 
 internal fun ChatModel.modelTokenSummary(): String = buildList {
