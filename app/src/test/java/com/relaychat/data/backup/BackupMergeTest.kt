@@ -1,10 +1,12 @@
 package com.relaychat.data.backup
 
+import com.relaychat.data.ChatAttachment
 import com.relaychat.data.Conversation
 import com.relaychat.data.Message
 import com.relaychat.data.MessageStatus
 import com.relaychat.data.Provider
 import com.relaychat.data.Role
+import com.relaychat.data.decodeAttachments
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -102,6 +104,87 @@ class BackupMergeTest {
     }
 
     @Test
+    fun customProviderIdDifferenceIsAConflict() {
+        val plan = planMerge(
+            BackupSnapshot(
+                listOf(backupChat.copy(customProviderId = "custom_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")),
+                emptyList()
+            ),
+            existingConversations = listOf(
+                backupChat.toConversation().copy(customProviderId = "custom_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+            ),
+            existingMessages = emptyList()
+        )
+
+        assertTrue(plan.conversations.isEmpty())
+        assertEquals(0, plan.conversationsUnchanged)
+        assertEquals(1, plan.conversationsConflicted)
+    }
+
+    @Test
+    fun createdAtDifferenceIsAConflictForVersion2() {
+        val plan = planMerge(
+            BackupSnapshot(
+                listOf(backupChat.copy(createdAt = 1_600_000_000_000)),
+                emptyList()
+            ),
+            existingConversations = listOf(backupChat.toConversation().copy(createdAt = 1_650_000_000_000)),
+            existingMessages = emptyList()
+        )
+
+        assertTrue(plan.conversations.isEmpty())
+        assertEquals(0, plan.conversationsUnchanged)
+        assertEquals(1, plan.conversationsConflicted)
+    }
+
+    @Test
+    fun version1IgnoresFieldsItCouldNotStore() {
+        val plan = planMerge(
+            BackupSnapshot(listOf(backupChat), backupMessages, formatVersion = 1),
+            existingConversations = listOf(
+                backupChat.toConversation().copy(
+                    createdAt = 1_650_000_000_000,
+                    customProviderId = "custom_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+                )
+            ),
+            existingMessages = backupMessages.map { it.toMessage() }
+        )
+
+        assertTrue(plan.conversations.isEmpty())
+        assertTrue(plan.messages.isEmpty())
+        assertEquals(1, plan.conversationsUnchanged)
+        assertEquals(0, plan.conversationsConflicted)
+    }
+
+    @Test
+    fun insertedMessageCarriesAttachmentDescriptorsAndTimestamps() {
+        val attachment = BackupAttachment(
+            id = "11111111-1111-4111-8111-111111111111",
+            messageId = "msg-1",
+            conversationId = "chat-1",
+            name = "photo.png",
+            mediaType = "image/png",
+            size = 3
+        )
+        val plan = planMerge(
+            BackupSnapshot(
+                conversations = listOf(backupChat),
+                messages = listOf(backupMessages.first().copy(createdAt = 1_600_000_000_100)),
+                attachments = listOf(attachment)
+            ),
+            existingConversations = emptyList(),
+            existingMessages = emptyList()
+        )
+
+        val inserted = plan.messages.single()
+        assertEquals(1_600_000_000_100L, inserted.createdAt)
+        assertEquals(
+            listOf(ChatAttachment(attachment.id, attachment.name, attachment.mediaType, attachment.size)),
+            decodeAttachments(inserted.attachmentData)
+        )
+    }
+
+    @Test
     fun emptyBackupIsANoOp() {
         val plan = planMerge(
             BackupSnapshot(emptyList(), emptyList()),
@@ -124,7 +207,9 @@ class BackupMergeTest {
         modelId = modelId,
         modelLabel = modelLabel,
         updatedAt = updatedAt,
-        pinned = pinned
+        pinned = pinned,
+        createdAt = createdAt,
+        customProviderId = customProviderId
     )
 
     private fun BackupMessage.toMessage() = Message(
@@ -134,6 +219,7 @@ class BackupMergeTest {
         role = role,
         text = text,
         status = status,
-        error = error
+        error = error,
+        createdAt = createdAt
     )
 }

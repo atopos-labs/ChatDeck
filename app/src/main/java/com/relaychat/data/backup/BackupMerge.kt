@@ -1,8 +1,10 @@
 package com.relaychat.data.backup
 
+import com.relaychat.data.ChatAttachment
 import com.relaychat.data.Conversation
 import com.relaychat.data.Message
 import com.relaychat.data.MessageStatus
+import com.relaychat.data.encodeAttachments
 
 internal data class BackupMergePlan(
     val conversations: List<Conversation>,
@@ -23,6 +25,11 @@ internal data class BackupMergePlan(
  * matching chat with different content is a conflict and the device copy wins. Messages are only
  * restored for chats that are added, because merging messages into an existing conversation could
  * resurrect deleted messages or reorder a chat. Messages whose ID already exists are skipped.
+ * Attachments are folded into their message's `attachmentData` only when that message is inserted.
+ *
+ * A version 1 document predates timestamps, custom-provider references, folders, and attachments.
+ * Those fields are not compared for version 1 so restoring an old backup remains a no-op instead
+ * of reporting every chat as a conflict.
  *
  * Conversations are returned before messages so the caller can insert them in foreign-key order.
  */
@@ -45,12 +52,13 @@ internal fun planMerge(
                 conversationsToInsert += backup.toConversation()
                 newConversationIds += backup.id
             }
-            current.matches(backup) -> unchanged++
+            current.matches(backup, snapshot.formatVersion) -> unchanged++
             else -> conflicted++
         }
     }
 
     val messagesByConversation = snapshot.messages.groupBy { it.conversationId }
+    val attachmentsByMessage = snapshot.attachments.groupBy { it.messageId }
     val messagesToInsert = ArrayList<Message>()
     var messagesSkippedInExistingChats = 0
     var messagesSkippedByIdConflict = 0
@@ -62,7 +70,7 @@ internal fun planMerge(
         }
         messages.forEach { message ->
             if (existingMessageIds.add(message.id)) {
-                messagesToInsert += message.toMessage()
+                messagesToInsert += message.toMessage(attachmentsByMessage[message.id].orEmpty())
             } else {
                 messagesSkippedByIdConflict++
             }
@@ -79,13 +87,14 @@ internal fun planMerge(
     )
 }
 
-private fun Conversation.matches(backup: BackupConversation): Boolean =
+private fun Conversation.matches(backup: BackupConversation, version: Int): Boolean =
     title == backup.title &&
         provider == backup.provider &&
         modelId == backup.modelId &&
         modelLabel == backup.modelLabel &&
         updatedAt == backup.updatedAt &&
-        pinned == backup.pinned
+        pinned == backup.pinned &&
+        (version < 2 || (createdAt == backup.createdAt && customProviderId == backup.customProviderId))
 
 private fun BackupConversation.toConversation() = Conversation(
     id = id,
@@ -94,17 +103,23 @@ private fun BackupConversation.toConversation() = Conversation(
     modelId = modelId,
     modelLabel = modelLabel,
     updatedAt = updatedAt,
-    pinned = pinned
+    pinned = pinned,
+    createdAt = createdAt,
+    customProviderId = customProviderId
 )
 
-private fun BackupMessage.toMessage() = Message(
+private fun BackupMessage.toMessage(attachments: List<BackupAttachment>) = Message(
     id = id,
     conversationId = conversationId,
     position = position,
     role = role,
     text = text,
     status = status.normalized(),
-    error = error
+    error = error,
+    attachmentData = encodeAttachments(attachments.map { attachment ->
+        ChatAttachment(attachment.id, attachment.name, attachment.mediaType, attachment.size)
+    }),
+    createdAt = createdAt
 )
 
 internal fun MessageStatus.normalized(): MessageStatus =

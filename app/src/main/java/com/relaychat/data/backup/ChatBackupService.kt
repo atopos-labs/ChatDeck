@@ -3,14 +3,25 @@ package com.relaychat.data.backup
 import android.content.Context
 import android.net.Uri
 import androidx.room.withTransaction
+import com.relaychat.data.AttachmentStore
+import com.relaychat.data.ChatFolders
 import com.relaychat.data.ChatDatabase
 import com.relaychat.data.Conversation
 import com.relaychat.data.Message
+import com.relaychat.data.decodeAttachments
+import com.relaychat.data.mergeFolderState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
 
-data class BackupExport(val conversations: Int, val messages: Int)
+data class BackupExport(
+    val conversations: Int,
+    val messages: Int,
+    val attachments: Int = 0,
+    val folders: Int = 0
+)
 
 data class RestoreResult(
     val conversationsAdded: Int,
@@ -18,7 +29,11 @@ data class RestoreResult(
     val conversationsConflicted: Int,
     val messagesAdded: Int,
     val messagesSkippedInExistingChats: Int,
-    val messagesSkippedByIdConflict: Int
+    val messagesSkippedByIdConflict: Int,
+    val attachmentsAdded: Int = 0,
+    val attachmentsReused: Int = 0,
+    val foldersAdded: Int = 0,
+    val folderAssignmentsAdded: Int = 0
 ) {
     val messagesSkipped: Int
         get() = messagesSkippedInExistingChats + messagesSkippedByIdConflict
@@ -27,27 +42,58 @@ data class RestoreResult(
 /**
  * Exports and restores logical chat data through Android’s Storage Access Framework.
  *
- * Backups never contain API keys, provider profiles, preferences, or any other app-private files.
- * Export reads one consistent Room transaction. Restore validates the entire document and then
- * merges it in a single Room transaction, so a failure leaves the database untouched.
+ * Backups never contain API keys, provider profiles, request headers, preferences, or any other
+ * app-private files. Attachment bytes and descriptors are included, but custom-provider
+ * credentials are not. Export reads one consistent Room transaction. Restore validates the entire
+ * document, stages attachment bytes in app-private storage, and then merges it in a single Room
+ * transaction, so a failure leaves the database untouched.
  */
 class ChatBackupService(context: Context) {
     private val applicationContext = context.applicationContext
     private val database = ChatDatabase.get(applicationContext)
     private val dao = database.chatDao()
+    private val attachmentStore = AttachmentStore(applicationContext)
+    private val folders = ChatFolders(applicationContext)
 
     suspend fun export(uri: Uri): BackupExport = withContext(Dispatchers.IO) {
         try {
             val snapshot = database.withTransaction {
-                val conversations = dao.allConversations().map { it.toBackup() }
-                val messages = dao.allMessages().map { it.toBackup() }
-                BackupSnapshot(conversations, messages)
+                val conversations = dao.allConversations()
+                val messages = dao.allMessages()
+                val backupMessages = messages.map { it.toBackup() }
+                val attachments = ArrayList<BackupAttachment>()
+                messages.forEach { message ->
+                    decodeAttachments(message.attachmentData).forEach { attachment ->
+                        attachments += BackupAttachment(
+                            id = attachment.id,
+                            messageId = message.id,
+                            conversationId = message.conversationId,
+                            name = attachment.name,
+                            mediaType = attachment.mediaType,
+                            size = attachment.size
+                        )
+                    }
+                }
+                BackupSnapshot(
+                    conversations = conversations.map { it.toBackup() },
+                    messages = backupMessages,
+                    attachments = attachments,
+                    folders = folders.load()
+                )
+            }
+            val attachmentFiles = snapshot.attachments.map { attachment ->
+                BackupArchiveFile(attachment.id, attachmentStore.file(attachment.id), attachment.size)
             }
             val json = BackupJson.encode(snapshot, System.currentTimeMillis())
             val output = applicationContext.contentResolver.openOutputStream(uri, "wt")
                 ?: throw BackupException("ChatDeck couldn’t open that location for writing.")
-            output.use { stream -> BackupArchive.write(stream, json) }
-            BackupExport(snapshot.conversations.size, snapshot.messages.size)
+            output.use { stream -> BackupArchive.write(stream, json, attachmentFiles) }
+            BackupExport(
+                conversations = snapshot.conversations.size,
+                messages = snapshot.messages.size,
+                attachments = snapshot.attachments.size,
+                folders = snapshot.folders.folders.size
+            )
         } catch (failure: BackupException) {
             throw failure
         } catch (cancelled: CancellationException) {
@@ -58,13 +104,24 @@ class ChatBackupService(context: Context) {
     }
 
     suspend fun restore(uri: Uri): RestoreResult = withContext(Dispatchers.IO) {
+        val staging = createStagingDirectory()
+        var createdAttachments = emptyList<File>()
         try {
-            val json = applicationContext.contentResolver.openInputStream(uri)?.use { stream ->
-                BackupArchive.read(stream)
+            val contents = applicationContext.contentResolver.openInputStream(uri)?.use { stream ->
+                BackupArchive.read(stream, staging)
             } ?: throw BackupException("ChatDeck couldn’t open that file.")
-            val snapshot = BackupJson.decode(json)
-            database.withTransaction {
+            val snapshot = BackupJson.decode(contents.json)
+            validateStagedAttachments(snapshot, contents.attachments)
+            val foldersBefore = folders.load()
+            val result = database.withTransaction {
                 val plan = planMerge(snapshot, dao.allConversations(), dao.allMessages())
+                val insertedMessageIds = plan.messages.mapTo(HashSet(plan.messages.size)) { it.id }
+                val attachmentsToImport = snapshot.attachments.filter { it.messageId in insertedMessageIds }
+                createdAttachments = BackupAttachmentFiles.import(
+                    attachments = attachmentsToImport,
+                    staged = contents.attachments,
+                    destinationFor = attachmentStore::file
+                )
                 plan.conversations.forEach { dao.insert(it) }
                 plan.messages.chunked(MAX_INSERT_BATCH).forEach { dao.insert(it) }
                 RestoreResult(
@@ -73,17 +130,55 @@ class ChatBackupService(context: Context) {
                     conversationsConflicted = plan.conversationsConflicted,
                     messagesAdded = plan.messages.size,
                     messagesSkippedInExistingChats = plan.messagesSkippedInExistingChats,
-                    messagesSkippedByIdConflict = plan.messagesSkippedByIdConflict
+                    messagesSkippedByIdConflict = plan.messagesSkippedByIdConflict,
+                    attachmentsAdded = createdAttachments.size,
+                    attachmentsReused = attachmentsToImport.size - createdAttachments.size
                 )
             }
+            // The transaction committed, so these files now belong to the restored messages.
+            createdAttachments = emptyList()
+            val mergedFolders = mergeFolderState(foldersBefore, snapshot.folders)
+            if (mergedFolders.state != foldersBefore) folders.save(mergedFolders.state)
+            result.copy(
+                foldersAdded = mergedFolders.foldersAdded,
+                folderAssignmentsAdded = mergedFolders.assignmentsAdded
+            )
         } catch (failure: BackupException) {
+            createdAttachments.forEach { it.delete() }
             throw failure
         } catch (cancelled: CancellationException) {
+            createdAttachments.forEach { it.delete() }
             throw cancelled
         } catch (_: Exception) {
+            createdAttachments.forEach { it.delete() }
             throw BackupException("ChatDeck couldn’t restore this backup. Nothing was changed on this device.")
+        } finally {
+            runCatching { staging.deleteRecursively() }
         }
     }
+
+    private fun validateStagedAttachments(snapshot: BackupSnapshot, staged: Map<String, File>) {
+        val expectedIds = snapshot.attachments.mapTo(HashSet(snapshot.attachments.size)) { it.id }
+        if (expectedIds != staged.keys) throw invalidAttachment()
+        snapshot.attachments.forEach { attachment ->
+            if (staged[attachment.id]?.length() != attachment.size) throw invalidAttachment()
+        }
+    }
+
+    private fun createStagingDirectory(): File {
+        val root = File(applicationContext.filesDir, "backup-staging")
+        if (!root.isDirectory && !root.mkdirs()) {
+            throw BackupException("ChatDeck couldn’t prepare storage for this restore.")
+        }
+        val directory = File(root, UUID.randomUUID().toString())
+        if (!directory.mkdirs()) {
+            throw BackupException("ChatDeck couldn’t prepare storage for this restore.")
+        }
+        return directory
+    }
+
+    private fun invalidAttachment() =
+        BackupException("This file isn’t a valid ChatDeck backup. Choose a backup created by ChatDeck.")
 
     private fun Conversation.toBackup() = BackupConversation(
         id = id,
@@ -92,7 +187,9 @@ class ChatBackupService(context: Context) {
         modelId = modelId,
         modelLabel = modelLabel,
         updatedAt = updatedAt,
-        pinned = pinned
+        pinned = pinned,
+        createdAt = createdAt,
+        customProviderId = customProviderId
     )
 
     private fun Message.toBackup() = BackupMessage(
@@ -102,7 +199,8 @@ class ChatBackupService(context: Context) {
         role = role,
         text = text,
         status = status.normalized(),
-        error = error
+        error = error,
+        createdAt = createdAt
     )
 
     private companion object {

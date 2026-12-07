@@ -20,7 +20,7 @@ The provider preset supplies the API endpoint. Qwen uses Alibaba Model Studio’
 5. Open **Chats → Appearance** to choose Light, Dark, or System. System follows Android’s theme setting.
 6. Use **Search chats and messages** in **Chats**. Tap a message snippet to jump to that message.
 7. In **Chats**, open a chat’s menu and tap **Pin chat** to keep it at the top. Use **Unpin chat** from the same menu to return it to the recent list.
-8. In **Chats**, tap **Back up & restore** to save a ZIP backup or restore one with Android’s document picker. Restores add missing chats and never overwrite a chat already on the device; API keys are not included.
+8. In **Chats**, tap **Back up & restore** to save a ZIP backup or restore one with Android’s document picker. Backups include chats, messages, saved attachments, timestamps, custom-provider references, and folders. Restores add missing chats and never overwrite a chat already on the device; API keys, provider settings, and request headers are not included.
 
 Install over USB or onto a running emulator with this command.
 
@@ -42,4 +42,4 @@ The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. The uni
 
 API key files are encrypted with Android Keystore and kept in Android’s no-backup storage. Chats are stored in an app-private Room database. A live chat sends the conversation text to the model provider you choose. ChatDeck has no backend or app account. Provider billing and retention policies apply to those requests.
 
-**Back up & restore** in **Chats** writes a ZIP file to a location you choose. It contains chat titles, messages, model choices, and pins, but not API keys or app settings. The file isn’t encrypted. Restore uses a merge policy, so existing chats are never deleted or overwritten. See [BACKUP-FORMAT.md](BACKUP-FORMAT.md) for the format and its limits.
+**Back up & restore** in **Chats** writes a ZIP file to a location you choose. It contains chat titles, messages, saved attachment bytes and descriptors, timestamps, model choices, pins, folders, and custom-provider references, but not API keys, provider settings, request headers, or app preferences. The file isn’t encrypted. Restore uses a merge policy, so existing chats, attachments, and folders are never deleted or overwritten. See [BACKUP-FORMAT.md](BACKUP-FORMAT.md) for the format and its limits.

@@ -1,15 +1,35 @@
 package com.relaychat.data.backup
 
+import com.relaychat.data.ChatFolder
+import com.relaychat.data.ChatFolderState
 import com.relaychat.data.MessageStatus
 import com.relaychat.data.Provider
 import com.relaychat.data.Role
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BackupFormatTest {
+    private val attachmentOne = BackupAttachment(
+        id = "11111111-1111-4111-8111-111111111111",
+        messageId = "msg-1",
+        conversationId = "chat-1",
+        name = "photo.png",
+        mediaType = "image/png",
+        size = 1_024
+    )
+    private val attachmentTwo = BackupAttachment(
+        id = "22222222-2222-4222-8222-222222222222",
+        messageId = "msg-3",
+        conversationId = "chat-2",
+        name = "notes.txt",
+        mediaType = "text/plain",
+        size = 512
+    )
     private val snapshot = BackupSnapshot(
         conversations = listOf(
             BackupConversation(
@@ -19,7 +39,9 @@ class BackupFormatTest {
                 modelId = "gpt-4.1-mini",
                 modelLabel = "GPT-4.1 mini",
                 updatedAt = 1_700_000_000_000,
-                pinned = true
+                pinned = true,
+                createdAt = 1_600_000_000_000,
+                customProviderId = "custom_11111111-1111-4111-8111-111111111111"
             ),
             BackupConversation(
                 id = "chat-2",
@@ -28,13 +50,28 @@ class BackupFormatTest {
                 modelId = "claude-sonnet",
                 modelLabel = "Claude",
                 updatedAt = 1_700_000_000_100,
-                pinned = false
+                pinned = false,
+                createdAt = 1_650_000_000_000
             )
         ),
         messages = listOf(
-            BackupMessage("msg-1", "chat-1", 0, Role.USER, "Hello\nworld", MessageStatus.COMPLETE, null),
-            BackupMessage("msg-2", "chat-1", 1, Role.ASSISTANT, "Hi", MessageStatus.FAILED, "Network error"),
-            BackupMessage("msg-3", "chat-2", 0, Role.USER, "Question", MessageStatus.STOPPED, null)
+            BackupMessage(
+                "msg-1", "chat-1", 0, Role.USER, "Hello\nworld", MessageStatus.COMPLETE, null,
+                createdAt = 1_600_000_000_100
+            ),
+            BackupMessage(
+                "msg-2", "chat-1", 1, Role.ASSISTANT, "Hi", MessageStatus.FAILED, "Network error",
+                createdAt = 1_600_000_000_200
+            ),
+            BackupMessage(
+                "msg-3", "chat-2", 0, Role.USER, "Question", MessageStatus.STOPPED, null,
+                createdAt = 1_650_000_000_100
+            )
+        ),
+        attachments = listOf(attachmentOne, attachmentTwo),
+        folders = ChatFolderState(
+            folders = listOf(ChatFolder("folder-1", "Trip planning")),
+            assignments = mapOf("chat-1" to "folder-1")
         )
     )
 
@@ -44,6 +81,7 @@ class BackupFormatTest {
         val root = JSONObject(json)
         assertEquals(BACKUP_FORMAT, root.getString("format"))
         assertEquals(BACKUP_FORMAT_VERSION, root.getInt("formatVersion"))
+        assertEquals(2, root.getJSONObject("counts").getInt("attachments"))
         assertEquals(snapshot, BackupJson.decode(json))
     }
 
@@ -52,10 +90,60 @@ class BackupFormatTest {
         val root = JSONObject(BackupJson.encode(snapshot, 1_700_000_000_200))
         root.put("futureRootField", "ignored")
         val data = root.getJSONObject("data")
-        data.put("attachments", JSONArray())
-        data.getJSONArray("conversations").getJSONObject(0).put("customProviderId", "custom_future")
-        data.getJSONArray("messages").getJSONObject(0).put("attachments", JSONArray())
+        data.put("futureDataField", JSONArray())
+        data.getJSONArray("conversations").getJSONObject(0).put("futureConversationField", "ignored")
+        data.getJSONArray("messages").getJSONObject(0).put("futureMessageField", "ignored")
+        data.getJSONArray("attachments").getJSONObject(0).put("futureAttachmentField", "ignored")
         assertEquals(snapshot, BackupJson.decode(root.toString()))
+    }
+
+    @Test
+    fun decodeReadsVersion1AndDefaultsNewFields() {
+        val v1 = JSONObject()
+            .put("format", BACKUP_FORMAT)
+            .put("formatVersion", 1)
+            .put("exportedAt", 1_700_000_000_200)
+            .put("counts", JSONObject().put("conversations", 1).put("messages", 1))
+            .put(
+                "data",
+                JSONObject()
+                    .put(
+                        "conversations",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("id", "chat-1")
+                                .put("title", "Old chat")
+                                .put("provider", Provider.OPENAI.name)
+                                .put("modelId", "gpt-4.1-mini")
+                                .put("modelLabel", "GPT-4.1 mini")
+                                .put("updatedAt", 1_700_000_000_000)
+                                .put("pinned", false)
+                        )
+                    )
+                    .put(
+                        "messages",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("id", "msg-1")
+                                .put("conversationId", "chat-1")
+                                .put("position", 0)
+                                .put("role", Role.USER.name)
+                                .put("text", "Hello")
+                                .put("status", MessageStatus.COMPLETE.name)
+                        )
+                    )
+            )
+
+        val decoded = BackupJson.decode(v1.toString())
+
+        assertEquals(1, decoded.formatVersion)
+        assertEquals(1, decoded.conversations.size)
+        assertNull(decoded.conversations.single().createdAt)
+        assertNull(decoded.conversations.single().customProviderId)
+        assertNull(decoded.messages.single().createdAt)
+        assertTrue(decoded.attachments.isEmpty())
+        assertTrue(decoded.folders.folders.isEmpty())
+        assertTrue(decoded.folders.assignments.isEmpty())
     }
 
     @Test
@@ -112,6 +200,41 @@ class BackupFormatTest {
     }
 
     @Test
+    fun decodeRejectsAttachmentsWithoutTheirMessage() {
+        val root = encodedRoot()
+        root.getJSONObject("data").getJSONArray("attachments").getJSONObject(0).put("messageId", "missing-message")
+        assertRejected(root.toString())
+    }
+
+    @Test
+    fun decodeRejectsDuplicateAttachmentIds() {
+        val root = encodedRoot()
+        val attachments = root.getJSONObject("data").getJSONArray("attachments")
+        attachments.getJSONObject(1).put("id", attachments.getJSONObject(0).getString("id"))
+        assertRejected(root.toString())
+    }
+
+    @Test
+    fun decodeRejectsUnsafeAttachmentIdsAndSizes() {
+        val id = encodedRoot()
+        id.getJSONObject("data").getJSONArray("attachments").getJSONObject(0).put("id", "../photo.png")
+        assertRejected(id.toString())
+
+        val size = encodedRoot()
+        size.getJSONObject("data").getJSONArray("attachments").getJSONObject(0)
+            .put("size", MAX_ATTACHMENT_BYTES + 1)
+        assertRejected(size.toString())
+    }
+
+    @Test
+    fun decodeRejectsFolderAssignmentsWithoutTheirFolder() {
+        val root = encodedRoot()
+        root.getJSONObject("data").getJSONObject("folders").getJSONObject("assignments")
+            .put("chat-1", "missing-folder")
+        assertRejected(root.toString())
+    }
+
+    @Test
     fun decodeRejectsUnknownEnumsAndWrongTypes() {
         val provider = encodedRoot()
         provider.getJSONObject("data").getJSONArray("conversations").getJSONObject(0).put("provider", "NOT_A_PROVIDER")
@@ -145,6 +268,10 @@ class BackupFormatTest {
         val counts = encodedRoot()
         counts.getJSONObject("counts").put("messages", 99)
         assertRejected(counts.toString())
+
+        val attachmentCounts = encodedRoot()
+        attachmentCounts.getJSONObject("counts").put("attachments", 99)
+        assertRejected(attachmentCounts.toString())
     }
 
     @Test
@@ -174,6 +301,16 @@ class BackupFormatTest {
         )
         assertThrows(BackupException::class.java) {
             BackupJson.encode(tooMany, 1_700_000_000_200)
+        }
+    }
+
+    @Test
+    fun encodeRejectsAttachmentOutsideTheSupportedBounds() {
+        val tooLarge = snapshot.copy(
+            attachments = listOf(attachmentOne.copy(size = MAX_ATTACHMENT_BYTES + 1))
+        )
+        assertThrows(BackupException::class.java) {
+            BackupJson.encode(tooLarge, 1_700_000_000_200)
         }
     }
 

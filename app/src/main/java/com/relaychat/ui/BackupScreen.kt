@@ -58,7 +58,8 @@ fun BackupScreen(onBack: () -> Unit, viewModel: BackupViewModel = viewModel()) {
         ) {
             Text(
                 "Backups are ZIP files saved wherever you choose. They include chat titles, messages, " +
-                    "model choices, and pins. API keys are never included.",
+                    "saved attachments, folders, timestamps, model choices, and pins. API keys and " +
+                    "provider settings are never included.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant
             )
@@ -99,8 +100,9 @@ fun BackupScreen(onBack: () -> Unit, viewModel: BackupViewModel = viewModel()) {
             Spacer(Modifier.height(2.dp))
             Text(
                 "A restore adds only chats that aren’t on this device yet. If a chat ID already exists " +
-                    "with different content, the copy on this device wins. Nothing is deleted. " +
-                    "Backup files aren’t encrypted, so store them somewhere you trust.",
+                    "with different content, the copy on this device wins. Existing attachments are " +
+                    "never overwritten. Nothing is deleted. Backup files aren’t encrypted, so store " +
+                    "them somewhere you trust.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant
             )
@@ -157,12 +159,20 @@ private fun BackupActionCard(
 private fun BackupExportCard(result: BackupExport, onDismiss: () -> Unit) {
     BackupResultCard("Backup created", onDismiss) {
         Text(
-            "${count(result.conversations, "chat", "chats")} and " +
-                "${count(result.messages, "message", "messages")} were saved.",
+            "${count(result.conversations, "chat", "chats")}, " +
+                "${count(result.messages, "message", "messages")}, and " +
+                "${count(result.attachments, "attachment", "attachments")} were saved.",
             style = MaterialTheme.typography.bodyMedium
         )
+        if (result.folders > 0) {
+            Text(
+                "${count(result.folders, "folder", "folders")} and their chat assignments were saved.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
         Text(
-            "API keys and app settings stay on this device.",
+            "API keys, provider settings, and request headers stay on this device.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -216,6 +226,26 @@ private fun RestoreResultCard(result: RestoreResult, onDismiss: () -> Unit) {
             Text(
                 "Skipped ${count(result.messagesSkippedByIdConflict, "message", "messages")} whose ID was " +
                     "already used on this device.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
+        }
+        if (result.attachmentsAdded > 0 || result.attachmentsReused > 0) {
+            Text(
+                "Restored ${count(result.attachmentsAdded, "attachment", "attachments")}" +
+                    if (result.attachmentsReused > 0) {
+                        " and reused ${count(result.attachmentsReused, "file", "files")} already on this device."
+                    } else {
+                        "."
+                    },
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
+        }
+        if (result.foldersAdded > 0 || result.folderAssignmentsAdded > 0) {
+            Text(
+                "Added ${count(result.foldersAdded, "folder", "folders")} and " +
+                    "${count(result.folderAssignmentsAdded, "chat assignment", "chat assignments")}.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant
             )

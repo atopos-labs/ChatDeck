@@ -8,6 +8,38 @@ import java.util.UUID
 data class ChatFolder(val id: String, val name: String)
 data class ChatFolderState(val folders: List<ChatFolder> = emptyList(), val assignments: Map<String, String> = emptyMap())
 
+data class ChatFolderMergeResult(
+    val state: ChatFolderState,
+    val foldersAdded: Int,
+    val assignmentsAdded: Int
+)
+
+/**
+ * Adds folders and assignments from a backup without changing anything already on this device.
+ * A folder ID that already exists keeps the device name, and an existing assignment wins.
+ */
+internal fun mergeFolderState(existing: ChatFolderState, incoming: ChatFolderState): ChatFolderMergeResult {
+    val existingFolderIds = existing.folders.mapTo(HashSet()) { it.id }
+    val folders = existing.folders.toMutableList()
+    var foldersAdded = 0
+    incoming.folders.forEach { folder ->
+        if (existingFolderIds.add(folder.id)) {
+            folders += folder
+            foldersAdded++
+        }
+    }
+    val validFolderIds = folders.mapTo(HashSet()) { it.id }
+    val assignments = existing.assignments.toMutableMap()
+    var assignmentsAdded = 0
+    incoming.assignments.forEach { (chatId, folderId) ->
+        if (chatId !in assignments && folderId in validFolderIds) {
+            assignments[chatId] = folderId
+            assignmentsAdded++
+        }
+    }
+    return ChatFolderMergeResult(ChatFolderState(folders, assignments), foldersAdded, assignmentsAdded)
+}
+
 /** Folder metadata is separate from chat records and can be exported alongside a backup. */
 class ChatFolders(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences("chat_folders", Context.MODE_PRIVATE)
