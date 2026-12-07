@@ -133,15 +133,21 @@ fun DictationButton(draft: String, onDraft: (String) -> Unit, enabled: Boolean =
             if (words.isNotEmpty()) currentOnDraft(currentDraft + (if (currentDraft.isNotEmpty() && !currentDraft.last().isWhitespace()) " " else "") + words)
         }
     }
-    TextButton(enabled = enabled, onClick = {
-        try {
-            launcher.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your message")
-            })
-        } catch (_: ActivityNotFoundException) { error = "Speech recognition is unavailable on this device." }
-        catch (_: SecurityException) { error = "Speech recognition could not be started." }
-    }) { Text("Dictate") }
+    GlyphButton(
+        GlyphShape.MICROPHONE, "Dictate", enabled = enabled,
+        onClick = {
+            try {
+                launcher.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your message")
+                })
+            } catch (_: ActivityNotFoundException) {
+                error = "Speech recognition is unavailable on this device."
+            } catch (_: SecurityException) {
+                error = "Speech recognition could not be started."
+            }
+        }
+    )
     if (error != null) AlertDialog(onDismissRequest = { error = null }, confirmButton = { TextButton(onClick = { error = null }) { Text("OK") } }, text = { Text(error.orEmpty()) })
 }
 
