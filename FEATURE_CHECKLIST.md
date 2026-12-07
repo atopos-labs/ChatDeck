@@ -30,7 +30,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 
 - [ ] **P0** Edit a sent user message and generate a new answer from that point in the conversation.
 - [ ] Edit an assistant reply, including its reasoning text when available.
-- [ ] **P0** Delete individual messages.
+- [x] **P0** Delete individual messages.
 - [ ] **P1** Keep regenerated replies as alternatives and switch between them inline.
 
 ### Conversation organization
@@ -46,7 +46,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 
 ### Composer and background work
 
-- [ ] **P0** Save a separate draft for each conversation and restore it after restart.
+- [x] **P0** Save a separate draft for each conversation and restore it after restart.
 - [ ] Save reusable quick messages and insert them into the composer.
 - [ ] **P1** Generate and regenerate chat titles using an AI model.
 - [ ] Generate suggested follow-up questions.
@@ -56,7 +56,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 
 ### Rich responses and sharing
 
-- [ ] **P1** Highlight code syntax and provide code wrapping, collapsing, and line numbers.
+- [x] **P1** Highlight code syntax and provide code wrapping, collapsing, and line numbers.
 - [ ] Render inline and block LaTeX math.
 - [ ] Render Mermaid diagrams.
 - [ ] Show color swatches for supported color values and highlight quotations in replies.
