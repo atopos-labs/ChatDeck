@@ -134,6 +134,12 @@ interface ChatDao {
     @Query("SELECT * FROM Message ORDER BY conversationId, position")
     suspend fun allMessages(): List<Message>
 
+    @Query("SELECT * FROM AssistantProfile")
+    suspend fun allAssistants(): List<AssistantProfile>
+
+    @Query("SELECT * FROM ReplyAlternative ORDER BY messageId, ordinal")
+    suspend fun allReplyAlternatives(): List<ReplyAlternative>
+
     @Query("SELECT * FROM Conversation WHERE id = :id")
     suspend fun conversation(id: String): Conversation?
 
@@ -142,6 +148,12 @@ interface ChatDao {
 
     @Insert
     suspend fun insert(messages: List<Message>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAssistants(assistants: List<AssistantProfile>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertReplyAlternatives(alternatives: List<ReplyAlternative>)
 
     @Update
     suspend fun update(message: Message)

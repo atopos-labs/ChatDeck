@@ -58,8 +58,8 @@ fun BackupScreen(onBack: () -> Unit, viewModel: BackupViewModel = viewModel()) {
         ) {
             Text(
                 "Backups are ZIP files saved wherever you choose. They include chat titles, messages, " +
-                    "saved attachments, folders, timestamps, model choices, and pins. API keys and " +
-                    "provider settings are never included.",
+                    "reply versions, response details, assistants, saved attachments, folders, " +
+                    "timestamps, model choices, and pins. API keys and provider settings are never included.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant
             )
@@ -171,6 +171,14 @@ private fun BackupExportCard(result: BackupExport, onDismiss: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+        if (result.assistants > 0 || result.replyAlternatives > 0) {
+            Text(
+                "${count(result.assistants, "assistant", "assistants")} and " +
+                    "${count(result.replyAlternatives, "reply version", "reply versions")} were saved.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
         Text(
             "API keys, provider settings, and request headers stay on this device.",
             style = MaterialTheme.typography.bodySmall,
@@ -246,6 +254,30 @@ private fun RestoreResultCard(result: RestoreResult, onDismiss: () -> Unit) {
             Text(
                 "Added ${count(result.foldersAdded, "folder", "folders")} and " +
                     "${count(result.folderAssignmentsAdded, "chat assignment", "chat assignments")}.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
+        }
+        if (result.assistantsAdded > 0 || result.replyAlternativesAdded > 0) {
+            Text(
+                "Added ${count(result.assistantsAdded, "assistant", "assistants")} and " +
+                    "${count(result.replyAlternativesAdded, "reply version", "reply versions")}.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
+        }
+        if (result.assistantsSkipped > 0) {
+            Text(
+                "${count(result.assistantsSkipped, "assistant profile", "assistant profiles")} already " +
+                    "existed on this device, so the local copy was kept.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant
+            )
+        }
+        if (result.replyAlternativesSkipped > 0) {
+            Text(
+                "Skipped ${count(result.replyAlternativesSkipped, "reply version", "reply versions")} that belonged to " +
+                    "chats or messages already on this device.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant
             )

@@ -1,18 +1,24 @@
 package com.relaychat.data.backup
 
+import com.relaychat.data.AssistantProfile
 import com.relaychat.data.ChatAttachment
 import com.relaychat.data.Conversation
 import com.relaychat.data.Message
 import com.relaychat.data.MessageStatus
+import com.relaychat.data.ReplyAlternative
 import com.relaychat.data.encodeAttachments
 
 internal data class BackupMergePlan(
     val conversations: List<Conversation>,
     val messages: List<Message>,
+    val assistants: List<AssistantProfile> = emptyList(),
+    val replyAlternatives: List<ReplyAlternative> = emptyList(),
     val conversationsUnchanged: Int,
     val conversationsConflicted: Int,
     val messagesSkippedInExistingChats: Int,
-    val messagesSkippedByIdConflict: Int
+    val messagesSkippedByIdConflict: Int,
+    val assistantsSkipped: Int = 0,
+    val replyAlternativesSkipped: Int = 0
 ) {
     val messagesSkipped: Int
         get() = messagesSkippedInExistingChats + messagesSkippedByIdConflict
@@ -28,18 +34,33 @@ internal data class BackupMergePlan(
  * Attachments are folded into their message's `attachmentData` only when that message is inserted.
  *
  * A version 1 document predates timestamps, custom-provider references, folders, and attachments.
- * Those fields are not compared for version 1 so restoring an old backup remains a no-op instead
- * of reporting every chat as a conflict.
+ * A version 2 document predates assistant profiles, conversation assistant settings, reply
+ * metadata, and reply alternatives. Those fields are not compared for older documents so restoring
+ * an old backup remains a no-op instead of reporting every chat as a conflict.
  *
- * Conversations are returned before messages so the caller can insert them in foreign-key order.
+ * Assistants are returned before conversations, conversations before messages, and messages before
+ * reply alternatives so the caller can insert them in foreign-key order. An assistant, chat, or
+ * message ID that already exists on this device always wins and is never overwritten.
  */
 internal fun planMerge(
     snapshot: BackupSnapshot,
     existingConversations: List<Conversation>,
-    existingMessages: List<Message>
+    existingMessages: List<Message>,
+    existingAssistants: List<AssistantProfile> = emptyList()
 ): BackupMergePlan {
     val existingConversationsById = existingConversations.associateBy { it.id }
     val existingMessageIds = existingMessages.mapTo(HashSet(existingMessages.size)) { it.id }
+    val existingAssistantIds = existingAssistants.mapTo(HashSet(existingAssistants.size)) { it.id }
+    val assistantsToInsert = ArrayList<AssistantProfile>()
+    var assistantsSkipped = 0
+    snapshot.assistants.forEach { backup ->
+        if (existingAssistantIds.add(backup.id)) {
+            assistantsToInsert += backup.toAssistant()
+        } else {
+            assistantsSkipped++
+        }
+    }
+
     val newConversationIds = HashSet<String>()
     val conversationsToInsert = ArrayList<Conversation>()
     var unchanged = 0
@@ -60,6 +81,7 @@ internal fun planMerge(
     val messagesByConversation = snapshot.messages.groupBy { it.conversationId }
     val attachmentsByMessage = snapshot.attachments.groupBy { it.messageId }
     val messagesToInsert = ArrayList<Message>()
+    val insertedMessageIds = HashSet<String>()
     var messagesSkippedInExistingChats = 0
     var messagesSkippedByIdConflict = 0
     snapshot.conversations.forEach { conversation ->
@@ -71,19 +93,26 @@ internal fun planMerge(
         messages.forEach { message ->
             if (existingMessageIds.add(message.id)) {
                 messagesToInsert += message.toMessage(attachmentsByMessage[message.id].orEmpty())
+                insertedMessageIds += message.id
             } else {
                 messagesSkippedByIdConflict++
             }
         }
     }
 
+    val replyAlternatives = snapshot.replyAlternatives.filter { it.messageId in insertedMessageIds }
+        .map { it.toReplyAlternative() }
     return BackupMergePlan(
         conversations = conversationsToInsert,
         messages = messagesToInsert,
+        assistants = assistantsToInsert,
+        replyAlternatives = replyAlternatives,
         conversationsUnchanged = unchanged,
         conversationsConflicted = conflicted,
         messagesSkippedInExistingChats = messagesSkippedInExistingChats,
-        messagesSkippedByIdConflict = messagesSkippedByIdConflict
+        messagesSkippedByIdConflict = messagesSkippedByIdConflict,
+        assistantsSkipped = assistantsSkipped,
+        replyAlternativesSkipped = snapshot.replyAlternatives.size - replyAlternatives.size
     )
 }
 
@@ -94,7 +123,11 @@ private fun Conversation.matches(backup: BackupConversation, version: Int): Bool
         modelLabel == backup.modelLabel &&
         updatedAt == backup.updatedAt &&
         pinned == backup.pinned &&
-        (version < 2 || (createdAt == backup.createdAt && customProviderId == backup.customProviderId))
+        (version < 2 || (createdAt == backup.createdAt && customProviderId == backup.customProviderId)) &&
+        (version < 3 ||
+            (assistantId == backup.assistantId &&
+                assistantOverrides == backup.assistantOverrides &&
+                assistantModelOverride == backup.assistantModelOverride))
 
 private fun BackupConversation.toConversation() = Conversation(
     id = id,
@@ -105,7 +138,22 @@ private fun BackupConversation.toConversation() = Conversation(
     updatedAt = updatedAt,
     pinned = pinned,
     createdAt = createdAt,
-    customProviderId = customProviderId
+    customProviderId = customProviderId,
+    assistantId = assistantId,
+    assistantOverrides = assistantOverrides,
+    assistantModelOverride = assistantModelOverride
+)
+
+private fun BackupAssistant.toAssistant() = AssistantProfile(
+    id = id,
+    name = name,
+    providerId = providerId,
+    modelId = modelId,
+    modelLabel = modelLabel,
+    avatar = avatar,
+    background = background,
+    generationData = generationData,
+    archived = archived
 )
 
 private fun BackupMessage.toMessage(attachments: List<BackupAttachment>) = Message(
@@ -119,7 +167,19 @@ private fun BackupMessage.toMessage(attachments: List<BackupAttachment>) = Messa
     attachmentData = encodeAttachments(attachments.map { attachment ->
         ChatAttachment(attachment.id, attachment.name, attachment.mediaType, attachment.size)
     }),
-    createdAt = createdAt
+    createdAt = createdAt,
+    variantOrdinal = variantOrdinal,
+    replyMetadata = replyMetadata
+)
+
+private fun BackupReplyAlternative.toReplyAlternative() = ReplyAlternative(
+    messageId = messageId,
+    ordinal = ordinal,
+    text = text,
+    status = status.normalized(),
+    error = error,
+    createdAt = createdAt,
+    replyMetadata = replyMetadata
 )
 
 internal fun MessageStatus.normalized(): MessageStatus =

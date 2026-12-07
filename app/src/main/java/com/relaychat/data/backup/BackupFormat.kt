@@ -1,7 +1,9 @@
 package com.relaychat.data.backup
 
+import com.relaychat.data.AssistantBackground
 import com.relaychat.data.ChatFolder
 import com.relaychat.data.ChatFolderState
+import com.relaychat.data.GenerationPreferences
 import com.relaychat.data.MessageStatus
 import com.relaychat.data.Provider
 import com.relaychat.data.Role
@@ -11,7 +13,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 internal const val BACKUP_FORMAT = "chatdeck.backup"
-internal const val BACKUP_FORMAT_VERSION = 2
+internal const val BACKUP_FORMAT_VERSION = 3
 internal const val BACKUP_JSON_ENTRY = "backup.json"
 internal const val BACKUP_ATTACHMENT_ENTRY_PREFIX = "attachments/"
 
@@ -24,6 +26,8 @@ internal const val MAX_BACKUP_ENTRIES = MAX_ATTACHMENTS + 1
 internal const val MAX_ATTACHMENTS_PER_MESSAGE = 4
 internal const val MAX_CONVERSATIONS = 10_000
 internal const val MAX_MESSAGES = 200_000
+internal const val MAX_REPLY_ALTERNATIVES = 500_000
+internal const val MAX_ASSISTANTS = 10_000
 internal const val MAX_FOLDERS = 10_000
 internal const val MAX_FOLDER_NAME_CHARS = 4_000
 internal const val MAX_ID_CHARS = 128
@@ -34,7 +38,12 @@ internal const val MAX_MESSAGE_CHARS = 2_000_000
 internal const val MAX_ERROR_CHARS = 8_000
 internal const val MAX_ATTACHMENT_NAME_CHARS = 160
 internal const val MAX_MEDIA_TYPE_CHARS = 128
+internal const val MAX_ASSISTANT_NAME_CHARS = 80
+internal const val MAX_AVATAR_CHARS = 16
+internal const val MAX_GENERATION_DATA_CHARS = 256_000
+internal const val MAX_REPLY_METADATA_CHARS = 2_000_000
 internal const val MAX_POSITION = 1_000_000
+internal const val MAX_REPLY_ORDINAL = 1_000_000
 internal const val MAX_TIMESTAMP = 253_402_300_799_000L
 internal const val MAX_JSON_DEPTH = 24
 
@@ -64,7 +73,10 @@ internal data class BackupConversation(
     val updatedAt: Long,
     val pinned: Boolean,
     val createdAt: Long? = null,
-    val customProviderId: String? = null
+    val customProviderId: String? = null,
+    val assistantId: String? = null,
+    val assistantOverrides: String? = null,
+    val assistantModelOverride: Boolean = false
 )
 
 internal data class BackupMessage(
@@ -75,7 +87,31 @@ internal data class BackupMessage(
     val text: String,
     val status: MessageStatus,
     val error: String?,
-    val createdAt: Long? = null
+    val createdAt: Long? = null,
+    val variantOrdinal: Int = 0,
+    val replyMetadata: String? = null
+)
+
+internal data class BackupReplyAlternative(
+    val messageId: String,
+    val ordinal: Int,
+    val text: String,
+    val status: MessageStatus,
+    val error: String?,
+    val createdAt: Long?,
+    val replyMetadata: String? = null
+)
+
+internal data class BackupAssistant(
+    val id: String,
+    val name: String,
+    val providerId: String,
+    val modelId: String,
+    val modelLabel: String,
+    val avatar: String,
+    val background: AssistantBackground,
+    val generationData: String?,
+    val archived: Boolean
 )
 
 internal data class BackupAttachment(
@@ -92,7 +128,9 @@ internal data class BackupSnapshot(
     val messages: List<BackupMessage>,
     val attachments: List<BackupAttachment> = emptyList(),
     val folders: ChatFolderState = ChatFolderState(),
-    /** Version of the document this snapshot came from. New snapshots are version 2. */
+    val replyAlternatives: List<BackupReplyAlternative> = emptyList(),
+    val assistants: List<BackupAssistant> = emptyList(),
+    /** Version of the document this snapshot came from. New snapshots are version 3. */
     val formatVersion: Int = BACKUP_FORMAT_VERSION
 )
 
@@ -101,10 +139,12 @@ internal data class BackupSnapshot(
  * Room database so a backup stays usable when the database schema changes.
  *
  * Version 1 stored chats and messages only. Version 2 adds timestamps, custom-provider references,
- * chat folders, and attachment descriptors. Attachment bytes live in sibling ZIP entries and are
- * bounded by [BackupArchive]. Unknown root, `data`, conversation, message, attachment, and folder
- * fields are ignored. A newer `formatVersion` is rejected instead of being imported partially.
- * See BACKUP-FORMAT.md.
+ * chat folders, and attachment descriptors. Version 3 adds reply metadata, all stored reply
+ * alternatives with their active ordinal, assistant profiles, and the assistant settings assigned
+ * to a conversation. Attachment bytes live in sibling ZIP entries and are bounded by
+ * [BackupArchive]. Unknown root, `data`, conversation, message, attachment, and folder fields are
+ * ignored. A newer `formatVersion` is rejected instead of being imported partially. See
+ * BACKUP-FORMAT.md.
  */
 internal object BackupJson {
     fun encode(snapshot: BackupSnapshot, exportedAt: Long): String {
@@ -115,6 +155,10 @@ internal object BackupJson {
         snapshot.messages.forEach { messages.put(it.toJson()) }
         val attachments = JSONArray()
         snapshot.attachments.forEach { attachments.put(it.toJson()) }
+        val alternatives = JSONArray()
+        snapshot.replyAlternatives.forEach { alternatives.put(it.toJson()) }
+        val assistants = JSONArray()
+        snapshot.assistants.forEach { assistants.put(it.toJson()) }
         val folders = JSONArray()
         snapshot.folders.folders.forEach { folder ->
             folders.put(JSONObject().put("id", folder.id).put("name", folder.name))
@@ -130,6 +174,8 @@ internal object BackupJson {
             .put("conversations", conversations)
             .put("messages", messages)
             .put("attachments", attachments)
+            .put("replyAlternatives", alternatives)
+            .put("assistants", assistants)
             .put("folders", folderData)
         val json = JSONObject()
             .put("format", BACKUP_FORMAT)
@@ -139,6 +185,8 @@ internal object BackupJson {
                 .put("conversations", snapshot.conversations.size)
                 .put("messages", snapshot.messages.size)
                 .put("attachments", snapshot.attachments.size)
+                .put("replyAlternatives", snapshot.replyAlternatives.size)
+                .put("assistants", snapshot.assistants.size)
                 .put("folders", snapshot.folders.folders.size)
                 .put("folderAssignments", snapshot.folders.assignments.size))
             .put("data", data)
@@ -177,11 +225,15 @@ internal object BackupJson {
             throw BackupException("This backup has more chats or messages than ChatDeck can restore.")
         }
 
+        val assistants = if (versionNumber >= 3) decodeAssistants(data) else emptyList()
+        val assistantIds = assistants.mapTo(HashSet(assistants.size)) { it.id }
+
         val conversations = ArrayList<BackupConversation>(conversationArray.length())
         val conversationIds = HashSet<String>(conversationArray.length())
         for (index in 0 until conversationArray.length()) {
-            val conversation = conversationArray.objectValue(index).toConversation(versionNumber >= 2)
+            val conversation = conversationArray.objectValue(index).toConversation(versionNumber.toInt())
             if (!conversationIds.add(conversation.id)) throw damaged()
+            if (conversation.assistantId != null && conversation.assistantId !in assistantIds) throw damaged()
             conversations += conversation
         }
 
@@ -190,7 +242,7 @@ internal object BackupJson {
         val messageIds = HashSet<String>(messageArray.length())
         val positions = HashSet<String>(messageArray.length())
         for (index in 0 until messageArray.length()) {
-            val message = messageArray.objectValue(index).toMessage(versionNumber >= 2)
+            val message = messageArray.objectValue(index).toMessage(versionNumber.toInt())
             if (!conversationIds.contains(message.conversationId)) throw damaged()
             if (!messageIds.add(message.id)) throw damaged()
             if (!positions.add("${message.conversationId}:${message.position}")) throw damaged()
@@ -200,6 +252,11 @@ internal object BackupJson {
 
         val attachments = if (versionNumber >= 2) {
             decodeAttachments(data, messagesById)
+        } else {
+            emptyList()
+        }
+        val replyAlternatives = if (versionNumber >= 3) {
+            decodeReplyAlternatives(data, messagesById)
         } else {
             emptyList()
         }
@@ -217,11 +274,20 @@ internal object BackupJson {
                 throw damaged()
             }
         }
+        if (versionNumber >= 3) {
+            if (counts.optionalInt("replyAlternatives")?.let { it != replyAlternatives.size } == true ||
+                counts.optionalInt("assistants")?.let { it != assistants.size } == true
+            ) {
+                throw damaged()
+            }
+        }
         return BackupSnapshot(
             conversations = conversations,
             messages = messages,
             attachments = attachments,
             folders = folders,
+            replyAlternatives = replyAlternatives,
+            assistants = assistants,
             formatVersion = versionNumber.toInt()
         )
     }
@@ -248,6 +314,50 @@ internal object BackupJson {
             attachments += attachment
         }
         return attachments
+    }
+
+    private fun decodeAssistants(data: JSONObject): List<BackupAssistant> {
+        val array = data.optionalArray("assistants")
+        if (array.length() > MAX_ASSISTANTS) {
+            throw BackupException("This backup has more assistants than ChatDeck can restore.")
+        }
+        val assistants = ArrayList<BackupAssistant>(array.length())
+        val assistantIds = HashSet<String>(array.length())
+        for (index in 0 until array.length()) {
+            val assistant = array.objectValue(index).toAssistant()
+            if (!assistantIds.add(assistant.id)) throw damaged()
+            assistants += assistant
+        }
+        return assistants
+    }
+
+    private fun decodeReplyAlternatives(
+        data: JSONObject,
+        messagesById: Map<String, BackupMessage>
+    ): List<BackupReplyAlternative> {
+        val array = data.optionalArray("replyAlternatives")
+        if (array.length() > MAX_REPLY_ALTERNATIVES) {
+            throw BackupException("This backup has more reply versions than ChatDeck can restore.")
+        }
+        val alternatives = ArrayList<BackupReplyAlternative>(array.length())
+        val ordinals = HashSet<String>(array.length())
+        val highestOrdinal = HashMap<String, Int>()
+        for (index in 0 until array.length()) {
+            val alternative = array.objectValue(index).toReplyAlternative()
+            val message = messagesById[alternative.messageId] ?: throw damaged()
+            if (message.role != Role.ASSISTANT) throw damaged()
+            if (!ordinals.add("${alternative.messageId}:${alternative.ordinal}")) throw damaged()
+            val highest = maxOf(highestOrdinal[alternative.messageId] ?: -1, alternative.ordinal)
+            highestOrdinal[alternative.messageId] = highest
+            alternatives += alternative
+        }
+        messagesById.values.forEach { message ->
+            if (message.role == Role.ASSISTANT && message.variantOrdinal > 0) {
+                val highest = highestOrdinal[message.id] ?: throw damaged()
+                if (message.variantOrdinal > highest + 1) throw damaged()
+            }
+        }
+        return alternatives
     }
 
     private fun decodeFolders(data: JSONObject): ChatFolderState {
@@ -281,7 +391,7 @@ internal object BackupJson {
         return ChatFolderState(folders, assignments)
     }
 
-    private fun JSONObject.toConversation(readNewFields: Boolean): BackupConversation {
+    private fun JSONObject.toConversation(version: Int): BackupConversation {
         val id = string("id", MAX_ID_CHARS, allowEmpty = false)
         if (!id.matches(backupIdPattern)) throw damaged()
         val title = string("title", MAX_TITLE_CHARS, allowEmpty = false)
@@ -298,17 +408,23 @@ internal object BackupJson {
             modelLabel = string("modelLabel", MAX_MODEL_LABEL_CHARS),
             updatedAt = updatedAt,
             pinned = boolean("pinned"),
-            createdAt = if (readNewFields) optionalLong("createdAt") else null,
-            customProviderId = if (readNewFields) optionalString("customProviderId", MAX_ID_CHARS) else null
+            createdAt = if (version >= 2) optionalLong("createdAt") else null,
+            customProviderId = if (version >= 2) optionalString("customProviderId", MAX_ID_CHARS) else null,
+            assistantId = if (version >= 3) optionalString("assistantId", MAX_ID_CHARS) else null,
+            assistantOverrides = if (version >= 3) embeddedGeneration("assistantOverrides") else null,
+            assistantModelOverride = if (version >= 3) optionalBoolean("assistantModelOverride") ?: false else false
         ).also { conversation ->
             if (conversation.createdAt != null && conversation.createdAt !in 0..MAX_TIMESTAMP) throw damaged()
             if (conversation.customProviderId != null && !conversation.customProviderId.matches(backupIdPattern)) {
                 throw damaged()
             }
+            if (conversation.assistantId != null && !conversation.assistantId.matches(backupIdPattern)) {
+                throw damaged()
+            }
         }
     }
 
-    private fun JSONObject.toMessage(readNewFields: Boolean): BackupMessage {
+    private fun JSONObject.toMessage(version: Int): BackupMessage {
         val id = string("id", MAX_ID_CHARS, allowEmpty = false)
         if (!id.matches(backupIdPattern)) throw damaged()
         val conversationId = string("conversationId", MAX_ID_CHARS, allowEmpty = false)
@@ -327,8 +443,10 @@ internal object BackupJson {
             MessageStatus.FAILED.name -> MessageStatus.FAILED
             else -> throw damaged()
         }
-        val createdAt = if (readNewFields) optionalLong("createdAt") else null
+        val createdAt = if (version >= 2) optionalLong("createdAt") else null
         if (createdAt != null && createdAt !in 0..MAX_TIMESTAMP) throw damaged()
+        val variantOrdinal = if (version >= 3) optionalInt("variantOrdinal") ?: 0 else 0
+        if (variantOrdinal !in 0..MAX_REPLY_ORDINAL || (role == Role.USER && variantOrdinal != 0)) throw damaged()
         return BackupMessage(
             id = id,
             conversationId = conversationId,
@@ -337,7 +455,63 @@ internal object BackupJson {
             text = text,
             status = status,
             error = optionalString("error", MAX_ERROR_CHARS),
-            createdAt = createdAt
+            createdAt = createdAt,
+            variantOrdinal = variantOrdinal,
+            replyMetadata = if (version >= 3) embeddedJson("replyMetadata", MAX_REPLY_METADATA_CHARS) else null
+        )
+    }
+
+    private fun JSONObject.toReplyAlternative(): BackupReplyAlternative {
+        val messageId = string("messageId", MAX_ID_CHARS, allowEmpty = false)
+        if (!messageId.matches(backupIdPattern)) throw damaged()
+        val ordinal = int("ordinal")
+        if (ordinal !in 0..MAX_REPLY_ORDINAL) throw damaged()
+        val status = when (string("status", 16, allowEmpty = false)) {
+            MessageStatus.COMPLETE.name -> MessageStatus.COMPLETE
+            MessageStatus.STREAMING.name -> MessageStatus.STREAMING
+            MessageStatus.STOPPED.name -> MessageStatus.STOPPED
+            MessageStatus.FAILED.name -> MessageStatus.FAILED
+            else -> throw damaged()
+        }
+        val createdAt = optionalLong("createdAt")
+        if (createdAt != null && createdAt !in 0..MAX_TIMESTAMP) throw damaged()
+        return BackupReplyAlternative(
+            messageId = messageId,
+            ordinal = ordinal,
+            text = string("text", MAX_MESSAGE_CHARS),
+            status = status,
+            error = optionalString("error", MAX_ERROR_CHARS),
+            createdAt = createdAt,
+            replyMetadata = embeddedJson("replyMetadata", MAX_REPLY_METADATA_CHARS)
+        )
+    }
+
+    private fun JSONObject.toAssistant(): BackupAssistant {
+        val id = string("id", MAX_ID_CHARS, allowEmpty = false)
+        if (!id.matches(backupIdPattern)) throw damaged()
+        val name = string("name", MAX_ASSISTANT_NAME_CHARS, allowEmpty = false)
+        if (name.isBlank()) throw damaged()
+        val providerId = string("providerId", MAX_ID_CHARS, allowEmpty = false)
+        if (!providerId.matches(backupIdPattern)) throw damaged()
+        val modelId = string("modelId", MAX_MODEL_ID_CHARS, allowEmpty = false)
+        if (modelId.isBlank()) throw damaged()
+        val background = when (string("background", 16, allowEmpty = false)) {
+            AssistantBackground.DEFAULT.name -> AssistantBackground.DEFAULT
+            AssistantBackground.ACCENT.name -> AssistantBackground.ACCENT
+            AssistantBackground.SECONDARY.name -> AssistantBackground.SECONDARY
+            AssistantBackground.TERTIARY.name -> AssistantBackground.TERTIARY
+            else -> throw damaged()
+        }
+        return BackupAssistant(
+            id = id,
+            name = name,
+            providerId = providerId,
+            modelId = modelId,
+            modelLabel = string("modelLabel", MAX_MODEL_LABEL_CHARS),
+            avatar = string("avatar", MAX_AVATAR_CHARS),
+            background = background,
+            generationData = embeddedGeneration("generationData"),
+            archived = optionalBoolean("archived") ?: false
         )
     }
 
@@ -365,9 +539,12 @@ internal object BackupJson {
         .put("modelLabel", modelLabel)
         .put("updatedAt", updatedAt)
         .put("pinned", pinned)
+        .put("assistantModelOverride", assistantModelOverride)
         .apply {
             createdAt?.let { put("createdAt", it) }
             customProviderId?.let { put("customProviderId", it) }
+            assistantId?.let { put("assistantId", it) }
+            assistantOverrides?.let { put("assistantOverrides", it) }
         }
 
     private fun BackupMessage.toJson() = JSONObject()
@@ -377,9 +554,35 @@ internal object BackupJson {
         .put("role", role.name)
         .put("text", text)
         .put("status", status.name)
+        .put("variantOrdinal", variantOrdinal)
         .apply {
             error?.let { put("error", it) }
             createdAt?.let { put("createdAt", it) }
+            replyMetadata?.let { put("replyMetadata", it) }
+        }
+
+    private fun BackupReplyAlternative.toJson() = JSONObject()
+        .put("messageId", messageId)
+        .put("ordinal", ordinal)
+        .put("text", text)
+        .put("status", status.name)
+        .apply {
+            error?.let { put("error", it) }
+            createdAt?.let { put("createdAt", it) }
+            replyMetadata?.let { put("replyMetadata", it) }
+        }
+
+    private fun BackupAssistant.toJson() = JSONObject()
+        .put("id", id)
+        .put("name", name)
+        .put("providerId", providerId)
+        .put("modelId", modelId)
+        .put("modelLabel", modelLabel)
+        .put("avatar", avatar)
+        .put("background", background.name)
+        .put("archived", archived)
+        .apply {
+            generationData?.let { put("generationData", it) }
         }
 
     private fun BackupAttachment.toJson() = JSONObject()
@@ -395,9 +598,27 @@ internal object BackupJson {
             throw BackupException("ChatDeck couldn’t create a backup because the device date is invalid.")
         }
         if (snapshot.conversations.size > MAX_CONVERSATIONS || snapshot.messages.size > MAX_MESSAGES ||
-            snapshot.attachments.size > MAX_ATTACHMENTS
+            snapshot.attachments.size > MAX_ATTACHMENTS ||
+            snapshot.replyAlternatives.size > MAX_REPLY_ALTERNATIVES ||
+            snapshot.assistants.size > MAX_ASSISTANTS
         ) {
             throw BackupException("Your chat history is too large for one backup file.")
+        }
+        val assistantIds = HashSet<String>(snapshot.assistants.size)
+        snapshot.assistants.forEach { assistant ->
+            if (!assistant.id.matches(backupIdPattern) ||
+                assistant.name.isBlank() ||
+                assistant.name.length > MAX_ASSISTANT_NAME_CHARS ||
+                !assistant.providerId.matches(backupIdPattern) ||
+                assistant.modelId.isBlank() ||
+                assistant.modelId.length > MAX_MODEL_ID_CHARS ||
+                assistant.modelLabel.length > MAX_MODEL_LABEL_CHARS ||
+                assistant.avatar.length > MAX_AVATAR_CHARS ||
+                (assistant.generationData != null && !validGeneration(assistant.generationData)) ||
+                !assistantIds.add(assistant.id)
+            ) {
+                throw BackupException("Some local assistant data can’t be backed up because it is outside ChatDeck’s limits.")
+            }
         }
         val conversationIds = HashSet<String>(snapshot.conversations.size)
         snapshot.conversations.forEach { conversation ->
@@ -410,6 +631,11 @@ internal object BackupJson {
                 (conversation.createdAt != null && conversation.createdAt !in 0..MAX_TIMESTAMP) ||
                 (conversation.customProviderId != null &&
                     !conversation.customProviderId.matches(backupIdPattern)) ||
+                (conversation.assistantId != null &&
+                    (!conversation.assistantId.matches(backupIdPattern) ||
+                        conversation.assistantId !in assistantIds)) ||
+                (conversation.assistantOverrides != null &&
+                    !validGeneration(conversation.assistantOverrides)) ||
                 !conversationIds.add(conversation.id)
             ) {
                 throw BackupException("Some local chat data can’t be backed up because it is outside ChatDeck’s limits.")
@@ -425,12 +651,45 @@ internal object BackupJson {
                 message.text.length > MAX_MESSAGE_CHARS ||
                 (message.error?.length ?: 0) > MAX_ERROR_CHARS ||
                 (message.createdAt != null && message.createdAt !in 0..MAX_TIMESTAMP) ||
+                message.variantOrdinal !in 0..MAX_REPLY_ORDINAL ||
+                (message.role == Role.USER && message.variantOrdinal != 0) ||
+                (message.replyMetadata != null &&
+                    !validEmbeddedJson(message.replyMetadata, MAX_REPLY_METADATA_CHARS)) ||
                 !messageIds.add(message.id) ||
                 !positions.add("${message.conversationId}:${message.position}")
             ) {
                 throw BackupException("Some local chat data can’t be backed up because it is outside ChatDeck’s limits.")
             }
             messagesById[message.id] = message
+        }
+        val alternativeKeys = HashSet<String>(snapshot.replyAlternatives.size)
+        val highestOrdinal = HashMap<String, Int>()
+        snapshot.replyAlternatives.forEach { alternative ->
+            val message = messagesById[alternative.messageId]
+            if (message == null ||
+                message.role != Role.ASSISTANT ||
+                alternative.ordinal !in 0..MAX_REPLY_ORDINAL ||
+                alternative.text.length > MAX_MESSAGE_CHARS ||
+                (alternative.error?.length ?: 0) > MAX_ERROR_CHARS ||
+                (alternative.createdAt != null && alternative.createdAt !in 0..MAX_TIMESTAMP) ||
+                (alternative.replyMetadata != null &&
+                    !validEmbeddedJson(alternative.replyMetadata, MAX_REPLY_METADATA_CHARS)) ||
+                !alternativeKeys.add("${alternative.messageId}:${alternative.ordinal}")
+            ) {
+                throw BackupException("Some local reply versions can’t be backed up because they are outside ChatDeck’s limits.")
+            }
+            highestOrdinal[alternative.messageId] =
+                maxOf(highestOrdinal[alternative.messageId] ?: -1, alternative.ordinal)
+        }
+        messagesById.values.forEach { message ->
+            if (message.role == Role.ASSISTANT && message.variantOrdinal > 0) {
+                val highest = highestOrdinal[message.id] ?: throw BackupException(
+                    "Some local reply versions can’t be backed up because they are outside ChatDeck’s limits."
+                )
+                if (message.variantOrdinal > highest + 1) {
+                    throw BackupException("Some local reply versions can’t be backed up because they are outside ChatDeck’s limits.")
+                }
+            }
         }
         val attachmentIds = HashSet<String>(snapshot.attachments.size)
         val perMessage = HashMap<String, Int>()
@@ -508,7 +767,20 @@ internal object BackupJson {
         else -> throw damaged()
     }
 
+    private fun JSONObject.optionalInt(name: String): Int? = when (val value = opt(name)) {
+        null, JSONObject.NULL -> null
+        is Int -> value
+        is Long -> if (value in Int.MIN_VALUE..Int.MAX_VALUE) value.toInt() else throw damaged()
+        else -> throw damaged()
+    }
+
     private fun JSONObject.boolean(name: String): Boolean = when (val value = opt(name)) {
+        is Boolean -> value
+        else -> throw damaged()
+    }
+
+    private fun JSONObject.optionalBoolean(name: String): Boolean? = when (val value = opt(name)) {
+        null, JSONObject.NULL -> null
         is Boolean -> value
         else -> throw damaged()
     }
@@ -519,8 +791,34 @@ internal object BackupJson {
     private fun JSONObject.arrayValue(name: String): JSONArray =
         opt(name) as? JSONArray ?: throw damaged()
 
+    private fun JSONObject.optionalArray(name: String): JSONArray = when (val value = opt(name)) {
+        null, JSONObject.NULL -> JSONArray()
+        is JSONArray -> value
+        else -> throw damaged()
+    }
+
     private fun JSONArray.objectValue(index: Int): JSONObject =
         opt(index) as? JSONObject ?: throw damaged()
+
+    private fun JSONObject.embeddedJson(name: String, maxChars: Int): String? {
+        val value = optionalString(name, maxChars) ?: return null
+        if (!validEmbeddedJson(value, maxChars)) throw damaged()
+        return value
+    }
+
+    private fun JSONObject.embeddedGeneration(name: String): String? {
+        val value = optionalString(name, MAX_GENERATION_DATA_CHARS) ?: return null
+        if (!validGeneration(value)) throw damaged()
+        return value
+    }
+
+    private fun validEmbeddedJson(value: String, maxChars: Int): Boolean =
+        value.length <= maxChars && hasBoundedNesting(value) && runCatching { JSONObject(value) }.isSuccess
+
+    private fun validGeneration(value: String): Boolean =
+        value.length <= MAX_GENERATION_DATA_CHARS &&
+            hasBoundedNesting(value) &&
+            runCatching { GenerationPreferences.decode(value) }.isSuccess
 
     private fun damaged() = BackupException("This file isn’t a valid ChatDeck backup. Choose a backup created by ChatDeck.")
 

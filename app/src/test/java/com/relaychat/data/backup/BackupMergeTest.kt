@@ -1,5 +1,7 @@
 package com.relaychat.data.backup
 
+import com.relaychat.data.AssistantBackground
+import com.relaychat.data.AssistantProfile
 import com.relaychat.data.ChatAttachment
 import com.relaychat.data.Conversation
 import com.relaychat.data.Message
@@ -185,6 +187,135 @@ class BackupMergeTest {
     }
 
     @Test
+    fun insertedChatCarriesAssistantSettingsReplyMetadataAndAlternatives() {
+        val assistant = BackupAssistant(
+            id = "assistant-1",
+            name = "Trip planner",
+            providerId = "OPENAI",
+            modelId = "gpt-4.1-mini",
+            modelLabel = "GPT-4.1 mini",
+            avatar = "🧭",
+            background = AssistantBackground.ACCENT,
+            generationData = "{\"temperature\":0.5}",
+            archived = false
+        )
+        val plan = planMerge(
+            BackupSnapshot(
+                conversations = listOf(
+                    backupChat.copy(
+                        assistantId = assistant.id,
+                        assistantOverrides = "{\"topP\":0.9}",
+                        assistantModelOverride = true
+                    )
+                ),
+                messages = listOf(
+                    backupMessages[0],
+                    backupMessages[1].copy(
+                        variantOrdinal = 1,
+                        replyMetadata = "{\"reasoning\":\"second\"}"
+                    )
+                ),
+                replyAlternatives = listOf(
+                    BackupReplyAlternative(
+                        messageId = "msg-2",
+                        ordinal = 0,
+                        text = "Earlier",
+                        status = MessageStatus.COMPLETE,
+                        error = null,
+                        createdAt = 1_600_000_000_150,
+                        replyMetadata = "{\"reasoning\":\"first\"}"
+                    )
+                ),
+                assistants = listOf(assistant)
+            ),
+            existingConversations = emptyList(),
+            existingMessages = emptyList()
+        )
+
+        assertEquals(listOf("assistant-1"), plan.assistants.map { it.id })
+        assertEquals(assistant.generationData, plan.assistants.single().generationData)
+        assertEquals("assistant-1", plan.conversations.single().assistantId)
+        assertEquals("{\"topP\":0.9}", plan.conversations.single().assistantOverrides)
+        assertTrue(plan.conversations.single().assistantModelOverride)
+        assertEquals(1, plan.messages[1].variantOrdinal)
+        assertEquals("{\"reasoning\":\"second\"}", plan.messages[1].replyMetadata)
+        assertEquals(0, plan.replyAlternatives.single().ordinal)
+        assertEquals("{\"reasoning\":\"first\"}", plan.replyAlternatives.single().replyMetadata)
+        assertEquals(0, plan.replyAlternativesSkipped)
+        assertEquals(0, plan.assistantsSkipped)
+    }
+
+    @Test
+    fun existingAssistantIdWinsAndAlternativesAreSkippedWithTheirChat() {
+        val assistant = AssistantProfile(
+            id = "assistant-1",
+            name = "Device assistant",
+            providerId = "OPENAI",
+            modelId = "gpt-4.1-mini",
+            modelLabel = "GPT-4.1 mini",
+            avatar = "",
+            background = AssistantBackground.DEFAULT,
+            generationData = null
+        )
+        val plan = planMerge(
+            BackupSnapshot(
+                conversations = listOf(backupChat.copy(assistantId = assistant.id)),
+                messages = backupMessages,
+                assistants = listOf(
+                    BackupAssistant(
+                        id = assistant.id,
+                        name = "Backup assistant",
+                        providerId = "OPENAI",
+                        modelId = "gpt-4.1-mini",
+                        modelLabel = "GPT-4.1 mini",
+                        avatar = "",
+                        background = AssistantBackground.DEFAULT,
+                        generationData = null,
+                        archived = false
+                    )
+                ),
+                replyAlternatives = listOf(
+                    BackupReplyAlternative(
+                        messageId = "msg-2",
+                        ordinal = 0,
+                        text = "Earlier",
+                        status = MessageStatus.COMPLETE,
+                        error = null,
+                        createdAt = null
+                    )
+                )
+            ),
+            existingConversations = listOf(backupChat.copy(assistantId = assistant.id).toConversation()),
+            existingMessages = emptyList(),
+            existingAssistants = listOf(assistant)
+        )
+
+        assertTrue(plan.assistants.isEmpty())
+        assertEquals(1, plan.assistantsSkipped)
+        assertTrue(plan.replyAlternatives.isEmpty())
+        assertEquals(1, plan.replyAlternativesSkipped)
+    }
+
+    @Test
+    fun version2IgnoresVersion3AssistantFields() {
+        val plan = planMerge(
+            BackupSnapshot(listOf(backupChat), emptyList(), formatVersion = 2),
+            existingConversations = listOf(
+                backupChat.toConversation().copy(
+                    assistantId = "assistant-1",
+                    assistantOverrides = "{\"temperature\":0.5}",
+                    assistantModelOverride = true
+                )
+            ),
+            existingMessages = emptyList()
+        )
+
+        assertTrue(plan.conversations.isEmpty())
+        assertEquals(1, plan.conversationsUnchanged)
+        assertEquals(0, plan.conversationsConflicted)
+    }
+
+    @Test
     fun emptyBackupIsANoOp() {
         val plan = planMerge(
             BackupSnapshot(emptyList(), emptyList()),
@@ -209,7 +340,10 @@ class BackupMergeTest {
         updatedAt = updatedAt,
         pinned = pinned,
         createdAt = createdAt,
-        customProviderId = customProviderId
+        customProviderId = customProviderId,
+        assistantId = assistantId,
+        assistantOverrides = assistantOverrides,
+        assistantModelOverride = assistantModelOverride
     )
 
     private fun BackupMessage.toMessage() = Message(
@@ -220,6 +354,8 @@ class BackupMergeTest {
         text = text,
         status = status,
         error = error,
-        createdAt = createdAt
+        createdAt = createdAt,
+        variantOrdinal = variantOrdinal,
+        replyMetadata = replyMetadata
     )
 }

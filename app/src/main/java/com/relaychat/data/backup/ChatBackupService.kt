@@ -3,11 +3,13 @@ package com.relaychat.data.backup
 import android.content.Context
 import android.net.Uri
 import androidx.room.withTransaction
+import com.relaychat.data.AssistantProfile
 import com.relaychat.data.AttachmentStore
 import com.relaychat.data.ChatFolders
 import com.relaychat.data.ChatDatabase
 import com.relaychat.data.Conversation
 import com.relaychat.data.Message
+import com.relaychat.data.ReplyAlternative
 import com.relaychat.data.decodeAttachments
 import com.relaychat.data.mergeFolderState
 import kotlinx.coroutines.CancellationException
@@ -20,7 +22,9 @@ data class BackupExport(
     val conversations: Int,
     val messages: Int,
     val attachments: Int = 0,
-    val folders: Int = 0
+    val folders: Int = 0,
+    val assistants: Int = 0,
+    val replyAlternatives: Int = 0
 )
 
 data class RestoreResult(
@@ -33,7 +37,11 @@ data class RestoreResult(
     val attachmentsAdded: Int = 0,
     val attachmentsReused: Int = 0,
     val foldersAdded: Int = 0,
-    val folderAssignmentsAdded: Int = 0
+    val folderAssignmentsAdded: Int = 0,
+    val assistantsAdded: Int = 0,
+    val assistantsSkipped: Int = 0,
+    val replyAlternativesAdded: Int = 0,
+    val replyAlternativesSkipped: Int = 0
 ) {
     val messagesSkipped: Int
         get() = messagesSkippedInExistingChats + messagesSkippedByIdConflict
@@ -78,7 +86,9 @@ class ChatBackupService(context: Context) {
                     conversations = conversations.map { it.toBackup() },
                     messages = backupMessages,
                     attachments = attachments,
-                    folders = folders.load()
+                    folders = folders.load(),
+                    replyAlternatives = dao.allReplyAlternatives().map { it.toBackup() },
+                    assistants = dao.allAssistants().map { it.toBackup() }
                 )
             }
             val attachmentFiles = snapshot.attachments.map { attachment ->
@@ -92,7 +102,9 @@ class ChatBackupService(context: Context) {
                 conversations = snapshot.conversations.size,
                 messages = snapshot.messages.size,
                 attachments = snapshot.attachments.size,
-                folders = snapshot.folders.folders.size
+                folders = snapshot.folders.folders.size,
+                assistants = snapshot.assistants.size,
+                replyAlternatives = snapshot.replyAlternatives.size
             )
         } catch (failure: BackupException) {
             throw failure
@@ -114,7 +126,12 @@ class ChatBackupService(context: Context) {
             validateStagedAttachments(snapshot, contents.attachments)
             val foldersBefore = folders.load()
             val result = database.withTransaction {
-                val plan = planMerge(snapshot, dao.allConversations(), dao.allMessages())
+                val plan = planMerge(
+                    snapshot,
+                    dao.allConversations(),
+                    dao.allMessages(),
+                    dao.allAssistants()
+                )
                 val insertedMessageIds = plan.messages.mapTo(HashSet(plan.messages.size)) { it.id }
                 val attachmentsToImport = snapshot.attachments.filter { it.messageId in insertedMessageIds }
                 createdAttachments = BackupAttachmentFiles.import(
@@ -122,8 +139,10 @@ class ChatBackupService(context: Context) {
                     staged = contents.attachments,
                     destinationFor = attachmentStore::file
                 )
+                dao.insertAssistants(plan.assistants)
                 plan.conversations.forEach { dao.insert(it) }
                 plan.messages.chunked(MAX_INSERT_BATCH).forEach { dao.insert(it) }
+                plan.replyAlternatives.chunked(MAX_INSERT_BATCH).forEach { dao.insertReplyAlternatives(it) }
                 RestoreResult(
                     conversationsAdded = plan.conversations.size,
                     conversationsUnchanged = plan.conversationsUnchanged,
@@ -132,7 +151,11 @@ class ChatBackupService(context: Context) {
                     messagesSkippedInExistingChats = plan.messagesSkippedInExistingChats,
                     messagesSkippedByIdConflict = plan.messagesSkippedByIdConflict,
                     attachmentsAdded = createdAttachments.size,
-                    attachmentsReused = attachmentsToImport.size - createdAttachments.size
+                    attachmentsReused = attachmentsToImport.size - createdAttachments.size,
+                    assistantsAdded = plan.assistants.size,
+                    assistantsSkipped = plan.assistantsSkipped,
+                    replyAlternativesAdded = plan.replyAlternatives.size,
+                    replyAlternativesSkipped = plan.replyAlternativesSkipped
                 )
             }
             // The transaction committed, so these files now belong to the restored messages.
@@ -189,7 +212,10 @@ class ChatBackupService(context: Context) {
         updatedAt = updatedAt,
         pinned = pinned,
         createdAt = createdAt,
-        customProviderId = customProviderId
+        customProviderId = customProviderId,
+        assistantId = assistantId,
+        assistantOverrides = assistantOverrides,
+        assistantModelOverride = assistantModelOverride
     )
 
     private fun Message.toBackup() = BackupMessage(
@@ -200,7 +226,31 @@ class ChatBackupService(context: Context) {
         text = text,
         status = status.normalized(),
         error = error,
-        createdAt = createdAt
+        createdAt = createdAt,
+        variantOrdinal = variantOrdinal,
+        replyMetadata = replyMetadata
+    )
+
+    private fun ReplyAlternative.toBackup() = BackupReplyAlternative(
+        messageId = messageId,
+        ordinal = ordinal,
+        text = text,
+        status = status.normalized(),
+        error = error,
+        createdAt = createdAt,
+        replyMetadata = replyMetadata
+    )
+
+    private fun AssistantProfile.toBackup() = BackupAssistant(
+        id = id,
+        name = name,
+        providerId = providerId,
+        modelId = modelId,
+        modelLabel = modelLabel,
+        avatar = avatar,
+        background = background,
+        generationData = generationData,
+        archived = archived
     )
 
     private companion object {

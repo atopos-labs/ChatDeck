@@ -20,7 +20,7 @@ The provider preset supplies the API endpoint. Qwen uses Alibaba Model Studio’
 5. Open **Chats → Appearance** to choose Light, Dark, or System. System follows Android’s theme setting.
 6. Use **Search chats and messages** in **Chats**. Tap a message snippet to jump to that message.
 7. In **Chats**, open a chat’s menu and tap **Pin chat** to keep it at the top. Use **Unpin chat** from the same menu to return it to the recent list.
-8. In **Chats**, tap **Back up & restore** to save a ZIP backup or restore one with Android’s document picker. Backups include chats, messages, saved attachments, timestamps, custom-provider references, and folders. Restores add missing chats and never overwrite a chat already on the device; API keys, provider settings, and request headers are not included.
+8. In **Chats**, tap **Back up & restore** to save a ZIP backup or restore one with Android’s document picker. Backups include chats, messages, reply versions and response details, assistants, saved attachments, timestamps, custom-provider references, and folders. Restores add missing chats and never overwrite a chat or assistant already on the device; API keys, provider profiles, request headers, and request logs are not included.
 
 Install over USB or onto a running emulator with this command.
 

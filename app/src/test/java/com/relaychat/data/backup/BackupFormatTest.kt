@@ -1,5 +1,6 @@
 package com.relaychat.data.backup
 
+import com.relaychat.data.AssistantBackground
 import com.relaychat.data.ChatFolder
 import com.relaychat.data.ChatFolderState
 import com.relaychat.data.MessageStatus
@@ -41,7 +42,10 @@ class BackupFormatTest {
                 updatedAt = 1_700_000_000_000,
                 pinned = true,
                 createdAt = 1_600_000_000_000,
-                customProviderId = "custom_11111111-1111-4111-8111-111111111111"
+                customProviderId = "custom_11111111-1111-4111-8111-111111111111",
+                assistantId = "assistant-1",
+                assistantOverrides = "{\"temperature\":0.5}",
+                assistantModelOverride = true
             ),
             BackupConversation(
                 id = "chat-2",
@@ -61,7 +65,9 @@ class BackupFormatTest {
             ),
             BackupMessage(
                 "msg-2", "chat-1", 1, Role.ASSISTANT, "Hi", MessageStatus.FAILED, "Network error",
-                createdAt = 1_600_000_000_200
+                createdAt = 1_600_000_000_200,
+                variantOrdinal = 1,
+                replyMetadata = "{\"reasoning\":\"second\",\"usage\":{\"input\":3}}"
             ),
             BackupMessage(
                 "msg-3", "chat-2", 0, Role.USER, "Question", MessageStatus.STOPPED, null,
@@ -72,6 +78,30 @@ class BackupFormatTest {
         folders = ChatFolderState(
             folders = listOf(ChatFolder("folder-1", "Trip planning")),
             assignments = mapOf("chat-1" to "folder-1")
+        ),
+        replyAlternatives = listOf(
+            BackupReplyAlternative(
+                messageId = "msg-2",
+                ordinal = 0,
+                text = "Earlier",
+                status = MessageStatus.COMPLETE,
+                error = null,
+                createdAt = 1_600_000_000_150,
+                replyMetadata = "{\"reasoning\":\"first\"}"
+            )
+        ),
+        assistants = listOf(
+            BackupAssistant(
+                id = "assistant-1",
+                name = "Trip planner",
+                providerId = "OPENAI",
+                modelId = "gpt-4.1-mini",
+                modelLabel = "GPT-4.1 mini",
+                avatar = "🧭",
+                background = AssistantBackground.ACCENT,
+                generationData = "{\"systemPrompt\":\"Plan compact trips.\"}",
+                archived = false
+            )
         )
     )
 
@@ -140,10 +170,45 @@ class BackupFormatTest {
         assertEquals(1, decoded.conversations.size)
         assertNull(decoded.conversations.single().createdAt)
         assertNull(decoded.conversations.single().customProviderId)
-        assertNull(decoded.messages.single().createdAt)
+        assertNull(decoded.conversations.single().assistantId)
+        assertNull(decoded.conversations.single().assistantOverrides)
+        assertEquals(false, decoded.conversations.single().assistantModelOverride)
+        assertEquals(0, decoded.messages.single().variantOrdinal)
+        assertNull(decoded.messages.single().replyMetadata)
         assertTrue(decoded.attachments.isEmpty())
         assertTrue(decoded.folders.folders.isEmpty())
         assertTrue(decoded.folders.assignments.isEmpty())
+        assertTrue(decoded.replyAlternatives.isEmpty())
+        assertTrue(decoded.assistants.isEmpty())
+    }
+
+    @Test
+    fun decodeReadsVersion2AndDefaultsVersion3Fields() {
+        val root = encodedRoot()
+        root.put("formatVersion", 2)
+        root.getJSONObject("counts").remove("replyAlternatives")
+        root.getJSONObject("counts").remove("assistants")
+        val data = root.getJSONObject("data")
+        data.remove("replyAlternatives")
+        data.remove("assistants")
+        val conversation = data.getJSONArray("conversations").getJSONObject(0)
+        conversation.remove("assistantId")
+        conversation.remove("assistantOverrides")
+        conversation.remove("assistantModelOverride")
+        val message = data.getJSONArray("messages").getJSONObject(1)
+        message.remove("variantOrdinal")
+        message.remove("replyMetadata")
+
+        val decoded = BackupJson.decode(root.toString())
+
+        assertEquals(2, decoded.formatVersion)
+        assertNull(decoded.conversations.first().assistantId)
+        assertNull(decoded.conversations.first().assistantOverrides)
+        assertEquals(false, decoded.conversations.first().assistantModelOverride)
+        assertEquals(0, decoded.messages[1].variantOrdinal)
+        assertNull(decoded.messages[1].replyMetadata)
+        assertTrue(decoded.replyAlternatives.isEmpty())
+        assertTrue(decoded.assistants.isEmpty())
     }
 
     @Test
@@ -312,6 +377,93 @@ class BackupFormatTest {
         assertThrows(BackupException::class.java) {
             BackupJson.encode(tooLarge, 1_700_000_000_200)
         }
+    }
+
+    @Test
+    fun decodeRejectsDuplicateReplyOrdinals() {
+        val root = encodedRoot()
+        val alternatives = root.getJSONObject("data").getJSONArray("replyAlternatives")
+        alternatives.put(alternatives.getJSONObject(0).put("text", "duplicate"))
+        assertRejected(root.toString())
+    }
+
+    @Test
+    fun decodeRejectsReplyAlternativeWithoutItsMessage() {
+        val root = encodedRoot()
+        root.getJSONObject("data").getJSONArray("replyAlternatives").getJSONObject(0)
+            .put("messageId", "missing-message")
+        assertRejected(root.toString())
+    }
+
+    @Test
+    fun decodeRejectsReplyAlternativeForAUserMessage() {
+        val root = encodedRoot()
+        root.getJSONObject("data").getJSONArray("replyAlternatives").getJSONObject(0)
+            .put("messageId", "msg-1")
+        assertRejected(root.toString())
+    }
+
+    @Test
+    fun decodeRejectsOrdinalsPastTheStoredAlternatives() {
+        val root = encodedRoot()
+        root.getJSONObject("data").getJSONArray("messages").getJSONObject(1)
+            .put("variantOrdinal", 5)
+        assertRejected(root.toString())
+    }
+
+    @Test
+    fun decodeRejectsMissingAssistantAssignments() {
+        val root = encodedRoot()
+        root.getJSONObject("data").getJSONArray("conversations").getJSONObject(0)
+            .put("assistantId", "missing-assistant")
+        assertRejected(root.toString())
+
+        val removed = encodedRoot()
+        removed.getJSONObject("data").put("assistants", JSONArray())
+        assertRejected(removed.toString())
+    }
+
+    @Test
+    fun decodeRejectsUnknownAssistantBackgroundAndDuplicateProfileIds() {
+        val background = encodedRoot()
+        background.getJSONObject("data").getJSONArray("assistants").getJSONObject(0)
+            .put("background", "RAINBOW")
+        assertRejected(background.toString())
+
+        val duplicate = encodedRoot()
+        val assistants = duplicate.getJSONObject("data").getJSONArray("assistants")
+        assistants.put(JSONObject(assistants.getJSONObject(0).toString()))
+        duplicate.getJSONObject("counts").put("assistants", 2)
+        assertRejected(duplicate.toString())
+    }
+
+    @Test
+    fun decodeRejectsCorruptedMetadataAndGenerationData() {
+        val metadata = encodedRoot()
+        metadata.getJSONObject("data").getJSONArray("messages").getJSONObject(1)
+            .put("replyMetadata", "{not json")
+        assertRejected(metadata.toString())
+
+        val generation = encodedRoot()
+        generation.getJSONObject("data").getJSONArray("assistants").getJSONObject(0)
+            .put("generationData", "{\"temperature\":9}")
+        assertRejected(generation.toString())
+
+        val overrides = encodedRoot()
+        overrides.getJSONObject("data").getJSONArray("conversations").getJSONObject(0)
+            .put("assistantOverrides", "[]")
+        assertRejected(overrides.toString())
+    }
+
+    @Test
+    fun decodeRejectsVersion3CountMismatches() {
+        val assistants = encodedRoot()
+        assistants.getJSONObject("counts").put("assistants", 9)
+        assertRejected(assistants.toString())
+
+        val alternatives = encodedRoot()
+        alternatives.getJSONObject("counts").put("replyAlternatives", 9)
+        assertRejected(alternatives.toString())
     }
 
     private fun encodedRoot() =
