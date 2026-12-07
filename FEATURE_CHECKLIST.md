@@ -14,6 +14,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 - [x] **P1** Capture and crop camera photos before sending.
 - [ ] Attach audio and video for models that accept those formats.
 - [x] **P0** Attach files through the Android picker and preview attachments before sending.
+- [x] Select multiple photos or files in one picker trip and see the total attachment size before sending.
 - [ ] Draw a sketch and attach it to a message.
 - [x] **P1** Extract text from PDF, DOCX, PPTX, and EPUB files for model context.
 - [ ] Run OCR on images using a configurable OCR model.
@@ -84,6 +85,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 - [x] **P1** Favorite and reorder models.
 - [x] **P1** Search the model catalog with multiple keywords and refresh it manually.
 - [x] Browse each provider’s catalog from provider settings, star models, and see reported capabilities.
+- [x] Filter models by Images, Reasoning, Tools, or Favorites and see which models are ready to accept images in ChatDeck.
 - [ ] Import provider configurations by QR code.
 
 ### Provider-specific integrations

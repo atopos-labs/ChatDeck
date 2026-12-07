@@ -408,7 +408,9 @@ fun ModelPicker(
                                 TextButton(onClick = { refresh() }) { Text("Reload models") }
                             }
                         }
-                    } else if (sections.isEmpty()) {
+                    }
+                    val filteringAvailableModels = availableById.isNotEmpty() && (modelFilters != 0 || query.isNotEmpty())
+                    if (!loading && sections.isEmpty() && (modelError == null || filteringAvailableModels)) {
                         item("empty") {
                             ModelFilterEmptyState(
                                 when {
