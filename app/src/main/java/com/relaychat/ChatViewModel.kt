@@ -51,6 +51,8 @@ import com.relaychat.data.searchMessages
 import com.relaychat.data.toAlternative
 import com.relaychat.data.encode
 import com.relaychat.data.ModelModality
+import com.relaychat.data.inputModality
+import com.relaychat.data.supportsAttachmentInput
 import com.relaychat.data.normalizeModelId
 import com.relaychat.network.ChatApi
 import com.relaychat.network.ChatFailure
@@ -1209,15 +1211,11 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             throw ChatFailure("This chat exceeds the 12 MB media limit. Remove an attachment or start a new chat.")
         }
         for (file in media) {
-            val modality = when {
-                file.isImage -> ModelModality.IMAGE
-                file.mediaType.startsWith("audio/") -> ModelModality.AUDIO
-                else -> ModelModality.VIDEO
-            }
+            val modality = file.inputModality ?: continue
             if (modality != ModelModality.IMAGE && model.provider.protocol != ChatProtocol.GEMINI) {
                 throw ChatFailure("Choose a Gemini model with ${modality.name.lowercase()} input to send ${file.name}.")
             }
-            if (!model.supportsInput(modality)) {
+            if (!model.supportsAttachmentInput(modality)) {
                 throw ChatFailure("${model.label} doesn’t have ${modality.name.lowercase()} input enabled for ${file.name}.")
             }
         }

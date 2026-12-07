@@ -46,7 +46,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -74,10 +73,11 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.relaychat.ChatViewModel
 import com.relaychat.LiveReply
@@ -91,9 +91,12 @@ import com.relaychat.data.ChatAttachment
 import com.relaychat.data.ChatModel
 import com.relaychat.data.Message
 import com.relaychat.data.MessageStatus
+import com.relaychat.data.ModelModality
 import com.relaychat.data.SavedPrompt
 import com.relaychat.data.Role as MessageRole
 import com.relaychat.data.decodeAttachments
+import com.relaychat.data.inputModality
+import com.relaychat.data.supportsAttachmentInput
 import io.noties.markwon.AbstractMarkwonPlugin
 import io.noties.markwon.Markwon
 import io.noties.markwon.MarkwonConfiguration
@@ -116,6 +119,7 @@ internal fun ChatScreen(
     liveReply: LiveReply?,
     draft: String,
     attachments: List<ChatAttachment>,
+    historyAttachments: List<ChatAttachment>,
     importingAttachment: Boolean,
     busy: Boolean,
     canStop: Boolean,
@@ -134,6 +138,7 @@ internal fun ChatScreen(
     onOpenDrawer: () -> Unit,
     onSettings: () -> Unit,
     onPickModel: () -> Unit,
+    onPickAttachmentModel: () -> Unit,
     onBranch: ((Message) -> Unit)?,
     onEditPrompt: (String, String) -> Unit,
     onDeleteMessage: (String) -> Unit,
@@ -144,7 +149,8 @@ internal fun ChatScreen(
     webSearchEnabled: Boolean = false,
     webSearchMode: WebSearchMode?,
     onConfigureSearch: (() -> Unit)?,
-    onWebSearchChange: (Boolean) -> Unit = {}
+    onWebSearchChange: (Boolean) -> Unit,
+    notices: @Composable () -> Unit
 ) {
     val focus = LocalFocusManager.current
     val colors = MaterialTheme.colorScheme
@@ -158,11 +164,16 @@ internal fun ChatScreen(
         ChatHeader(title, busy, onOpenDrawer, onNewChat, onEndPrivateChat, onExport =
             if (privateSession == null && !busy && !loadingChat && messages.isNotEmpty()) ({ exportOpen = true }) else null
         )
-        ModelControl(model, !busy && !loadingChat) {
-            focus.clearFocus()
-            onPickModel()
+        Row(
+            Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp, top = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ModelControl(model, !busy && !loadingChat, Modifier.weight(1f)) {
+                focus.clearFocus()
+                onPickModel()
+            }
+            assistantControl()
         }
-        assistantControl()
         model?.settings?.contextTokens?.takeIf { it > 0 }?.let { limit ->
             ChatContextMeter(limit, messages, draft, attachments)
         }
@@ -207,9 +218,11 @@ internal fun ChatScreen(
                 }
             }
         }
+        notices()
         Composer(
             draft = draft,
             attachments = attachments,
+            historyAttachments = historyAttachments,
             privateSession = privateSession,
             importingAttachment = importingAttachment,
             busy = busy,
@@ -228,6 +241,7 @@ internal fun ChatScreen(
             onManagePrompts = onManagePrompts,
             onAttach = onAttach,
             onRemoveAttachment = onRemoveAttachment,
+            onPickAttachmentModel = { focus.clearFocus(); onPickAttachmentModel() },
             onSend = { focus.clearFocus(); onSend() },
             onStop = onStop
         )
@@ -321,26 +335,25 @@ private fun ChatHeader(
 }
 
 @Composable
-private fun ModelControl(model: ChatModel?, enabled: Boolean, onClick: () -> Unit) {
+private fun ModelControl(model: ChatModel?, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 14.dp),
+        modifier = modifier,
         shape = RoundedCornerShape(12.dp),
         color = colors.surface,
         border = BorderStroke(1.dp, colors.outline)
     ) {
         Row(
-            Modifier.heightIn(min = 50.dp).padding(horizontal = 12.dp, vertical = 5.dp),
+            Modifier.heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Glyph(GlyphShape.DECK, colors.primary)
             Text(
                 model?.label ?: "Choose a model",
                 Modifier.weight(1f),
-                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.titleMedium
             )
             if (model != null) {
@@ -348,7 +361,7 @@ private fun ModelControl(model: ChatModel?, enabled: Boolean, onClick: () -> Uni
                     model.provider.label,
                     style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 120.dp)
+                    modifier = Modifier.widthIn(max = 94.dp)
                 )
             }
             Glyph(GlyphShape.DOWN, colors.onSurfaceVariant, 17.dp)
@@ -403,6 +416,7 @@ private fun Welcome(hasModel: Boolean, hasApiKeys: Boolean, privateChat: Boolean
 private fun Composer(
     draft: String,
     attachments: List<ChatAttachment>,
+    historyAttachments: List<ChatAttachment>,
     privateSession: PrivateChatSession?,
     importingAttachment: Boolean,
     busy: Boolean,
@@ -421,37 +435,33 @@ private fun Composer(
     onManagePrompts: () -> Unit,
     onAttach: (Uri) -> Unit,
     onRemoveAttachment: (ChatAttachment) -> Unit,
+    onPickAttachmentModel: () -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val font = remember(appearance.font, appearance.fontPath) { appearance.fontFamily() }
-    val composerStyle = MaterialTheme.typography.bodyMedium.let { style ->
-        style.copy(
-            color = colors.onSurface,
-            fontFamily = font,
-            fontSize = (14f * appearance.textScale).sp,
-            lineHeight = style.lineHeight * appearance.textScale
-        )
+    val composerStyle = MaterialTheme.typography.bodyMedium.scaledChatText(appearance.textScale)
+        .copy(color = colors.onSurface, fontFamily = font)
+    val unsupportedDraft = attachments.unsupportedInput(model)
+    val unsupportedHistory = historyAttachments.unsupportedInput(model)
+    val unsupported = unsupportedDraft ?: unsupportedHistory
+    val bytes = attachments.sumOf { if (it.inputModality == null) 0L else it.size } +
+        historyAttachments.sumOf { if (it.inputModality == null) 0L else it.size }
+    val overLimit = bytes > AttachmentStore.MAX_INLINE_BYTES
+    val attachmentWarning = when {
+        overLimit -> "This chat exceeds the 12 MB media limit."
+        unsupported != null -> {
+            val type = if (unsupported == ModelModality.IMAGE) "photos" else unsupported.name.lowercase()
+            if (unsupportedDraft != null) "This model can’t read $type."
+            else "This chat contains $type the model can’t read."
+        }
+        else -> null
     }
     var focused by remember { mutableStateOf(false) }
     var promptsOpen by rememberSaveable { mutableStateOf(false) }
     Column {
         HorizontalDivider(color = colors.outlineVariant)
-        if (model != null) {
-            FilterChip(
-                selected = webSearchMode != null && webSearchEnabled,
-                onClick = {
-                    if (webSearchMode == null) onConfigureSearch?.invoke()
-                    else onWebSearchChange(!webSearchEnabled)
-                },
-                enabled = !busy && (if (webSearchMode == null) onConfigureSearch != null else ready),
-                label = {
-                    Text(webSearchMode?.label ?: if (onConfigureSearch == null) "Web search unavailable" else "Set up web search")
-                },
-                modifier = Modifier.padding(start = 17.dp, top = 3.dp)
-            )
-        }
         if (attachments.isNotEmpty() || importingAttachment) {
             Box(Modifier.padding(horizontal = 17.dp)) {
                 Column {
@@ -463,6 +473,17 @@ private fun Composer(
                 }
             }
         }
+        if (attachmentWarning != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 17.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(attachmentWarning, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = colors.error)
+                if (!overLimit) TextButton(onClick = onPickAttachmentModel, enabled = !busy && !importingAttachment) {
+                    Text("Switch model")
+                }
+            }
+        }
         Surface(
             Modifier.fillMaxWidth().padding(horizontal = 17.dp, vertical = 10.dp),
             shape = RoundedCornerShape(13.dp),
@@ -470,7 +491,15 @@ private fun Composer(
             border = BorderStroke(if (focused) 2.dp else 1.dp, if (focused) colors.primary else colors.outline)
         ) {
             Row(Modifier.padding(start = 13.dp, end = 5.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.Bottom) {
-                AttachMenu(canAttach, onAttach, privateSession?.cameraDirectory) { promptsOpen = true }
+                AttachMenu(
+                    canAttach, onAttach, privateSession?.cameraDirectory, onPrompts = { promptsOpen = true },
+                    searchAction = when {
+                        webSearchMode != null -> "Turn ${if (webSearchEnabled) "off" else "on"} ${webSearchMode.label.lowercase()}"
+                        model != null && onConfigureSearch != null -> "Set up web search"
+                        else -> null
+                    },
+                    onSearch = if (webSearchMode != null) ({ onWebSearchChange(!webSearchEnabled) }) else onConfigureSearch
+                )
                 BasicTextField(
                     value = draft,
                     onValueChange = onDraft,
@@ -493,9 +522,14 @@ private fun Composer(
                     }
                 )
                 DictationButton(draft, onDraft, enabled = ready && !busy)
+                if (webSearchMode != null && webSearchEnabled) {
+                    GlyphButton(GlyphShape.SEARCH, "Turn off ${webSearchMode.label.lowercase()}",
+                        { onWebSearchChange(false) }, enabled = ready && !busy, tint = colors.primary, iconSize = 17.dp)
+                }
                 Button(
                     onClick = if (busy) onStop else onSend,
-                    enabled = if (busy) canStop else ready && !importingAttachment && (draft.isNotBlank() || attachments.isNotEmpty()),
+                    enabled = if (busy) canStop else ready && !importingAttachment && attachmentWarning == null &&
+                        (draft.isNotBlank() || attachments.isNotEmpty()),
                     modifier = Modifier.heightIn(min = 48.dp),
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -520,6 +554,11 @@ private fun Composer(
         )
     }
 }
+
+private fun List<ChatAttachment>.unsupportedInput(model: ChatModel?): ModelModality? =
+    if (model == null) null else firstNotNullOfOrNull { file ->
+        file.inputModality?.takeUnless(model::supportsAttachmentInput)
+    }
 
 @Composable
 private fun ConversationThread(
@@ -678,13 +717,8 @@ private fun MessageItem(
                             Text(
                                 text, Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
                                 color = colors.onPrimaryContainer,
-                                style = MaterialTheme.typography.bodyLarge.let { style ->
-                                    style.copy(
-                                        fontFamily = font,
-                                        fontSize = style.fontSize * appearance.textScale,
-                                        lineHeight = style.lineHeight * appearance.textScale
-                                    )
-                                }
+                                style = MaterialTheme.typography.bodyLarge.scaledChatText(appearance.textScale)
+                                    .copy(fontFamily = font)
                             )
                         }
                         if (files.isNotEmpty()) AttachmentList(files, store = attachmentStore)
@@ -814,7 +848,7 @@ private fun Markdown(text: String, appearance: ChatAppearance) {
             }
         },
         update = { view ->
-            view.textSize = 17f * appearance.textScale
+            view.textSize = (17f * appearance.textScale).coerceAtLeast(14f)
             view.typeface = face
             view.setTextColor(bodyColor)
             view.setLinkTextColor(linkColor)

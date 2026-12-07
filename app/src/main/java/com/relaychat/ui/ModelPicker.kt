@@ -48,8 +48,10 @@ import com.relaychat.R
 import com.relaychat.data.ChatModel
 import com.relaychat.data.Provider
 import com.relaychat.data.ModelFavorites
+import com.relaychat.data.ModelModality
 import com.relaychat.data.ProviderProfile
 import com.relaychat.data.normalizeModelId
+import com.relaychat.data.supportsAttachmentInput
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -62,6 +64,7 @@ fun ModelPicker(
     branching: Boolean,
     onDismiss: () -> Unit,
     onSettings: () -> Unit,
+    requiredInputs: Set<ModelModality> = emptySet(),
     onSelect: ((ChatModel) -> Unit)? = null
 ) {
     val managing = onSelect == null
@@ -96,9 +99,10 @@ fun ModelPicker(
     val loading = provider in viewModel.loadingModels
     val modelError = viewModel.modelErrors[provider]
     val catalog = viewModel.models[provider].orEmpty().map(viewModel::resolveModel)
+    val compatible = catalog.filter { model -> requiredInputs.all(model::supportsAttachmentInput) }
     val query = search.trim()
     val terms = query.split(Regex("\\s+")).filter { it.isNotEmpty() }
-    val models = catalog.filter { model ->
+    val models = compatible.filter { model ->
         terms.all { term -> model.label.contains(term, ignoreCase = true) || model.id.contains(term, ignoreCase = true) }
     }.sortedWith(compareBy<ChatModel> { favoriteIds.indexOf(it.id).let { index -> if (index < 0) Int.MAX_VALUE else index } }
         .thenByDescending { provider.offersUncensoredModels && it.isUncensoredVariant })
@@ -119,6 +123,7 @@ fun ModelPicker(
         val title = when {
             managing -> "Models"
             branching -> "Try another model"
+            requiredInputs.isNotEmpty() -> "Switch model"
             else -> "Choose a model"
         }
         PageHeader(title, onBack = { if (!savingFavorites) onDismiss() }) {
@@ -134,7 +139,11 @@ fun ModelPicker(
             if (!managing) {
                 item("intro") {
                     Text(
-                        if (branching) stringResource(R.string.branch_description) else "Choose what will answer in this chat.",
+                        when {
+                            branching -> stringResource(R.string.branch_description)
+                            requiredInputs.isNotEmpty() -> "Choose a model that accepts the attachments in this chat."
+                            else -> "Choose what will answer in this chat."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant
                     )
@@ -190,7 +199,11 @@ fun ModelPicker(
                     } else if (models.isEmpty()) {
                         item("empty") {
                             Text(
-                                if (query.isEmpty()) "No models are listed for this key." else "No models match your search.",
+                                when {
+                                    query.isNotEmpty() -> "No models match your search."
+                                    requiredInputs.isNotEmpty() -> "No compatible models listed. Try another provider."
+                                    else -> "No models are listed for this key."
+                                },
                                 style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant
                             )
                         }
@@ -262,7 +275,7 @@ fun ModelPicker(
                 else if (managing) editingModel = choice
                 else choice?.let { onSelect?.invoke(it) }
             },
-            enabled = !savingFavorites && (needsKey || choice != null),
+            enabled = !savingFavorites && (needsKey || (choice != null && requiredInputs.all(choice::supportsAttachmentInput))),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp).heightIn(min = 48.dp),
             shape = RoundedCornerShape(11.dp)
         ) {
@@ -286,7 +299,7 @@ fun ModelPicker(
                 choiceId = model.id
                 editingModel = viewModel.resolveModel(model)
             },
-            onSelect = onSelect?.let { select ->
+            onSelect = onSelect?.takeIf { requiredInputs.isEmpty() }?.let { select ->
                 { model ->
                     custom = false
                     select(viewModel.resolveModel(model))

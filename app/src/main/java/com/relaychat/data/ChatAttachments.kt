@@ -20,6 +20,17 @@ data class ChatAttachment(val id: String, val name: String, val mediaType: Strin
     val isText: Boolean get() = mediaType == "text/plain"
 }
 
+internal val ChatAttachment.inputModality: ModelModality?
+    get() = when {
+        isText -> null
+        isImage -> ModelModality.IMAGE
+        mediaType.startsWith("audio/") -> ModelModality.AUDIO
+        else -> ModelModality.VIDEO
+    }
+
+internal fun ChatModel.supportsAttachmentInput(modality: ModelModality): Boolean =
+    supportsInput(modality) && (modality == ModelModality.IMAGE || provider.protocol == ChatProtocol.GEMINI)
+
 data class AttachmentInput(val mediaType: String, val base64: String)
 
 internal class AttachmentStore(

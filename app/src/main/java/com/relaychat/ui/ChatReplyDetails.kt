@@ -40,16 +40,20 @@ import java.text.NumberFormat
 internal fun ReplyReasoning(id: String, reasoning: String?, textScale: Float) {
     if (reasoning.isNullOrBlank()) return
     var expanded by rememberSaveable(id) { mutableStateOf(false) }
+    val color = MaterialTheme.colorScheme.onSurfaceVariant
     Column {
         TextButton(onClick = { expanded = !expanded }, contentPadding = PaddingValues(horizontal = 4.dp)) {
-            Text(if (expanded) "Hide reasoning" else "Show reasoning")
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (expanded) "Hide reasoning" else "Show reasoning",
+                    style = MaterialTheme.typography.labelMedium, color = color)
+                Box(Modifier.rotate(if (expanded) 180f else 0f)) { Glyph(GlyphShape.DOWN, color, 12.dp) }
+            }
         }
         if (expanded) Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small) {
             SelectionContainer {
-                val style = MaterialTheme.typography.bodyMedium
                 Text(
                     reasoning, Modifier.fillMaxWidth().padding(12.dp),
-                    style = style.copy(fontSize = style.fontSize * textScale, lineHeight = style.lineHeight * textScale)
+                    style = MaterialTheme.typography.bodyMedium.scaledChatText(textScale)
                 )
             }
         }

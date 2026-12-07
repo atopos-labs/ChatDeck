@@ -220,36 +220,30 @@ internal fun AssistantControl(
     onSettings: () -> Unit
 ) {
     var open by rememberSaveable { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.weight(1f)) {
+    Box {
+        GlyphButton(GlyphShape.SETTINGS, "Chat options", { open = true }, enabled = enabled)
+        DropdownMenu(open && enabled, onDismissRequest = { open = false }) {
+            DropdownMenuItem(text = { Text("Chat settings") }, onClick = { open = false; onSettings() })
             if (canAssign) {
-                TextButton(onClick = { open = true }, enabled = enabled) {
-                    if (assistant != null) AssistantMark(assistant, compact = true)
-                    Text(assistant?.name ?: "Choose assistant", Modifier.padding(start = if (assistant != null) 8.dp else 0.dp),
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                DropdownMenu(open, onDismissRequest = { open = false }) {
-                    DropdownMenuItem(text = { Text("No assistant") }, onClick = { open = false; onAssign(null) })
-                    choices.filterNot { it.archived }.forEach { profile ->
-                        DropdownMenuItem(
-                            text = { Text(profile.name) },
-                            leadingIcon = { AssistantMark(profile, compact = true) },
-                            onClick = { open = false; onAssign(profile.id) }
-                        )
-                    }
-                    HorizontalDivider()
-                    DropdownMenuItem(text = { Text("Manage assistants") }, onClick = { open = false; onManage() })
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text(if (assistant == null) "No assistant ✓" else "No assistant") },
+                    onClick = { open = false; onAssign(null) }
+                )
+                choices.filterNot { it.archived }.forEach { profile ->
+                    DropdownMenuItem(
+                        text = { Text(if (profile.id == assistant?.id) "${profile.name} ✓" else profile.name) },
+                        leadingIcon = { AssistantMark(profile, compact = true) },
+                        onClick = { open = false; onAssign(profile.id) }
+                    )
                 }
             } else if (assistant != null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    AssistantMark(assistant, compact = true)
-                    Text(assistant.name, Modifier.padding(start = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            } else {
-                TextButton(onClick = onManage, enabled = enabled) { Text("Assistants") }
+                DropdownMenuItem(text = { Text(assistant.name) }, leadingIcon = { AssistantMark(assistant, compact = true) },
+                    enabled = false, onClick = {})
             }
+            HorizontalDivider()
+            DropdownMenuItem(text = { Text("Manage assistants") }, onClick = { open = false; onManage() })
         }
-        TextButton(onClick = onSettings, enabled = enabled) { Text("Chat settings") }
     }
 }
 

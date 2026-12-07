@@ -28,10 +28,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.relaychat.AppearanceMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -48,6 +50,11 @@ private const val FONT_FILE_PREFIX = "chat_font_"
 private const val DEFAULT_CHAT_TEXT_SCALE = 0.6f
 private const val MAX_CHAT_TEXT_SCALE = 1.5f
 private const val TEXT_SCALE_PREFERENCE = "chatTextScale"
+
+internal fun TextStyle.scaledChatText(scale: Float, minimumSp: Float = 14f): TextStyle {
+    val size = (fontSize.value * scale).coerceAtLeast(minimumSp)
+    return copy(fontSize = size.sp, lineHeight = lineHeight * (size / fontSize.value))
+}
 
 data class ChatAppearance(
     val textScale: Float = DEFAULT_CHAT_TEXT_SCALE,

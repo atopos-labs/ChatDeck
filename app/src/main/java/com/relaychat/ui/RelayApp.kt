@@ -61,6 +61,9 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.relaychat.AppearanceMode
 import com.relaychat.ChatViewModel
 import com.relaychat.data.GenerationPreferences
+import com.relaychat.data.Role
+import com.relaychat.data.decodeAttachments
+import com.relaychat.data.inputModality
 import com.relaychat.network.searchMode
 import kotlinx.coroutines.launch
 
@@ -80,6 +83,11 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
     val chat = if (privateSession == null) conversations.firstOrNull { it.id == selectedId } else null
     val transcript = if (privateSession == null) savedTranscript.takeIf { it.chatId == selectedId }
     else key(privateSession.id) { privateSession.transcript.collectAsStateWithLifecycle().value }
+    val attachments = privateSession?.draftAttachments ?: viewModel.draftAttachments
+    val historyAttachments = remember(transcript?.messages) {
+        transcript?.messages.orEmpty().asSequence().filter { it.role == Role.USER }
+            .flatMap { runCatching { decodeAttachments(it.attachmentData) }.getOrDefault(emptyList()) }.toList()
+    }
     val assistantId = when {
         privateSession != null -> privateSession.assistantId
         selectedId == null -> viewModel.draftAssistantId
@@ -94,6 +102,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
     var screen by rememberSaveable { mutableStateOf(Screen.CHAT) }
     var keysFrom by rememberSaveable { mutableStateOf(Screen.CHAT) }
     var branchMessageId by rememberSaveable { mutableStateOf<String?>(null) }
+    var attachmentPicker by rememberSaveable { mutableStateOf(false) }
     var searchTargetMessageId by rememberSaveable { mutableStateOf<String?>(null) }
     var searchJump by rememberSaveable { mutableIntStateOf(0) }
     var savedSettingsOpen by rememberSaveable(selectedId) { mutableStateOf(false) }
@@ -152,6 +161,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
     val openPicker: (String?) -> Unit = { messageId ->
         pageState.removeState(Screen.MODEL_PICKER.name)
         branchMessageId = messageId
+        attachmentPicker = false
         screen = Screen.MODEL_PICKER
     }
     val openKeys = {
@@ -171,7 +181,10 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
         screen = Screen.WEB_SEARCH
     }
     val closePage = {
-        if (screen == Screen.MODEL_PICKER) branchMessageId = null
+        if (screen == Screen.MODEL_PICKER) {
+            branchMessageId = null
+            attachmentPicker = false
+        }
         screen = when (screen) {
             Screen.API_KEYS -> keysFrom
             Screen.MODELS, Screen.BACKUP, Screen.APPEARANCE, Screen.SPEECH,
@@ -210,6 +223,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
         drawer = drawer,
         gesturesEnabled = screen == Screen.CHAT && drawer.isOpen,
         snackbars = snackbars,
+        overlaySnackbar = screen != Screen.CHAT || drawerVisible,
         drawerContent = {
             if (screen == Screen.CHAT && drawerVisible) {
                 ChatPageState(pageState, "chat-drawer", privateSession?.id) {
@@ -281,7 +295,8 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                     searchJump = searchJump,
                     liveReply = viewModel.liveReply,
                     draft = privateSession?.draft ?: viewModel.draft,
-                    attachments = privateSession?.draftAttachments ?: viewModel.draftAttachments,
+                    attachments = attachments,
+                    historyAttachments = historyAttachments,
                     importingAttachment = viewModel.importingAttachment,
                     busy = viewModel.busy,
                     canStop = viewModel.canStop,
@@ -303,6 +318,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                     },
                     onSettings = openKeys,
                     onPickModel = { openPicker(null) },
+                    onPickAttachmentModel = { openPicker(null); attachmentPicker = true },
                     onBranch = if (privateSession == null) ({ openPicker(it.id) }) else null,
                     onEditPrompt = viewModel::editPrompt,
                     onDeleteMessage = viewModel::deleteMessage,
@@ -315,7 +331,8 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                     webSearchEnabled = viewModel.webSearchFor(chat),
                     webSearchMode = model?.searchMode(viewModel.tavilyConfigured, privateChat = privateSession != null),
                     onConfigureSearch = openWebSearch.takeIf { privateSession == null },
-                    onWebSearchChange = viewModel::updateWebSearch
+                    onWebSearchChange = viewModel::updateWebSearch,
+                    notices = { if (!drawerVisible) SnackbarHost(snackbars, Modifier.padding(horizontal = 12.dp)) }
                 )
             }
             Screen.SETTINGS -> SettingsScreen(
@@ -370,6 +387,8 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                     branching = branchMessageId != null,
                     onDismiss = closePage,
                     onSettings = openKeys,
+                    requiredInputs = if (attachmentPicker) (attachments + historyAttachments)
+                        .mapNotNull { it.inputModality }.toSet() else emptySet(),
                     onSelect = { choice ->
                         val source = branchMessageId
                         val id = selectedId
@@ -420,6 +439,7 @@ private fun RelayLayout(
     drawer: DrawerState,
     gesturesEnabled: Boolean,
     snackbars: SnackbarHostState,
+    overlaySnackbar: Boolean,
     drawerContent: @Composable () -> Unit,
     content: @Composable () -> Unit
 ) {
@@ -443,15 +463,13 @@ private fun RelayLayout(
                     Box(Modifier.widthIn(max = 660.dp).fillMaxSize()) { content() }
                 }
             }
-            SnackbarHost(
-                snackbars,
-                Modifier.align(Alignment.BottomCenter).safeDrawingPadding().imePadding()
-                    .widthIn(max = 660.dp).padding(
-                        start = 12.dp,
-                        end = 12.dp,
-                        bottom = if (drawer.isOpen) 56.dp else 0.dp
-                    )
-            )
+            if (overlaySnackbar) {
+                SnackbarHost(
+                    snackbars,
+                    Modifier.align(Alignment.BottomCenter).safeDrawingPadding().imePadding()
+                        .widthIn(max = 660.dp).padding(start = 12.dp, end = 12.dp, bottom = if (drawer.isOpen) 56.dp else 0.dp)
+                )
+            }
         }
     }
 }

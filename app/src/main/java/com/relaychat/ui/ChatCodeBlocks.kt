@@ -101,7 +101,7 @@ private fun ChatCodeBlock(part: MarkdownPart.Code, textScale: Float) {
     var wrapped by remember { mutableStateOf(false) }
     var collapsed by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
-    val codeSize = (13f * textScale).sp
+    val codeSize = (13f * textScale).coerceAtLeast(12f).sp
     Surface(shape = RoundedCornerShape(8.dp), color = colors.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
         Column {
             Row(Modifier.fillMaxWidth().padding(start = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {

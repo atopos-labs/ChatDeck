@@ -41,7 +41,14 @@ import java.io.File
 import java.io.IOException
 
 @Composable
-internal fun AttachMenu(enabled: Boolean, onAttach: (Uri) -> Unit, cameraDirectory: File?, onPrompts: () -> Unit) {
+internal fun AttachMenu(
+    enabled: Boolean,
+    onAttach: (Uri) -> Unit,
+    cameraDirectory: File?,
+    onPrompts: () -> Unit,
+    searchAction: String?,
+    onSearch: (() -> Unit)?
+) {
     var menuOpen by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(onAttach) }
@@ -74,6 +81,12 @@ internal fun AttachMenu(enabled: Boolean, onAttach: (Uri) -> Unit, cameraDirecto
                         error = "No file picker is available."
                     }
                 })
+                if (searchAction != null && onSearch != null) {
+                    DropdownMenuItem(text = { Text(searchAction) }, onClick = {
+                        menuOpen = false
+                        onSearch()
+                    })
+                }
             }
         }
     }
