@@ -129,6 +129,7 @@ enum class GlyphShape(val commands: String) {
     MENU("M4 6H20 M4 12H20 M4 18H20"),
     PLUS("M12 5V19 M5 12H19"),
     DOWN("M6 9L12 15L18 9"),
+    UP("M6 15L12 9L18 15"),
     JUMP_DOWN("M6 5L12 11L18 5 M6 12L12 18L18 12"),
     BACK("M19 12H5 M12 19L5 12L12 5"),
     RIGHT("M9 18L15 12L9 6"),

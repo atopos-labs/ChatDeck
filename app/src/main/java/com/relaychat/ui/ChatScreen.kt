@@ -10,6 +10,7 @@ import android.net.Uri
 import android.text.format.Formatter
 import android.util.TypedValue
 import android.widget.TextView
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -65,6 +66,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -172,44 +174,87 @@ internal fun ChatScreen(
     var editingId by rememberSaveable(messageChatId) { mutableStateOf<String?>(null) }
     var deletingId by rememberSaveable(messageChatId) { mutableStateOf<String?>(null) }
     var exportOpen by rememberSaveable(messageChatId) { mutableStateOf(false) }
+    var findQuery by remember(chatId, privateSession?.id, searchJump) { mutableStateOf<String?>(null) }
+    var findMatchId by remember(chatId, privateSession?.id, searchJump) { mutableStateOf<String?>(null) }
+    var outlineOpen by remember(chatId, privateSession?.id, searchJump) { mutableStateOf(false) }
+    var localTarget by remember(chatId, privateSession?.id, searchJump) { mutableStateOf<String?>(null) }
+    var localJump by remember(chatId, privateSession?.id, searchJump) { mutableIntStateOf(0) }
+    val finding = findQuery != null
+    val term = findQuery?.trim().orEmpty()
+    val matches = remember(messages, term) {
+        if (term.isEmpty()) emptyList() else messages.filter { it.text.contains(term, ignoreCase = true) }
+    }
+    val matchIndex = matches.indexOfFirst { it.id == findMatchId }.coerceAtLeast(0)
+    val currentMatch = matches.getOrNull(matchIndex)
+    val prompts = remember(messages, finding) {
+        if (finding) messages.filter { it.role == MessageRole.USER } else emptyList()
+    }
+    val closeFind = {
+        focus.clearFocus()
+        currentMatch?.let { localTarget = it.id; localJump++ }
+        findQuery = null
+        findMatchId = null
+    }
+    BackHandler(enabled = finding, onBack = closeFind)
 
     Column(Modifier.fillMaxSize()) {
-        ChatHeader(title, busy, onOpenDrawer, onNewChat, onEndPrivateChat, onExport =
-            if (privateSession == null && !busy && !loadingChat && messages.isNotEmpty()) ({ exportOpen = true }) else null
-        )
-        Row(
-            Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp, top = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            ModelControl(model, !busy && !loadingChat, Modifier.weight(1f)) {
-                focus.clearFocus()
-                onPickModel()
-            }
-            assistantControl()
+        if (finding) {
+            ChatFindBar(
+                query = findQuery.orEmpty(),
+                matches = matches,
+                matchIndex = matchIndex,
+                onQuery = { value -> findQuery = value.take(120); findMatchId = null },
+                onStep = { direction ->
+                    if (matches.isNotEmpty()) {
+                        findMatchId = matches[(matchIndex + direction).mod(matches.size)].id
+                        localJump++
+                    }
+                },
+                onOutline = ({ focus.clearFocus(); outlineOpen = true }).takeIf { prompts.isNotEmpty() },
+                onClose = closeFind
+            )
+        } else {
+            ChatHeader(
+                title, busy, onOpenDrawer, onNewChat, onEndPrivateChat,
+                onFind = ({ findQuery = "" }).takeIf { !loadingChat && messages.isNotEmpty() },
+                onExport = ({ exportOpen = true }).takeIf { privateSession == null && !busy && !loadingChat && messages.isNotEmpty() }
+            )
         }
-        model?.settings?.contextTokens?.takeIf { it > 0 }?.let { limit ->
-            ChatContextMeter(limit, messages, draft, attachments)
-        }
-        if (needsKey && model != null) {
-            Surface(
-                Modifier.padding(start = 18.dp, end = 18.dp, top = 8.dp),
-                color = colors.primaryContainer,
-                shape = RoundedCornerShape(11.dp)
+        if (!finding) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp, top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                ModelControl(model, !busy && !loadingChat, Modifier.weight(1f)) {
+                    focus.clearFocus()
+                    onPickModel()
+                }
+                assistantControl()
+            }
+            model?.settings?.contextTokens?.takeIf { it > 0 }?.let { limit ->
+                ChatContextMeter(limit, messages, draft, attachments)
+            }
+            if (needsKey && model != null) {
+                Surface(
+                    Modifier.padding(start = 18.dp, end = 18.dp, top = 8.dp),
+                    color = colors.primaryContainer,
+                    shape = RoundedCornerShape(11.dp)
+                ) {
+                    Text(
+                        if (model.provider.enabled) "Add an API key for ${model.provider.label} to send messages."
+                        else "Enable ${model.provider.label} to send messages.",
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            } else if (model == null && messages.isNotEmpty()) {
                 Text(
-                    if (model.provider.enabled) "Add an API key for ${model.provider.label} to send messages."
-                    else "Enable ${model.provider.label} to send messages.",
-                    modifier = Modifier.fillMaxWidth().padding(12.dp),
-                    style = MaterialTheme.typography.bodyMedium
+                    "Choose a model to continue this chat.",
+                    Modifier.padding(start = 18.dp, end = 18.dp, top = 8.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant
                 )
             }
-        } else if (model == null && messages.isNotEmpty()) {
-            Text(
-                "Choose a model to continue this chat.",
-                Modifier.padding(start = 18.dp, end = 18.dp, top = 8.dp),
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant
-            )
         }
         Box(Modifier.weight(1f).fillMaxWidth().background(assistantThreadColor(assistantBackground))) {
             when {
@@ -219,7 +264,8 @@ internal fun ChatScreen(
                 messages.isEmpty() -> Welcome(model != null, hasApiKeys, privateSession != null, onSettings)
                 else -> key(messageChatId) {
                     ConversationThread(
-                        messages, searchTargetMessageId, searchJump, liveReply, busy, canReply, onRetry, onBranch,
+                        messages, if (finding) currentMatch?.id else localTarget ?: searchTargetMessageId,
+                        searchJump, localJump, finding, liveReply, busy, canReply, onRetry, onBranch,
                         onEdit = { editingId = it.id }, onDelete = { deletingId = it.id }, speech = speech,
                         appearance = appearance, alternatives = alternatives, onSwitchAlternative = onSwitchAlternative,
                         attachmentStore = privateSession?.attachmentStore, onBookmark = onBookmark
@@ -243,7 +289,7 @@ internal fun ChatScreen(
                 }
             }
         }
-        Composer(
+        if (!finding) Composer(
             draft = draft,
             attachments = attachments,
             historyAttachments = historyAttachments,
@@ -277,6 +323,14 @@ internal fun ChatScreen(
             onSend = { focus.clearFocus(); onSend() },
             onStop = onStop
         )
+    }
+    if (outlineOpen && prompts.isNotEmpty()) {
+        PromptOutlineDialog(prompts, onSelect = { prompt ->
+            closeFind()
+            localTarget = prompt.id
+            localJump++
+            outlineOpen = false
+        }, onDismiss = { outlineOpen = false })
     }
     if (privateSession == null && exportOpen && !loadingChat && messages.isNotEmpty()) {
         ChatExportDialog(title ?: "Chat", messages.map { it.toExportMessage() }) { exportOpen = false }
@@ -341,6 +395,7 @@ private fun ChatHeader(
     onOpenDrawer: () -> Unit,
     onNewChat: () -> Unit,
     onEndPrivateChat: (() -> Unit)?,
+    onFind: (() -> Unit)?,
     onExport: (() -> Unit)?
 ) {
     val colors = MaterialTheme.colorScheme
@@ -358,6 +413,7 @@ private fun ChatHeader(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            if (onFind != null) GlyphButton(GlyphShape.SEARCH, "Find in chat", onFind)
             if (onExport != null) GlyphButton(GlyphShape.EXPORT, "Export chat", onExport)
             if (onEndPrivateChat != null) GlyphButton(GlyphShape.CLOSE, "End private chat", onEndPrivateChat)
             else if (title != null) GlyphButton(GlyphShape.PLUS, "New chat", onNewChat, enabled = !busy)
@@ -650,6 +706,8 @@ private fun ConversationThread(
     messages: List<Message>,
     searchTargetMessageId: String?,
     searchJump: Int,
+    localJump: Int,
+    finding: Boolean,
     liveReply: LiveReply?,
     busy: Boolean,
     canRetry: Boolean,
@@ -677,7 +735,7 @@ private fun ConversationThread(
     var holdPrompt by remember(chatId) { mutableStateOf(false) }
     var previousLastMessageId by remember(chatId) { mutableStateOf(lastMessageId) }
 
-    LaunchedEffect(searchJump) {
+    LaunchedEffect(searchJump, localJump, targetIndex) {
         if (targetIndex >= 0) {
             follow = false
             holdPrompt = false
@@ -689,18 +747,19 @@ private fun ConversationThread(
         if (dragged) {
             follow = false
             holdPrompt = false
-        } else if (!appearance.keepPromptVisible && list.layoutInfo.totalItemsCount > 0 && !list.canScrollForward) {
+        } else if (!finding && !appearance.keepPromptVisible && list.layoutInfo.totalItemsCount > 0 && !list.canScrollForward) {
             follow = true
         }
     }
     LaunchedEffect(lastMessageId) {
         if (previousLastMessageId != lastMessageId) {
             previousLastMessageId = lastMessageId
-            follow = !appearance.keepPromptVisible
-            holdPrompt = appearance.keepPromptVisible && messages.last().role == MessageRole.ASSISTANT
+            follow = !finding && !appearance.keepPromptVisible
+            holdPrompt = !finding && appearance.keepPromptVisible && messages.last().role == MessageRole.ASSISTANT
         }
     }
-    LaunchedEffect(lastMessageId, liveReply?.text?.length, follow, holdPrompt, messages.last().status) {
+    LaunchedEffect(lastMessageId, liveReply?.text?.length, follow, holdPrompt, messages.last().status, finding) {
+        if (finding) return@LaunchedEffect
         if (follow && !dragged) list.scrollToItem(messages.size)
         else if (holdPrompt && !dragged) {
             val promptIndex = messages.indexOfLast { it.role == MessageRole.USER }
@@ -736,7 +795,7 @@ private fun ConversationThread(
             }
             item { Spacer(Modifier.height(2.dp)) }
         }
-        if (list.canScrollForward && !follow) {
+        if (!finding && list.canScrollForward && !follow) {
             SmallFloatingActionButton(
                 onClick = { holdPrompt = false; follow = true },
                 modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp),

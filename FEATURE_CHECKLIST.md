@@ -43,7 +43,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 - [x] Bookmark and unbookmark individual messages and browse them in one place.
 - [x] **P1** Index local messages for full-text search with relevance, newest-first, and oldest-first sorting.
 - [x] **P1** Filter chat and message search by assistant.
-- [ ] Show a message map that jumps to turns in a long conversation.
+- [x] Find matching messages in the open chat and jump to earlier turns from a prompt outline.
 
 ### Composer and background work
 
