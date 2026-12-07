@@ -372,40 +372,52 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     private fun draftName(chatId: String?) = draftPreferencePrefix + (chatId ?: "new")
 
-    internal fun attach(uri: Uri, privateId: String?) {
+    internal fun attach(uris: List<Uri>, chatId: String?, privateId: String?) {
         val session = privateChat
-        if (!ready || busy || importingAttachment || privateId != session?.id) return
-        val id = selectedId.value
-        (session?.scope ?: viewModelScope).launch { importAttachments(id, listOf(uri), session) }
+        if (uris.isEmpty() || !ready || busy || importingAttachment || privateId != session?.id) return
+        (session?.scope ?: viewModelScope).launch { importAttachments(chatId, uris.distinct(), session) }
     }
 
     private suspend fun importAttachments(id: String?, uris: List<Uri>, session: PrivateChatSession? = null) {
         val name = attachmentDraftName(id)
         val store = session?.attachmentStore ?: attachmentStore
+        var added = 0
+        var firstFailure: String? = null
         importingAttachment = true
         try {
             for (uri in uris) {
                 val attachments = session?.draftAttachments ?: attachmentDrafts[name].orEmpty()
                 if (attachments.size >= AttachmentStore.MAX_FILES) {
-                    notice = "Attach up to ${AttachmentStore.MAX_FILES} files per message."
+                    if (firstFailure == null) firstFailure = "Attach up to ${AttachmentStore.MAX_FILES} files per message."
                     break
                 }
+                var uncommitted: ChatAttachment? = null
                 try {
-                    val attachment = withContext(Dispatchers.IO) { store.import(uri) }
+                    val attachment = withContext(Dispatchers.IO) { store.import(uri).also { uncommitted = it } }
                     if (session != null) {
                         session.draftAttachments += attachment
                     } else if (id != null && dao.conversation(id) == null) {
-                        withContext(Dispatchers.IO) { store.remove(attachment) }
                         break
                     } else {
                         saveAttachmentDraft(id, attachmentDrafts[name].orEmpty() + attachment)
                     }
+                    uncommitted = null
+                    added++
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: IOException) {
-                    notice = failure.message ?: "Could not attach this file."
+                    if (firstFailure == null) firstFailure = failure.message ?: "Could not attach this file."
                 } catch (_: Exception) {
-                    notice = "Could not attach this file."
+                    if (firstFailure == null) firstFailure = "Could not attach this file."
+                } finally {
+                    uncommitted?.let { attachment ->
+                        withContext(NonCancellable + Dispatchers.IO) { store.remove(attachment) }
+                    }
+                }
+            }
+            firstFailure?.let { failure ->
+                if (session === privateChat) {
+                    notice = if (uris.size == 1) failure else "Attached $added of ${uris.size} files. $failure"
                 }
             }
         } finally {

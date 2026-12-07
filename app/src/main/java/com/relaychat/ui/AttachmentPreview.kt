@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,34 +44,55 @@ import java.io.IOException
 @Composable
 internal fun AttachMenu(
     enabled: Boolean,
-    onAttach: (Uri) -> Unit,
+    chatId: String?,
+    privateId: String?,
+    onAttach: (uris: List<Uri>, chatId: String?, privateId: String?) -> Unit,
     cameraDirectory: File?
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(onAttach) }
-    val photo = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { it?.let(onAttach) }
-    CameraCapture(onAttach, onError = { error = it }, captureDirectory = cameraDirectory) { launchCamera ->
+    var pendingDraft by rememberSaveable { mutableStateOf<Pair<String?, String?>?>(null) }
+    val attachSelection: (List<Uri>) -> Unit = { uris ->
+        val target = pendingDraft
+        pendingDraft = null
+        if (target != null && uris.isNotEmpty()) {
+            val (targetChatId, targetPrivateId) = target
+            onAttach(uris, targetChatId, targetPrivateId)
+        }
+    }
+    val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), attachSelection)
+    val photos = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(AttachmentStore.MAX_FILES), attachSelection
+    )
+    CameraCapture({ attachSelection(listOf(it)) }, onError = {
+        pendingDraft = null
+        error = it
+    }, captureDirectory = cameraDirectory) { launchCamera ->
         Box {
             GlyphButton(GlyphShape.PLUS, "Add attachment", { menuOpen = true }, enabled = enabled)
             DropdownMenu(expanded = menuOpen && enabled, onDismissRequest = { menuOpen = false }) {
                 DropdownMenuItem(text = { Text("Photo library") }, onClick = {
                     menuOpen = false
+                    pendingDraft = chatId to privateId
                     try {
-                        photo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     } catch (_: ActivityNotFoundException) {
+                        pendingDraft = null
                         error = "No photo picker is available."
                     }
                 })
                 DropdownMenuItem(text = { Text("Take photo") }, onClick = {
                     menuOpen = false
+                    pendingDraft = chatId to privateId
                     launchCamera()
                 })
                 DropdownMenuItem(text = { Text("Browse files") }, onClick = {
                     menuOpen = false
+                    pendingDraft = chatId to privateId
                     try {
                         files.launch(arrayOf("*/*"))
                     } catch (_: ActivityNotFoundException) {
+                        pendingDraft = null
                         error = "No file picker is available."
                     }
                 })

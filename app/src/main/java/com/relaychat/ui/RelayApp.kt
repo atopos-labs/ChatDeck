@@ -309,6 +309,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                         )
                     },
                     title = if (privateSession == null) chat?.title else "Private chat",
+                    chatId = selectedId,
                     privateSession = privateSession,
                     loadingChat = !viewModel.ready || transcript == null,
                     messages = transcript?.messages.orEmpty(),
@@ -326,7 +327,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                     needsKey = model != null && model.provider !in viewModel.configured,
                     speech = speech,
                     onDraft = { viewModel.updateDraft(it, privateSession?.id) },
-                    onAttach = { viewModel.attach(it, privateSession?.id) },
+                    onAttach = viewModel::attach,
                     onRemoveAttachment = { viewModel.removeDraftAttachment(it, privateSession?.id) },
                     onSend = viewModel::send,
                     onStop = viewModel::stop,

@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Typeface
 import android.net.Uri
+import android.text.format.Formatter
 import android.util.TypedValue
 import android.widget.TextView
 import androidx.compose.animation.core.RepeatMode
@@ -119,6 +120,7 @@ internal fun ChatScreen(
     assistantBackground: AssistantBackground?,
     assistantControl: @Composable () -> Unit,
     title: String?,
+    chatId: String?,
     privateSession: PrivateChatSession?,
     loadingChat: Boolean,
     messages: List<Message>,
@@ -136,7 +138,7 @@ internal fun ChatScreen(
     needsKey: Boolean,
     speech: ChatSpeechController,
     onDraft: (String) -> Unit,
-    onAttach: (Uri) -> Unit,
+    onAttach: (uris: List<Uri>, chatId: String?, privateId: String?) -> Unit,
     onRemoveAttachment: (ChatAttachment) -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
@@ -245,6 +247,7 @@ internal fun ChatScreen(
             draft = draft,
             attachments = attachments,
             historyAttachments = historyAttachments,
+            chatId = chatId,
             privateSession = privateSession,
             importingAttachment = importingAttachment,
             busy = busy,
@@ -455,6 +458,7 @@ private fun Composer(
     draft: String,
     attachments: List<ChatAttachment>,
     historyAttachments: List<ChatAttachment>,
+    chatId: String?,
     privateSession: PrivateChatSession?,
     importingAttachment: Boolean,
     busy: Boolean,
@@ -472,7 +476,7 @@ private fun Composer(
     savedPrompts: List<SavedPrompt>,
     onInsertPrompt: (SavedPrompt) -> Unit,
     onManagePrompts: () -> Unit,
-    onAttach: (Uri) -> Unit,
+    onAttach: (uris: List<Uri>, chatId: String?, privateId: String?) -> Unit,
     onRemoveAttachment: (ChatAttachment) -> Unit,
     onPickAttachmentModel: () -> Unit,
     onNewChat: () -> Unit,
@@ -501,14 +505,20 @@ private fun Composer(
     Column {
         HorizontalDivider(color = colors.outlineVariant)
         if (attachments.isNotEmpty() || importingAttachment) {
-            Box(Modifier.padding(horizontal = 17.dp)) {
-                Column(Modifier.heightIn(max = 96.dp).verticalScroll(rememberScrollState())) {
-                    AttachmentList(
-                        attachments, onRemove = onRemoveAttachment.takeIf { !busy && !importingAttachment },
-                        store = privateSession?.attachmentStore
-                    )
-                    if (importingAttachment) ReplyDots("Reading attachment")
+            Column(Modifier.padding(horizontal = 17.dp, vertical = 4.dp)) {
+                if (attachments.isNotEmpty()) {
+                    val count = attachments.size
+                    val description = if (count == 1) "1 attachment" else "$count attachments"
+                    val total = Formatter.formatShortFileSize(LocalContext.current, attachments.sumOf { it.size })
+                    Text("$description · $total total", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    Column(Modifier.heightIn(max = 96.dp).verticalScroll(rememberScrollState())) {
+                        AttachmentList(
+                            attachments, onRemove = onRemoveAttachment.takeIf { !busy && !importingAttachment },
+                            store = privateSession?.attachmentStore
+                        )
+                    }
                 }
+                if (importingAttachment) ReplyDots("Reading attachments")
             }
         }
         if (attachmentWarning != null && setupAction == null) {
@@ -552,7 +562,9 @@ private fun Composer(
                     Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
-                        AttachMenu(canAttach, onAttach, privateSession?.cameraDirectory)
+                        key(privateSession?.id) {
+                            AttachMenu(canAttach, chatId, privateSession?.id, onAttach, privateSession?.cameraDirectory)
+                        }
                         GlyphButton(GlyphShape.PROMPT, "Saved prompts", { promptsOpen = true }, enabled = canAttach)
                         DictationButton(draft, onDraft, enabled = canAttach)
                         if (webSearchMode != null) {
