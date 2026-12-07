@@ -117,10 +117,10 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 
 ### Web search and tool output
 
-- [ ] **P1** Run supported model-native web searches from a chat and display source citations.
+- [x] **P1** Run supported model-native web searches from a chat and display source citations.
 - [ ] Connect external web search providers such as Tavily, Exa, and Brave.
 - [ ] Configure a custom JavaScript search service.
-- [ ] **P1** Show tool calls, results, and elapsed time alongside the reply.
+- [x] **P1** Show tool calls, results, and elapsed time alongside the reply.
 - [x] **P1** Show collapsible reasoning when the provider returns it.
 
 ### MCP, skills, and Android tools
