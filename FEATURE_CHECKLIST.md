@@ -2,7 +2,7 @@
 
 This checklist tracks gaps from the [RikkaHub Android 3.3.4 audit](https://github.com/rikkahub/rikkahub/releases/tag/3.3.4) against ChatDeck at `848d1e0`. Check off a feature once it works through its normal entry point in the Android app. For provider-dependent features, verify with a supported provider and check how the app handles an unsupported model.
 
-Current implementation scope covers all 9 P0 and 30 P1 items. Priority labels identify those items below.
+All 9 P0 and 30 P1 items passed Android app checks. Provider checks used local HTTPS fixtures. The dictation check launched the system recognizer and used a simulated transcription to verify insertion into the draft.
 
 ChatDeck already ships pinning, message search with snippets and jump-to-result, basic Markdown, retry, separate-chat forks, and Light, Dark, and System themes. The checklist covers extensions to those features where applicable. [ChatDeck README](README.md)
 
@@ -21,9 +21,9 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 
 ### Voice
 
-- [ ] **P1** Dictate text into the composer.
+- [x] **P1** Dictate text into the composer.
 - [ ] Run a hands-free voice conversation, with an option to keep listening while the AI speaks.
-- [ ] **P1** Read individual replies aloud and optionally autoplay new replies.
+- [x] **P1** Read individual replies aloud and optionally autoplay new replies.
 - [ ] Choose a voice and playback speed, with Android text-to-speech and configurable cloud speech providers.
 
 ### Message editing and versions
@@ -77,7 +77,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 ### Custom providers and model management
 
 - [x] **P0** Create custom providers, enable or disable providers, and edit their base URLs and API paths.
-- [ ] **P1** Set custom request headers and body fields.
+- [x] **P1** Set custom request headers and body fields.
 - [x] **P0** Test provider connections independently of sending a chat message.
 - [x] **P0** Edit model capabilities, input and output modalities, context limits, and provider-specific options.
 - [x] **P1** Favorite and reorder models.
