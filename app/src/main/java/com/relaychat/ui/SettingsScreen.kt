@@ -9,8 +9,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -60,6 +65,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.relaychat.ChatViewModel
 import com.relaychat.R
+import com.relaychat.data.CustomProvider
 import com.relaychat.data.Provider
 import com.relaychat.data.ProviderProfile
 
@@ -81,9 +87,10 @@ internal fun SettingsForm(
     onSave: () -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    BackHandler(saving) {}
+    val leave = rememberSettingsExit(changed, saving, onBack, onSave)
+    BackHandler(changed || saving, onBack = leave)
     Column(Modifier.fillMaxSize()) {
-        PageHeader(title, onBack = { if (!saving) onBack() }) {
+        PageHeader(title, onBack = leave) {
             TextButton(onClick = onSave, enabled = changed && !saving) {
                 Text(if (saving) "Saving…" else "Save")
             }
@@ -94,6 +101,52 @@ internal fun SettingsForm(
             content = content
         )
     }
+}
+
+@Composable
+internal fun rememberSettingsExit(
+    changed: Boolean,
+    saving: Boolean,
+    onDiscard: () -> Unit,
+    onSave: () -> Unit,
+    canSave: Boolean = true
+): () -> Unit {
+    var confirmExit by rememberSaveable { mutableStateOf(false) }
+    if (confirmExit) {
+        UnsavedChangesDialog(
+            message = "Save your changes before leaving?",
+            onKeepEditing = { confirmExit = false },
+            onDiscard = { confirmExit = false; onDiscard() },
+            onSave = if (canSave) ({ confirmExit = false; onSave() }) else null
+        )
+    }
+    return {
+        if (!saving) {
+            if (changed) confirmExit = true else onDiscard()
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun UnsavedChangesDialog(
+    message: String,
+    onKeepEditing: () -> Unit,
+    onDiscard: () -> Unit,
+    onSave: (() -> Unit)?
+) {
+    AlertDialog(
+        onDismissRequest = onKeepEditing,
+        title = { Text("Unsaved changes") },
+        text = { Text(message) },
+        confirmButton = {
+            FlowRow(horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onKeepEditing) { Text("Keep editing") }
+                TextButton(onClick = onDiscard) { Text("Discard") }
+                if (onSave != null) Button(onClick = onSave) { Text("Save") }
+            }
+        }
+    )
 }
 
 @Composable
@@ -210,22 +263,9 @@ fun ProviderSettingsScreen(viewModel: ChatViewModel, onBack: () -> Unit, onBrows
                 Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Text("Custom providers", style = MaterialTheme.typography.titleMedium)
                     customMatches.forEach { provider ->
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            ProviderMark(provider)
-                            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                                Text(provider.label, style = MaterialTheme.typography.titleMedium)
-                                Text(
-                                    if (provider.enabled) provider.baseUrl else "Disabled",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onSurfaceVariant,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                        ProviderRow(provider, if (provider.enabled) provider.baseUrl else "Disabled") {
                             BrowseProviderModels(provider, onBrowseModels)
-                            TextButton(onClick = { customEditor = provider.name }) { Text("Edit") }
+                            TextButton(onClick = { customEditor = provider.name }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Edit") }
                         }
                     }
                     TextButton(onClick = { addingCustom = true }, enabled = viewModel.ready) {
@@ -255,7 +295,7 @@ fun ProviderSettingsScreen(viewModel: ChatViewModel, onBack: () -> Unit, onBrows
     }
     requestOptions?.let { provider -> BuiltInOptionsDialog(viewModel, provider) { requestOptions = null } }
     editor?.let { provider ->
-        KeyDialog(provider, provider in viewModel.configured, viewModel) { editor = null }
+        ProviderCredentialDialog(viewModel, provider) { editor = null }
     }
     removal?.let { provider ->
         AlertDialog(
@@ -322,17 +362,8 @@ private fun ProviderKeyRow(
 ) {
     val colors = MaterialTheme.colorScheme
     var menu by remember(provider) { mutableStateOf(false) }
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = 12.dp, end = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        ProviderMark(provider)
-        Spacer(Modifier.width(11.dp))
-        Column(Modifier.weight(1f).padding(vertical = 7.dp)) {
-            Text(provider.label, style = MaterialTheme.typography.titleMedium)
-            if (connected) Text(if (provider.requiresKey) "Key saved" else "Connected",
-                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-        }
+    val status = if (!connected) null else if (provider.requiresKey) "Key saved" else "Connected"
+    ProviderRow(provider, status, modifier = Modifier.padding(horizontal = 12.dp)) {
         BrowseProviderModels(provider, onBrowseModels, enabled = !editing)
         when {
             editing -> {
@@ -364,12 +395,62 @@ private fun ProviderKeyRow(
 }
 
 @Composable
+private fun ProviderRow(
+    provider: ProviderProfile,
+    status: String?,
+    modifier: Modifier = Modifier,
+    actions: @Composable () -> Unit
+) {
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val compact = maxWidth / LocalDensity.current.fontScale < 270.dp
+        if (compact) {
+            Column(Modifier.padding(top = 8.dp)) {
+                ProviderIdentity(provider, status, Modifier.fillMaxWidth())
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    actions()
+                }
+            }
+        } else {
+            Row(Modifier.heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+                ProviderIdentity(provider, status, Modifier.weight(1f))
+                actions()
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProviderIdentity(provider: ProviderProfile, status: String?, modifier: Modifier) {
+    Row(modifier.padding(end = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        ProviderMark(provider)
+        Column(Modifier.weight(1f)) {
+            Text(provider.label, style = MaterialTheme.typography.titleMedium)
+            status?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@Composable
 private fun BrowseProviderModels(provider: ProviderProfile, onBrowse: (ProviderProfile) -> Unit, enabled: Boolean = true) {
     TextButton(
         onClick = { onBrowse(provider) }, enabled = enabled,
-        modifier = Modifier.semantics { contentDescription = "Browse ${provider.label} models" },
+        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Browse ${provider.label} models" },
         contentPadding = PaddingValues(horizontal = 8.dp)
     ) { Text("Models") }
+}
+
+@Composable
+internal fun ProviderCredentialDialog(viewModel: ChatViewModel, provider: ProviderProfile, onClose: () -> Unit) {
+    when (provider) {
+        is Provider -> {
+            LaunchedEffect(provider) { viewModel.resetKeyError() }
+            KeyDialog(provider, provider in viewModel.configured, viewModel, onClose)
+        }
+        is CustomProvider -> CustomProviderDialog(viewModel, provider, onClose)
+    }
 }
 
 @Composable
@@ -385,9 +466,11 @@ private fun KeyDialog(
     val colors = MaterialTheme.colorScheme
     val saving = viewModel.editingKey != null
     val loading = provider in viewModel.loadingModels
+    val save = { viewModel.saveKey(provider, input, validate = true, onSaved = onClose) }
+    val leave = rememberSettingsExit(input.isNotEmpty(), saving, onClose, save, canSave = input.isNotBlank() && !loading)
 
     AlertDialog(
-        onDismissRequest = { if (!saving) onClose() },
+        onDismissRequest = leave,
         title = { Text(if (replacing) "Manage ${provider.label} key" else "Add ${provider.label} API key") },
         text = {
             Column(
@@ -449,7 +532,7 @@ private fun KeyDialog(
         },
         confirmButton = {
             Button(
-                onClick = { viewModel.saveKey(provider, input, validate = true, onSaved = onClose) },
+                onClick = save,
                 enabled = input.isNotBlank() && !saving && !loading
             ) {
                 if (saving) {
@@ -459,7 +542,7 @@ private fun KeyDialog(
                 Text(if (saving) "Connecting…" else "Save key")
             }
         },
-        dismissButton = { TextButton(onClick = onClose, enabled = !saving) { Text("Cancel") } }
+        dismissButton = { TextButton(onClick = leave, enabled = !saving) { Text("Cancel") } }
     )
 }
 

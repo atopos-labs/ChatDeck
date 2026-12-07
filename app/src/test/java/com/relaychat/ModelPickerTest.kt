@@ -1,14 +1,18 @@
 package com.relaychat
 
 import com.relaychat.data.ChatModel
+import com.relaychat.data.ModelCatalogInfo
 import com.relaychat.data.ModelCapability
 import com.relaychat.data.ModelModality
 import com.relaychat.data.ModelSettings
 import com.relaychat.data.Provider
 import com.relaychat.ui.catalogDetails
+import com.relaychat.ui.chatDeckCapabilities
 import com.relaychat.ui.inputSummary
+import com.relaychat.ui.ModelCatalogState
 import com.relaychat.ui.modelHeaderLabel
 import com.relaychat.ui.pickerSections
+import com.relaychat.ui.reportedCapabilities
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -65,6 +69,28 @@ class ModelPickerTest {
         assertTrue(details.any { it.endsWith("max output tokens") })
         assertTrue(text.catalogDetails().isEmpty())
         assertTrue(configured.catalogDetails(reportedOnly = true).isEmpty())
+    }
+
+    @Test
+    fun reportedInputsAreSeparateFromEnabledChatInputs() {
+        val advertisedVision = text.copy(catalogInfo = ModelCatalogInfo(
+            chatCompatible = true,
+            inputs = listOf("text", "image"),
+            outputs = listOf("text"),
+            capabilities = setOf(ModelCapability.TOOLS),
+            contextTokens = null,
+            inputTokens = null,
+            outputTokens = null
+        ))
+
+        assertTrue(advertisedVision.reportedCapabilities(ModelCatalogState.LOADED).contains("Inputs text, image"))
+        assertTrue(advertisedVision.chatDeckCapabilities().contains("Inputs Text only"))
+    }
+
+    @Test
+    fun unavailableCatalogDoesNotLookLikeUnreportedCapabilities() {
+        assertEquals("Catalog unavailable", text.reportedCapabilities(ModelCatalogState.UNAVAILABLE))
+        assertEquals("Capabilities not reported for this model", text.reportedCapabilities(ModelCatalogState.LOADED))
     }
 
     private fun model(id: String, title: String, vararg media: ModelModality) = ChatModel(

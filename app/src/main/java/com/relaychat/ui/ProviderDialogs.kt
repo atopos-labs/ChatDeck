@@ -1,5 +1,7 @@
 package com.relaychat.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,6 +10,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -30,6 +33,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -62,6 +66,8 @@ internal fun CustomProviderDialog(viewModel: ChatViewModel, existing: CustomProv
     var apiKey by remember { mutableStateOf("") }
     var headers by remember { mutableStateOf("") }
     var body by remember { mutableStateOf("") }
+    var originalHeaders by remember { mutableStateOf("") }
+    var originalBody by remember { mutableStateOf("") }
     var savedKey by remember { mutableStateOf(false) }
     var loaded by remember { mutableStateOf(existing == null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -77,6 +83,8 @@ internal fun CustomProviderDialog(viewModel: ChatViewModel, existing: CustomProv
                 savedKey = fields.hasKey
                 headers = fields.headers
                 body = fields.body
+                originalHeaders = fields.headers
+                originalBody = fields.body
                 loaded = true
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -98,8 +106,15 @@ internal fun CustomProviderDialog(viewModel: ChatViewModel, existing: CustomProv
 
     val profile = CustomProvider(id, name, baseUrl, protocol, modelsPath, chatPath, enabled, requiresKey)
     val canReuseKey = savedKey && credentialScope(baseUrl, protocol) == existing?.credentialScope()
+    val original = existing ?: CustomProvider(id, "", "", ChatProtocol.CHAT_COMPLETIONS, "models", defaultChatPath(ChatProtocol.CHAT_COMPLETIONS))
+    val changed = loaded && (profile != original || apiKey.isNotEmpty() || headers != originalHeaders || body != originalBody)
+    val save = {
+        error = null
+        viewModel.saveCustomProvider(profile, apiKey, headers, body, onClose) { error = it }
+    }
+    val leave = rememberSettingsExit(changed, saving, onClose, save, canSave = canEdit)
     AlertDialog(
-        onDismissRequest = { if (!saving) onClose() },
+        onDismissRequest = leave,
         title = { Text(if (existing == null) "Add custom provider" else "Edit custom provider") },
         text = {
             Column(
@@ -151,13 +166,10 @@ internal fun CustomProviderDialog(viewModel: ChatViewModel, existing: CustomProv
         confirmButton = {
             Button(
                 enabled = canEdit,
-                onClick = {
-                    error = null
-                    viewModel.saveCustomProvider(profile, apiKey, headers, body, onClose) { error = it }
-                }
+                onClick = save
             ) { Text(if (saving) "Saving…" else "Save provider") }
         },
-        dismissButton = { TextButton(enabled = !saving, onClick = onClose) { Text("Cancel") } }
+        dismissButton = { TextButton(enabled = !saving, onClick = leave) { Text("Cancel") } }
     )
 }
 
@@ -199,6 +211,8 @@ internal fun ConnectionTest(enabled: Boolean, test: suspend () -> Unit) {
 internal fun BuiltInOptionsDialog(viewModel: ChatViewModel, provider: Provider, onClose: () -> Unit) {
     var headers by remember { mutableStateOf("") }
     var body by remember { mutableStateOf("") }
+    var originalHeaders by remember { mutableStateOf("") }
+    var originalBody by remember { mutableStateOf("") }
     var loaded by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val saving = viewModel.savingProviderSettings
@@ -207,6 +221,8 @@ internal fun BuiltInOptionsDialog(viewModel: ChatViewModel, provider: Provider, 
             val options = viewModel.providerSettings.editBuiltInOptions(provider)
             headers = options.headers
             body = options.body
+            originalHeaders = options.headers
+            originalBody = options.body
             loaded = true
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -214,8 +230,12 @@ internal fun BuiltInOptionsDialog(viewModel: ChatViewModel, provider: Provider, 
             error = "Android couldn’t unlock the saved request options."
         }
     }
+    val save = { viewModel.saveProviderRequestOptions(provider, headers, body, onClose) { error = it } }
+    val leave = rememberSettingsExit(
+        loaded && (headers != originalHeaders || body != originalBody), saving, onClose, save, canSave = loaded
+    )
     AlertDialog(
-        onDismissRequest = { if (!saving) onClose() },
+        onDismissRequest = leave,
         title = { Text("${provider.label} request options") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -224,16 +244,20 @@ internal fun BuiltInOptionsDialog(viewModel: ChatViewModel, provider: Provider, 
             }
         },
         confirmButton = {
-            Button(enabled = loaded && !saving, onClick = {
-                viewModel.saveProviderRequestOptions(provider, headers, body, onClose) { error = it }
-            }) { Text(if (saving) "Saving…" else "Save options") }
+            Button(enabled = loaded && !saving, onClick = save) { Text(if (saving) "Saving…" else "Save options") }
         },
-        dismissButton = { TextButton(enabled = !saving, onClick = onClose) { Text("Cancel") } }
+        dismissButton = { TextButton(enabled = !saving, onClick = leave) { Text("Cancel") } }
     )
 }
 
 @Composable
-internal fun ModelSettingsDialog(viewModel: ChatViewModel, model: ChatModel, onClose: () -> Unit) {
+internal fun ModelSettingsDialog(
+    viewModel: ChatViewModel,
+    model: ChatModel,
+    catalogState: ModelCatalogState,
+    readOnly: Boolean,
+    onClose: () -> Unit
+) {
     val resolved = viewModel.resolveModel(model)
     val original = resolved.settings
     val defaults = defaultModelSettings(resolved.provider, resolved.id)
@@ -247,65 +271,73 @@ internal fun ModelSettingsDialog(viewModel: ChatViewModel, model: ChatModel, onC
     var error by remember { mutableStateOf<String?>(null) }
     val saving = viewModel.savingProviderSettings
     val options = ModelSettings(input, output, capabilities, context.toIntOrNull(), limit.toIntOrNull(), body)
+    val save = { viewModel.saveModelSettings(model, options.takeUnless { it == defaults }, onClose) { error = it } }
+    val leave = rememberSettingsExit(!readOnly && options != original, saving, onClose, save)
     AlertDialog(
-        onDismissRequest = { if (!saving) onClose() },
-        title = { Text("Model settings") },
+        onDismissRequest = leave,
+        title = { Text(if (readOnly) "Model details" else "Model settings") },
         text = {
             Column(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(model.label, style = MaterialTheme.typography.titleMedium)
-                val reported = remember(resolved.catalogInfo) {
-                    val inputs = resolved.catalogInfo?.inputs.orEmpty()
-                    listOfNotNull(inputs.takeIf { it.isNotEmpty() }?.let { "Inputs ${it.joinToString()}" }) +
-                        resolved.catalogDetails(reportedOnly = true)
+                ModelIdentity(resolved)
+                Text("Provider-reported capabilities", style = MaterialTheme.typography.titleSmall)
+                Text(resolved.reportedCapabilities(catalogState), style = MaterialTheme.typography.bodySmall)
+                if (readOnly) {
+                    Text("This catalog model cannot be used in chat.", style = MaterialTheme.typography.bodySmall)
                 }
-                if (reported.isNotEmpty()) {
-                    Text("Provider-reported capabilities", style = MaterialTheme.typography.labelMedium)
-                    Text(reported.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
-                } else {
-                    Text("No capability details provided.", style = MaterialTheme.typography.bodySmall)
+                if (!readOnly) {
+                    Text("Enabled in ChatDeck", style = MaterialTheme.typography.titleSmall)
+                    Text(resolved.chatDeckCapabilities(), style = MaterialTheme.typography.bodySmall)
+                    SettingsChips("Inputs", ModelModality.entries, input, !saving) { input = it }
+                    SettingsChips("Outputs", ModelModality.entries, output, !saving) { output = it }
+                    SettingsChips("Capabilities", ModelCapability.entries, capabilities, !saving) { capabilities = it }
+                    SettingField("Context limit (tokens)", context, {
+                        if (it.all { digit -> digit in '0'..'9' }) context = it
+                    }, !saving, 8, keyboardType = KeyboardType.Number)
+                    SettingField("Maximum output (tokens)", limit, {
+                        if (it.all { digit -> digit in '0'..'9' }) limit = it
+                    }, !saving, 8, keyboardType = KeyboardType.Number)
+                    SettingField("Model request fields (JSON)", body, { body = it }, !saving, MAX_REQUEST_OPTIONS_BYTES, lines = 3)
+                    Text("Model fields override provider fields with the same name.", style = MaterialTheme.typography.bodySmall)
+                    if (hasOverride || options != defaults) {
+                        TextButton(
+                            enabled = !saving,
+                            onClick = {
+                                input = defaults.inputModalities
+                                output = defaults.outputModalities
+                                capabilities = defaults.capabilities
+                                context = defaults.contextTokens?.toString().orEmpty()
+                                limit = defaults.maxOutputTokens?.toString().orEmpty()
+                                body = defaults.requestBody
+                                error = null
+                            }
+                        ) { Text("Restore defaults") }
+                    }
+                    error?.let { SettingsError(it) }
                 }
-                SettingsChips("Inputs", ModelModality.entries, input, !saving) { input = it }
-                SettingsChips("Outputs", ModelModality.entries, output, !saving) { output = it }
-                SettingsChips("Capabilities", ModelCapability.entries, capabilities, !saving) { capabilities = it }
-                SettingField("Context limit (tokens)", context, {
-                    if (it.all { digit -> digit in '0'..'9' }) context = it
-                }, !saving, 8, keyboardType = KeyboardType.Number)
-                SettingField("Maximum output (tokens)", limit, {
-                    if (it.all { digit -> digit in '0'..'9' }) limit = it
-                }, !saving, 8, keyboardType = KeyboardType.Number)
-                SettingField("Model request fields (JSON)", body, { body = it }, !saving, MAX_REQUEST_OPTIONS_BYTES, lines = 3)
-                Text(
-                    "Model fields override provider fields with the same name.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                if (hasOverride || options != defaults) {
-                    TextButton(
-                        enabled = !saving,
-                        onClick = {
-                            input = defaults.inputModalities
-                            output = defaults.outputModalities
-                            capabilities = defaults.capabilities
-                            context = defaults.contextTokens?.toString().orEmpty()
-                            limit = defaults.maxOutputTokens?.toString().orEmpty()
-                            body = defaults.requestBody
-                            error = null
-                        }
-                    ) { Text("Restore defaults") }
-                }
-                error?.let { SettingsError(it) }
             }
         },
         confirmButton = {
-            Button(
-                enabled = !saving,
-                onClick = { viewModel.saveModelSettings(model, options.takeUnless { it == defaults }, onClose) { error = it } }
-            ) { Text(if (saving) "Saving…" else "Save settings") }
+            if (readOnly) TextButton(onClick = onClose) { Text("Done") }
+            else Button(enabled = !saving, onClick = save) { Text(if (saving) "Saving…" else "Save settings") }
         },
-        dismissButton = { TextButton(enabled = !saving, onClick = onClose) { Text("Cancel") } }
+        dismissButton = { if (!readOnly) TextButton(enabled = !saving, onClick = leave) { Text("Cancel") } }
     )
+}
+
+@Composable
+private fun ModelIdentity(model: ChatModel) {
+    val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
+    var copied by remember(model.id) { mutableStateOf(false) }
+    Text("${model.provider.label} · Model ID", style = MaterialTheme.typography.labelMedium)
+    SelectionContainer { Text(model.id, style = MaterialTheme.typography.bodySmall) }
+    TextButton(enabled = clipboard != null, onClick = {
+        clipboard?.setPrimaryClip(ClipData.newPlainText("Model ID", model.id))
+        copied = true
+    }) { Text(if (copied) "Copied model ID" else "Copy model ID") }
 }
 
 @Composable

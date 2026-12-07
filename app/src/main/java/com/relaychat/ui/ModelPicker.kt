@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,6 +40,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -71,6 +73,11 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.text.NumberFormat
 
+private val favoriteEditsSaver = mapSaver<Map<String, List<String>>>(
+    save = { edits -> edits.mapValues { ArrayList(it.value) } },
+    restore = { edits -> edits.mapValues { (_, ids) -> (ids as List<*>).filterIsInstance<String>() } }
+)
+
 @Composable
 fun ModelPicker(
     viewModel: ChatViewModel,
@@ -95,23 +102,46 @@ fun ModelPicker(
     var choiceId by rememberSaveable(providerName) { mutableStateOf<String?>(null) }
     var manualModelId by rememberSaveable(providerName) { mutableStateOf<String?>(null) }
     var editingModel by remember(providerName) { mutableStateOf<ChatModel?>(null) }
+    var credentialProvider by remember { mutableStateOf<ProviderProfile?>(null) }
+    var allFavorites by rememberSaveable { mutableStateOf(false) }
+    var allFavoritesSearch by rememberSaveable { mutableStateOf("") }
+    var allFavoritesChoice by rememberSaveable { mutableStateOf<String?>(null) }
+    val providerListState = rememberLazyListState()
+    val allFavoritesListState = rememberLazyListState()
     val context = LocalContext.current
     val favoritesStore = remember { ModelFavorites(context) }
     val scope = rememberCoroutineScope()
-    var pendingFavorites by remember { mutableStateOf(emptyMap<String, List<String>>()) }
+    var pendingFavorites by rememberSaveable(stateSaver = favoriteEditsSaver) { mutableStateOf(emptyMap()) }
     var favoritesRevision by remember { mutableIntStateOf(0) }
     var savingFavorites by remember { mutableStateOf(false) }
     var favoritesError by remember { mutableStateOf(false) }
+    var leaveWithPendingFavorites by remember { mutableStateOf<(() -> Unit)?>(null) }
     var manageFavorites by rememberSaveable(provider.name) { mutableStateOf(false) }
     val browsing = catalogProvider != null
-    val savedFavorites = remember(provider.name, favoritesRevision, browsing) { favoritesStore.load(provider.name, browsing) }
-    val favoriteIds = pendingFavorites[provider.name] ?: savedFavorites
-    fun updateFavorites(ids: List<String>) {
-        pendingFavorites = if (ids == savedFavorites) pendingFavorites - provider.name
-        else pendingFavorites + (provider.name to ids)
+    val savedFavorites = remember(providers, favoritesRevision, managing) {
+        providers.associate { it.name to favoritesStore.load(it.name, includeCatalogOnly = managing) }
+    }
+    val storedCatalogOnly = remember(providers, favoritesRevision) {
+        providers.associate { it.name to favoritesStore.catalogOnly(it.name) }
+    }
+    fun favoritesFor(provider: ProviderProfile) = pendingFavorites[provider.name] ?: savedFavorites[provider.name].orEmpty()
+    val favoriteIds = favoritesFor(provider)
+    fun updateFavorites(forProvider: ProviderProfile, ids: List<String>) {
+        pendingFavorites = if (ids == savedFavorites[forProvider.name].orEmpty()) pendingFavorites - forProvider.name
+        else pendingFavorites + (forProvider.name to ids)
         favoritesError = false
     }
-    BackHandler(savingFavorites) {}
+    fun leavePicker(action: () -> Unit) {
+        if (!savingFavorites) {
+            if (pendingFavorites.isEmpty()) action() else leaveWithPendingFavorites = action
+        }
+    }
+    val goBack = {
+        if (!savingFavorites) {
+            if (allFavorites) allFavorites = false else leavePicker(onDismiss)
+        }
+    }
+    BackHandler(savingFavorites || pendingFavorites.isNotEmpty() || allFavorites, onBack = goBack)
     val connected = provider in viewModel.configured
     var browsedModels by remember(provider) { mutableStateOf(emptyList<ChatModel>()) }
     var browseLoading by remember(provider) { mutableStateOf(false) }
@@ -120,9 +150,21 @@ fun ModelPicker(
     val loading = if (browsing) browseLoading else provider in viewModel.loadingModels
     val modelError = if (browsing) browseError else viewModel.modelErrors[provider]
     val catalog = (if (browsing) browsedModels else viewModel.models[provider].orEmpty()).map(viewModel::resolveModel)
-    val knownChat = catalog.filter { it.catalogInfo?.chatCompatible == true }.map { it.id }.toSet()
-    val catalogOnly = (favoritesStore.catalogOnly(provider.name) - knownChat) +
-        catalog.filter { it.catalogInfo?.chatCompatible == false }.map { it.id }
+    fun catalogOnly(model: ChatModel): Boolean = model.catalogInfo?.chatCompatible?.not()
+        ?: (model.id in storedCatalogOnly[model.provider.name].orEmpty())
+    fun catalogState(forProvider: ProviderProfile): ModelCatalogState {
+        if (forProvider == provider && browsing) return when {
+            browseLoading -> ModelCatalogState.LOADING
+            browseError != null -> ModelCatalogState.UNAVAILABLE
+            else -> ModelCatalogState.LOADED
+        }
+        return when (forProvider) {
+            in viewModel.loadingModels -> ModelCatalogState.LOADING
+            in viewModel.modelErrors -> ModelCatalogState.UNAVAILABLE
+            in viewModel.models -> ModelCatalogState.LOADED
+            else -> ModelCatalogState.NOT_LOADED
+        }
+    }
     val refresh = { if (browsing) browseRefresh++ else viewModel.refreshModels(provider) }
     val current = selected?.let(viewModel::resolveModel)
     val recent = remember(provider.name) { viewModel.recentModels.load(provider) }
@@ -131,12 +173,51 @@ fun ModelPicker(
     val query = search.trim()
     val terms = query.split(Regex("\\s+")).filter { it.isNotEmpty() }
     val sections = pickerSections(catalog, favoriteIds, recent, availableById, requiredInputs, terms, viewModel::resolveModel)
+    val allFavoriteModels = if (allFavorites) providers.flatMap { candidate ->
+        val ids = favoritesFor(candidate)
+        if (ids.isEmpty()) emptyList() else {
+            val known = if (candidate == provider) availableById else
+                (viewModel.recentModels.load(candidate) + viewModel.models[candidate].orEmpty()).associateBy(ChatModel::id)
+            ids.map { id -> viewModel.resolveModel(known[id] ?: ChatModel(candidate, id, id)) }
+        }
+    } else emptyList()
+    val allFavoriteTerms = allFavoritesSearch.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val visibleFavorites = allFavoriteModels.filter { model ->
+        (managing || !catalogOnly(model)) && requiredInputs.all(model::supportsAttachmentInput) && allFavoriteTerms.all { term ->
+            model.label.contains(term, ignoreCase = true) || model.id.contains(term, ignoreCase = true) ||
+                model.provider.label.contains(term, ignoreCase = true)
+        }
+    }
     val choice = when {
+        allFavorites -> visibleFavorites.firstOrNull { it.favoriteKey() == allFavoritesChoice }
         !connected -> null
         choiceId != null -> availableById[choiceId]?.let(viewModel::resolveModel)
             ?: manualModelId?.takeIf { it == choiceId }?.let { viewModel.resolveModel(ChatModel(provider, it, it)) }
         current?.provider?.name == provider.name -> availableById[current.id]
         else -> null
+    }
+
+    fun saveFavorites(afterSave: () -> Unit = {}) {
+        val edits = pendingFavorites
+        val catalogOnlyUpdates = if (managing) edits.mapValues { (name, ids) ->
+            val known = if (name == provider.name) availableById else
+                viewModel.models.entries.firstOrNull { it.key.name == name }?.value.orEmpty().associateBy(ChatModel::id)
+            ids.filterTo(mutableSetOf()) { id -> known[id]?.let(::catalogOnly) ?: (id in storedCatalogOnly[name].orEmpty()) }
+        } else emptyMap()
+        savingFavorites = true
+        favoritesError = false
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { favoritesStore.save(edits, catalogOnlyUpdates) }
+                favoritesRevision++
+                pendingFavorites = emptyMap()
+                afterSave()
+            } catch (_: IOException) {
+                favoritesError = true
+            } finally {
+                savingFavorites = false
+            }
+        }
     }
 
     LaunchedEffect(provider, connected, browsing, browseRefresh, viewModel.providerCatalogRevision) {
@@ -157,24 +238,74 @@ fun ModelPicker(
         } else if (connected && provider !in viewModel.models) viewModel.refreshModels(provider)
     }
 
+    val renderModel: @Composable (ChatModel) -> Unit = { model ->
+        val ids = favoritesFor(model.provider)
+        val favorite = model.id in ids
+        ModelRow(
+            model = model,
+            isSelected = model.favoriteKey() == choice?.favoriteKey(),
+            favorite = favorite,
+            fitsAttachments = requiredInputs.isNotEmpty(),
+            canEditFavorites = !savingFavorites,
+            showDetails = managing,
+            showProvider = allFavorites,
+            providerConfigured = model.provider in viewModel.configured,
+            catalogOnly = catalogOnly(model),
+            catalogState = catalogState(model.provider),
+            onFavorite = { updateFavorites(model.provider, if (favorite) ids - model.id else ids + model.id) },
+            onClick = {
+                if (allFavorites) {
+                    allFavoritesChoice = model.favoriteKey()
+                    if (model.provider in viewModel.configured && model.provider !in viewModel.models) {
+                        viewModel.refreshModels(model.provider)
+                    }
+                } else choiceId = model.id
+            }
+        )
+    }
+
     Column(Modifier.fillMaxSize()) {
         val title = when {
+            allFavorites -> "All favorites"
             catalogProvider != null -> "${provider.label} models"
             managing -> "Models"
             branching -> "Try another model"
             requiredInputs.isNotEmpty() -> "Switch model"
             else -> "Choose a model"
         }
-        PageHeader(title, onBack = { if (!savingFavorites) onDismiss() }) {
+        PageHeader(title, onBack = goBack) {
             if (!managing && choice != null) {
                 TextButton(onClick = { editingModel = choice }, enabled = !savingFavorites) { Text("Model settings") }
             }
         }
         LazyColumn(
             Modifier.weight(1f),
+            state = if (allFavorites) allFavoritesListState else providerListState,
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (allFavorites) {
+                item("favorites-search") {
+                    OutlinedTextField(
+                        allFavoritesSearch, { allFavoritesSearch = it.take(100) }, Modifier.fillMaxWidth(),
+                        label = { Text("Search favorites") }, singleLine = true,
+                        leadingIcon = { Glyph(GlyphShape.SEARCH, colors.onSurfaceVariant, 18.dp) },
+                        shape = RoundedCornerShape(11.dp)
+                    )
+                }
+                items(visibleFavorites, key = { it.favoriteKey() }) { renderModel(it) }
+                if (visibleFavorites.isEmpty()) item("favorites-empty") {
+                    Text(
+                        when {
+                            allFavoriteModels.isEmpty() -> "Star a model to find it here."
+                            allFavoritesSearch.isNotBlank() -> "No favorites match your search."
+                            else -> "No favorites support these attachments."
+                        },
+                        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant
+                    )
+                }
+                return@LazyColumn
+            }
             if (!managing && current != null) {
                 item("current") { CurrentModel(current) }
             }
@@ -190,7 +321,10 @@ fun ModelPicker(
             }
             if (catalogProvider == null) {
                 item("provider") {
-                    ProviderMenu(provider, providers, viewModel.configured) { providerName = it.name }
+                    ProviderMenu(provider, providers, viewModel.configured, enabled = !savingFavorites) { providerName = it.name }
+                    TextButton(onClick = { allFavorites = true }, enabled = !savingFavorites) {
+                        ActionLabel(GlyphShape.STAR, "All favorites")
+                    }
                 }
             }
             when {
@@ -224,14 +358,6 @@ fun ModelPicker(
                             Text("Favorites", style = MaterialTheme.typography.titleMedium)
                             TextButton(onClick = { manageFavorites = true }, enabled = !savingFavorites) { Text("Manage favorites") }
                         }
-                    }
-                    val renderModel: @Composable (ChatModel) -> Unit = { model ->
-                        val favorite = model.id in favoriteIds
-                        ModelRow(model, model.id == choice?.id, favorite, requiredInputs.isNotEmpty(), !savingFavorites,
-                            showDetails = managing, catalogOnly = model.id in catalogOnly,
-                            showConfiguredInputs = model.catalogInfo != null && viewModel.providerSettings.override(model) != null,
-                            onFavorite = { updateFavorites(if (favorite) favoriteIds - model.id else favoriteIds + model.id) },
-                            onClick = { choiceId = model.id })
                     }
                     items(sections.favorites, key = { "model:" + it.id }) { renderModel(it) }
                     if (sections.recent.isNotEmpty()) {
@@ -279,24 +405,7 @@ fun ModelPicker(
         }
         if (pendingFavorites.isNotEmpty()) {
             TextButton(
-                onClick = {
-                    val edits = pendingFavorites
-                    savingFavorites = true
-                    favoritesError = false
-                    scope.launch {
-                        try {
-                            withContext(Dispatchers.IO) {
-                                favoritesStore.save(edits, if (browsing) mapOf(provider.name to catalogOnly) else emptyMap())
-                            }
-                            favoritesRevision++
-                            pendingFavorites = emptyMap()
-                        } catch (_: IOException) {
-                            favoritesError = true
-                        } finally {
-                            savingFavorites = false
-                        }
-                    }
-                },
+                onClick = { saveFavorites() },
                 enabled = !savingFavorites,
                 modifier = Modifier.align(Alignment.End).padding(horizontal = 18.dp)
             ) { Text(if (savingFavorites) "Saving…" else "Save favorites") }
@@ -304,21 +413,25 @@ fun ModelPicker(
         if (favoritesError) {
             Text("Could not save model favorites.", Modifier.padding(horizontal = 18.dp), color = colors.error)
         }
-        val needsKey = !connected
+        val actionProvider = choice?.provider ?: provider.takeUnless { allFavorites }
+        val needsKey = actionProvider != null && actionProvider !in viewModel.configured
         Button(
             onClick = {
-                if (needsKey) onSettings()
-                else if (managing) editingModel = choice
-                else choice?.let { onSelect?.invoke(it) }
+                if (needsKey) {
+                    credentialProvider = actionProvider?.let { viewModel.providerSettings.provider(it.name) }
+                    if (credentialProvider == null) leavePicker(onSettings)
+                } else if (managing) editingModel = choice
+                else choice?.let { model -> leavePicker { onSelect?.invoke(model) } }
             },
-            enabled = !savingFavorites && (needsKey || (choice != null && choice.id !in catalogOnly &&
+            enabled = !savingFavorites && (needsKey || (choice != null && (managing || !catalogOnly(choice)) &&
                 requiredInputs.all(choice::supportsAttachmentInput))),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp).heightIn(min = 48.dp),
             shape = RoundedCornerShape(11.dp)
         ) {
             Text(
                 when {
-                    needsKey -> "Open provider settings"
+                    needsKey -> if (actionProvider?.enabled == false) "Enable provider" else "Add API key"
+                    managing && choice != null && catalogOnly(choice) -> "Model details"
                     managing -> "Edit model settings"
                     branching -> "Start branch"
                     else -> "Use model"
@@ -333,13 +446,14 @@ fun ModelPicker(
             if (index in next.indices && target in next.indices) {
                 val moved = next.removeAt(index)
                 next.add(target, moved)
-                updateFavorites(next)
+                updateFavorites(provider, next)
             }
         }
     }
     if (custom) {
         CustomModelDialog(
             provider,
+            isCatalogOnly = { catalogOnly(availableById[it.id] ?: it) },
             onDismiss = { custom = false },
             onEdit = { model ->
                 custom = false
@@ -350,12 +464,34 @@ fun ModelPicker(
             onSelect = onSelect?.takeIf { requiredInputs.isEmpty() }?.let { select ->
                 { model ->
                     custom = false
-                    select(viewModel.resolveModel(model))
+                    leavePicker { select(viewModel.resolveModel(model)) }
                 }
             }
         )
     }
-    editingModel?.let { ModelSettingsDialog(viewModel, it) { editingModel = null } }
+    editingModel?.let { editing ->
+        val latest = if (editing.provider == provider) availableById[editing.id] else
+            viewModel.models[editing.provider]?.firstOrNull { it.id == editing.id }
+        val model = latest ?: editing
+        ModelSettingsDialog(viewModel, model, catalogState(model.provider), readOnly = catalogOnly(model)) { editingModel = null }
+    }
+    credentialProvider?.let { ProviderCredentialDialog(viewModel, it) { credentialProvider = null } }
+    leaveWithPendingFavorites?.let { leave ->
+        UnsavedChangesDialog(
+            message = "Save your favorite changes before leaving?",
+            onKeepEditing = { leaveWithPendingFavorites = null },
+            onDiscard = {
+                leaveWithPendingFavorites = null
+                pendingFavorites = emptyMap()
+                favoritesError = false
+                leave()
+            },
+            onSave = {
+                leaveWithPendingFavorites = null
+                saveFavorites(leave)
+            }
+        )
+    }
 }
 
 @Composable
@@ -363,6 +499,7 @@ private fun ProviderMenu(
     selected: ProviderProfile,
     providers: List<ProviderProfile>,
     configured: Set<ProviderProfile>,
+    enabled: Boolean,
     onSelect: (ProviderProfile) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -372,6 +509,7 @@ private fun ProviderMenu(
     Box(Modifier.fillMaxWidth()) {
         Surface(
             onClick = { expanded = true },
+            enabled = enabled,
             shape = RoundedCornerShape(12.dp),
             color = colors.surface,
             border = BorderStroke(1.dp, colors.outline)
@@ -387,7 +525,7 @@ private fun ProviderMenu(
             }
         }
         DropdownMenu(
-            expanded = expanded,
+            expanded = expanded && enabled,
             onDismissRequest = { expanded = false },
             modifier = Modifier.heightIn(max = 360.dp)
         ) {
@@ -419,7 +557,8 @@ private fun ProviderMenu(
 @Composable
 private fun ModelRow(
     model: ChatModel, isSelected: Boolean, favorite: Boolean, fitsAttachments: Boolean,
-    canEditFavorites: Boolean, showDetails: Boolean, catalogOnly: Boolean, showConfiguredInputs: Boolean,
+    canEditFavorites: Boolean, showDetails: Boolean, showProvider: Boolean, providerConfigured: Boolean,
+    catalogOnly: Boolean, catalogState: ModelCatalogState,
     onFavorite: () -> Unit, onClick: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -440,6 +579,14 @@ private fun ModelRow(
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(model.label, style = MaterialTheme.typography.titleMedium)
+                if (showProvider) {
+                    val status = when {
+                        !model.provider.enabled -> " · Disabled"
+                        !providerConfigured -> " · API key needed"
+                        else -> ""
+                    }
+                    Text(model.provider.label + status, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                }
                 if (model.id != model.label) {
                     Text(
                         model.id,
@@ -448,16 +595,11 @@ private fun ModelRow(
                     )
                 }
                 if (showDetails) {
-                    val listedInputs = model.catalogInfo?.inputs.orEmpty()
-                    if (listedInputs.isNotEmpty()) {
-                        Text("Reported inputs ${listedInputs.joinToString()}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    }
-                    if (!catalogOnly && (listedInputs.isEmpty() || showConfiguredInputs)) {
-                        Text("Chat inputs ${model.inputSummary()}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    }
-                    val details = remember(model.settings, model.catalogInfo) { model.catalogDetails() }
-                    if (details.isNotEmpty()) {
-                        Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    val reported = remember(model.catalogInfo, catalogState) { model.reportedCapabilities(catalogState) }
+                    Text("Provider report · $reported", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    if (!catalogOnly) {
+                        val enabled = remember(model.provider, model.settings) { model.chatDeckCapabilities() }
+                        Text("ChatDeck · $enabled", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     }
                 } else {
                     Text(model.inputSummary(), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
@@ -486,6 +628,8 @@ private fun ModelRow(
         }
     }
 }
+
+private fun ChatModel.favoriteKey(): String = "${provider.name}\n$id"
 
 @Composable
 private fun CurrentModel(model: ChatModel) {
@@ -536,6 +680,34 @@ internal fun ChatModel.inputSummary(): String {
     val inputs = if (supportsInput(ModelModality.TEXT)) listOf(ModelModality.TEXT) + media else media
     return inputs.joinToString(" · ") { it.inputLabel }.ifBlank { "Input support unavailable" }
 }
+
+internal enum class ModelCatalogState { NOT_LOADED, LOADING, UNAVAILABLE, LOADED }
+
+internal fun ChatModel.reportedCapabilities(state: ModelCatalogState): String {
+    val inputs = catalogInfo?.inputs.orEmpty()
+    val details = listOfNotNull(inputs.takeIf { it.isNotEmpty() }?.let { "Inputs ${it.joinToString()}" }) +
+        catalogDetails(reportedOnly = true)
+    if (details.isNotEmpty()) {
+        val prefix = if (state == ModelCatalogState.UNAVAILABLE) "Last known · " else ""
+        return prefix + details.joinToString(" · ")
+    }
+    return when (state) {
+        ModelCatalogState.NOT_LOADED -> "Catalog not loaded"
+        ModelCatalogState.LOADING -> "Loading catalog…"
+        ModelCatalogState.UNAVAILABLE -> "Catalog unavailable"
+        ModelCatalogState.LOADED -> "Capabilities not reported for this model"
+    }
+}
+
+internal fun ChatModel.chatDeckCapabilities(): String = buildList {
+    add("Inputs ${inputSummary()}")
+    add("Configured outputs ${settings.outputModalities.joinToString { it.name.lowercase() }}")
+    if (ModelCapability.REASONING in settings.capabilities) add("Reasoning")
+    if (ModelCapability.TOOLS in settings.capabilities) add("Tools")
+    val numbers = NumberFormat.getIntegerInstance()
+    settings.contextTokens?.let { add("${numbers.format(it)} context tokens") }
+    settings.maxOutputTokens?.let { add("${numbers.format(it)} max output tokens") }
+}.joinToString(" · ")
 
 internal fun ChatModel.catalogDetails(reportedOnly: Boolean = false): List<String> = buildList {
     val configured = settings.takeUnless { reportedOnly }
@@ -599,12 +771,14 @@ internal fun pickerSections(
 @Composable
 private fun CustomModelDialog(
     provider: ProviderProfile,
+    isCatalogOnly: (ChatModel) -> Boolean,
     onDismiss: () -> Unit,
     onEdit: (ChatModel) -> Unit,
     onSelect: ((ChatModel) -> Unit)?
 ) {
     var input by rememberSaveable { mutableStateOf("") }
     val model = provider.normalizeModelId(input)?.let { ChatModel(provider, it, it) }
+    val unavailable = onSelect != null && model?.let(isCatalogOnly) == true
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("${provider.label} model ID") },
@@ -613,11 +787,12 @@ private fun CustomModelDialog(
                 value = input,
                 onValueChange = { input = it.take(263) },
                 label = { Text("Model ID") },
+                supportingText = if (unavailable) ({ Text("This catalog model cannot be used in chat.") }) else null,
                 singleLine = true
             )
         },
         confirmButton = {
-            TextButton(onClick = { model?.let(onSelect ?: onEdit) }, enabled = model != null) {
+            TextButton(onClick = { model?.let(onSelect ?: onEdit) }, enabled = model != null && !unavailable) {
                 Text(if (onSelect == null) "Edit settings" else "Use model")
             }
         },
