@@ -129,7 +129,9 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode) {
                         onHistory = { screen = Screen.HISTORY },
                         onSettings = openKeys,
                         onPickModel = { openPicker(null) },
-                        onBranch = { openPicker(it.id) }
+                        onBranch = { openPicker(it.id) },
+                        onEditPrompt = viewModel::editPrompt,
+                        onDeleteMessage = viewModel::deleteMessage
                     )
                     Screen.HISTORY -> pageState.SaveableStateProvider(Screen.HISTORY.name) {
                         HistoryScreen(

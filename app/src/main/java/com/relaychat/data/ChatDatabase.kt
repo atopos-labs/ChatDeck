@@ -100,6 +100,12 @@ interface ChatDao {
     @Update
     suspend fun update(message: Message)
 
+    @Query("DELETE FROM Message WHERE conversationId = :chatId AND id = :messageId")
+    suspend fun deleteMessage(chatId: String, messageId: String): Int
+
+    @Query("DELETE FROM Message WHERE conversationId = :chatId AND position > :position")
+    suspend fun deleteMessagesAfter(chatId: String, position: Int)
+
     @Update
     suspend fun update(conversation: Conversation)
 

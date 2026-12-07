@@ -47,6 +47,7 @@ private val defaultProviderPreference = stringPreferencesKey("default_provider")
 private val defaultModelPreference = stringPreferencesKey("default_model")
 private val defaultLabelPreference = stringPreferencesKey("default_label")
 private val appearancePreference = stringPreferencesKey("appearance")
+private const val draftPreferencePrefix = "chat_draft:"
 
 enum class AppearanceMode { LIGHT, DARK, SYSTEM }
 data class Transcript(val chatId: String?, val messages: List<Message>)
@@ -109,6 +110,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         private set
 
     private var replyJob: Job? = null
+    private val drafts = mutableMapOf<String, String>()
 
     init {
         viewModelScope.launch {
@@ -120,6 +122,11 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 } catch (_: IOException) {
                     emptyPreferences()
                 }
+                for ((key, value) in saved.asMap()) {
+                    if (key.name.startsWith(draftPreferencePrefix) && value is String) {
+                        drafts[key.name] = value
+                    }
+                }
                 val savedProvider = Provider.entries.firstOrNull { it.name == saved[defaultProviderPreference] }
                 val savedId = saved[defaultModelPreference]
                 if (savedProvider != null && savedProvider in configured && !savedId.isNullOrBlank()) {
@@ -127,7 +134,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     draftModel = ChatModel(savedProvider, savedId, label)
                 }
                 val id = selectedId.value
-                if (id != null && dao.conversation(id) == null) select(null)
+                select(if (id != null && dao.conversation(id) != null) id else null)
                 ready = true
             } catch (_: Exception) {
                 notice = "$appName couldn’t open your local chat storage."
@@ -136,8 +143,27 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     }
 
     fun updateDraft(value: String) {
-        if (value.length <= MAX_PROMPT_CHARS) draft = value
+        if (ready && value.length <= MAX_PROMPT_CHARS) saveDraft(selectedId.value, value)
     }
+
+    private fun saveDraft(chatId: String?, value: String) {
+        val name = draftName(chatId)
+        if (drafts[name].orEmpty() == value) return
+        if (value.isEmpty()) drafts.remove(name) else drafts[name] = value
+        if (selectedId.value == chatId) draft = value
+        val key = stringPreferencesKey(name)
+        viewModelScope.launch {
+            try {
+                preferences.edit { saved ->
+                    if (value.isEmpty()) saved.remove(key) else saved[key] = value
+                }
+            } catch (_: IOException) {
+                notice = "Could not save the draft on this device."
+            }
+        }
+    }
+
+    private fun draftName(chatId: String?) = draftPreferencePrefix + (chatId ?: "new")
 
     fun setAppearance(mode: AppearanceMode) {
         viewModelScope.launch {
@@ -153,10 +179,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     fun searchMessages(term: String, limit: Int) = dao.observeMessageSearch(term, limit)
 
-    fun newChat() {
-        select(null)
-        draft = ""
-    }
+    fun newChat() = select(null)
 
     fun clearNotice() {
         notice = null
@@ -181,25 +204,65 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     }
 
     fun send() {
-        val prompt = draft.trim()
+        val originalDraft = draft
+        val prompt = originalDraft.trim()
         if (prompt.isEmpty() || !ready || busy) return
         val chatId = selectedId.value
         val model = (if (chatId == null) draftModel else conversations.value.firstOrNull { it.id == chatId }?.model)
             ?: return
         if (!canUse(model)) return
-        draft = ""
-        startReply(onPreparationFailure = { if (draft.isEmpty()) draft = prompt }) {
+        startReply(onPrepared = {
+            if (drafts[draftName(chatId)] == originalDraft) saveDraft(chatId, "")
+        }) {
             val now = System.currentTimeMillis()
             val chat = chatId?.let { dao.conversation(it) ?: error("Missing chat") }
                 ?: Conversation(uuid(), titleFrom(prompt), model.provider, model.id, model.label, now)
                     .also { dao.insert(it) }
             check(canUse(chat.model))
             val history = dao.messages(chat.id)
-            val user = Message(uuid(), chat.id, history.size, Role.USER, prompt)
-            val assistant = blankReply(chat.id, history.size + 1)
+            val position = (history.lastOrNull()?.position ?: -1) + 1
+            val user = Message(uuid(), chat.id, position, Role.USER, prompt)
+            val assistant = blankReply(chat.id, position + 1)
             dao.insert(listOf(user, assistant))
             dao.touch(chat.id, now)
             PendingReply(chat, history + user, assistant)
+        }
+    }
+
+    fun editPrompt(messageId: String, input: String) {
+        val prompt = input.trim()
+        if (!ready || busy || prompt.isEmpty() || prompt.length > MAX_PROMPT_CHARS) return
+        val id = selectedId.value ?: return
+        if (!canUse(conversations.value.firstOrNull { it.id == id }?.model)) return
+        startReply {
+            val chat = dao.conversation(id) ?: error("Missing chat")
+            check(canUse(chat.model))
+            val history = dao.messages(id)
+            val original = history.firstOrNull { it.id == messageId && it.role == Role.USER }
+                ?: error("Missing prompt")
+            val edited = original.copy(text = prompt)
+            val assistant = blankReply(id, original.position + 1)
+            dao.deleteMessagesAfter(id, original.position)
+            dao.update(edited)
+            dao.insert(listOf(assistant))
+            dao.touch(id, System.currentTimeMillis())
+            PendingReply(chat, history.takeWhile { it.position < original.position } + edited, assistant)
+        }
+    }
+
+    fun deleteMessage(messageId: String) {
+        if (!ready || busy) return
+        val id = selectedId.value ?: return
+        viewModelScope.launch {
+            try {
+                database.withTransaction {
+                    if (dao.deleteMessage(id, messageId) != 0) dao.touch(id, System.currentTimeMillis())
+                }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (_: Exception) {
+                notice = "$appName could not delete this message."
+            }
         }
     }
 
@@ -212,6 +275,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             check(canUse(chat.model))
             val history = dao.messages(id)
             val last = history.lastOrNull()?.takeIf { it.role == Role.ASSISTANT } ?: error("Missing reply")
+            check(history.any { it.role == Role.USER })
             val assistant = last.copy(text = "", status = MessageStatus.STREAMING, error = null)
             dao.update(assistant)
             dao.touch(id, System.currentTimeMillis())
@@ -227,8 +291,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             val promptIndex = history.take(chosen + 1).indexOfLast { it.role == Role.USER }
             check(promptIndex >= 0)
             val id = uuid()
-            val messages = history.take(promptIndex + 1).map {
-                it.copy(id = uuid(), conversationId = id)
+            val messages = history.take(promptIndex + 1).mapIndexed { position, message ->
+                message.copy(id = uuid(), conversationId = id, position = position)
             }
             val chat = Conversation(
                 id, titleFrom(messages.last().text), model.provider, model.id, model.label, System.currentTimeMillis()
@@ -274,6 +338,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         viewModelScope.launch {
             try {
                 dao.delete(id)
+                saveDraft(id, "")
                 if (selectedId.value == id) newChat()
             } catch (_: Exception) {
                 notice = "$appName couldn’t delete this chat."
@@ -353,7 +418,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     }
 
     private fun startReply(
-        onPreparationFailure: () -> Unit = {},
+        onPrepared: () -> Unit = {},
         prepare: suspend () -> PendingReply
     ) {
         busy = true
@@ -361,13 +426,13 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         replyJob = viewModelScope.launch {
             try {
                 val reply = database.withTransaction { prepare() }
-                if (selectedId.value == previousId) select(reply.chat.id, preserveDraft = previousId == null)
+                onPrepared()
+                if (selectedId.value == previousId) select(reply.chat.id)
                 canStop = true
                 generate(reply)
             } catch (failure: CancellationException) {
                 throw failure
             } catch (_: Exception) {
-                onPreparationFailure()
                 notice = "$appName couldn’t save this chat. Try again."
             } finally {
                 canStop = false
@@ -387,7 +452,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             val key = loadKey(model.provider)
             val turns = reply.history.filter {
                 it.role == Role.USER || it.status == MessageStatus.COMPLETE
-            }.map { ChatTurn(it.role, it.text) }
+            }.dropWhile { it.role == Role.ASSISTANT }.map { ChatTurn(it.role, it.text) }
             api.stream(model, key, turns).collect { delta ->
                 content.append(delta)
                 liveReply = LiveReply(reply.message.id, content.toString())
@@ -424,8 +489,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         return key ?: throw ChatFailure("Add your ${provider.label} API key in Settings, then retry.")
     }
 
-    private fun select(id: String?, preserveDraft: Boolean = false) {
-        if (selectedId.value != id && !preserveDraft) draft = ""
+    private fun select(id: String?) {
+        draft = drafts[draftName(id)].orEmpty()
         savedState["selectedChat"] = id
     }
 

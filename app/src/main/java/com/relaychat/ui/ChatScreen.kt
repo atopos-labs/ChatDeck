@@ -42,8 +42,12 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -70,6 +74,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.relaychat.ChatViewModel
 import com.relaychat.LiveReply
 import com.relaychat.R
 import com.relaychat.data.ChatModel
@@ -103,11 +108,16 @@ fun ChatScreen(
     onHistory: () -> Unit,
     onSettings: () -> Unit,
     onPickModel: () -> Unit,
-    onBranch: (Message) -> Unit
+    onBranch: (Message) -> Unit,
+    onEditPrompt: (String, String) -> Unit,
+    onDeleteMessage: (String) -> Unit
 ) {
     val focus = LocalFocusManager.current
     val colors = MaterialTheme.colorScheme
     val canReply = model != null && !needsKey
+    val messageChatId = messages.firstOrNull()?.conversationId
+    var editingId by rememberSaveable(messageChatId) { mutableStateOf<String?>(null) }
+    var deletingId by rememberSaveable(messageChatId) { mutableStateOf<String?>(null) }
 
     Column(Modifier.fillMaxSize()) {
         ChatHeader(title != null, busy, onHistory, onNewChat)
@@ -142,7 +152,10 @@ fun ChatScreen(
                     ReplyDots("Loading chat")
                 }
                 messages.isEmpty() -> Welcome(model != null, hasApiKeys, onSettings)
-                else -> ConversationThread(title, messages, searchTargetMessageId, liveReply, busy, canReply, onRetry, onBranch)
+                else -> ConversationThread(
+                    title, messages, searchTargetMessageId, liveReply, busy, canReply, onRetry, onBranch,
+                    onEdit = { editingId = it.id }, onDelete = { deletingId = it.id }
+                )
             }
         }
         Composer(
@@ -155,6 +168,50 @@ fun ChatScreen(
             onStop = onStop
         )
     }
+    messages.firstOrNull { it.id == editingId }?.let { message ->
+        EditPromptDialog(message, busy, onDismiss = { editingId = null }) { value ->
+            onEditPrompt(message.id, value)
+            editingId = null
+        }
+    }
+    messages.firstOrNull { it.id == deletingId }?.let { message ->
+        AlertDialog(
+            onDismissRequest = { deletingId = null },
+            title = { Text("Delete message?") },
+            text = { Text("This deletes the selected message from this conversation.") },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = { onDeleteMessage(message.id); deletingId = null }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { deletingId = null }) { Text("Cancel") } }
+        )
+    }
+}
+
+@Composable
+private fun EditPromptDialog(message: Message, busy: Boolean, onDismiss: () -> Unit, onSubmit: (String) -> Unit) {
+    var input by rememberSaveable(message.id) { mutableStateOf(message.text) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit prompt") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("ChatDeck will replace the messages after this prompt with a new reply.")
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { if (it.length <= ChatViewModel.MAX_PROMPT_CHARS) input = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Prompt") },
+                    maxLines = 8
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !busy && input.trim().isNotEmpty() && input.trim() != message.text, onClick = { onSubmit(input) }) {
+                Text("Generate reply")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }
 
 @Composable
@@ -335,7 +392,9 @@ private fun ConversationThread(
     busy: Boolean,
     canRetry: Boolean,
     onRetry: () -> Unit,
-    onBranch: (Message) -> Unit
+    onBranch: (Message) -> Unit,
+    onEdit: (Message) -> Unit,
+    onDelete: (Message) -> Unit
 ) {
     val targetIndex = remember(messages, searchTargetMessageId) {
         if (searchTargetMessageId == null) -1 else messages.indexOfFirst { it.id == searchTargetMessageId }
@@ -345,6 +404,7 @@ private fun ConversationThread(
     val dragged by list.interactionSource.collectIsDraggedAsState()
     val chatId = messages.first().conversationId
     val lastMessageId = messages.last().id
+    val canRetryLast = canRetry && messages.any { it.role == MessageRole.USER }
     val outline = MaterialTheme.colorScheme.outline
     var follow by rememberSaveable(chatId) { mutableStateOf(targetIndex < 0) }
     var previousLastMessageId by remember(chatId) { mutableStateOf(lastMessageId) }
@@ -380,7 +440,10 @@ private fun ConversationThread(
                 Modifier.border(1.dp, outline, RoundedCornerShape(13.dp)).padding(8.dp)
             } else Modifier
             Box(highlight) {
-                MessageItem(message, live?.text ?: message.text, !busy, index == messages.lastIndex, canRetry, onRetry, onBranch)
+                MessageItem(
+                    message, live?.text ?: message.text, !busy, index == messages.lastIndex, canRetryLast,
+                    onRetry, onBranch, onEdit, onDelete
+                )
             }
         }
         item { Spacer(Modifier.height(2.dp)) }
@@ -396,7 +459,9 @@ private fun MessageItem(
     isLast: Boolean,
     canRetry: Boolean,
     onRetry: () -> Unit,
-    onBranch: (Message) -> Unit
+    onBranch: (Message) -> Unit,
+    onEdit: (Message) -> Unit,
+    onDelete: (Message) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -405,6 +470,7 @@ private fun MessageItem(
         Column(Modifier.fillMaxWidth().padding(start = 15.dp), horizontalAlignment = Alignment.End) {
             Text("You", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                MessageActions(enabled = idle, onEdit = { onEdit(message) }.takeIf { canRetry }, onDelete = { onDelete(message) })
                 GlyphButton(GlyphShape.BRANCH, "Try this prompt with another model", { onBranch(message) }, enabled = idle, tint = colors.primary, iconSize = 17.dp)
                 Surface(
                     modifier = Modifier.weight(1f, fill = false),
@@ -456,7 +522,20 @@ private fun MessageItem(
                 }
                 ReplyAction(GlyphShape.BRANCH, "Try another model", idle) { onBranch(message) }
                 if (isLast) ReplyAction(GlyphShape.RETRY, "Retry", idle && canRetry, onRetry)
+                MessageActions(enabled = idle, onEdit = null, onDelete = { onDelete(message) })
             }
+        }
+    }
+}
+
+@Composable
+private fun MessageActions(enabled: Boolean, onEdit: (() -> Unit)?, onDelete: () -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        GlyphButton(GlyphShape.MORE, "Message actions", { expanded = true }, enabled = enabled, iconSize = 17.dp)
+        DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
+            if (onEdit != null) DropdownMenuItem(text = { Text("Edit prompt") }, onClick = { expanded = false; onEdit() })
+            DropdownMenuItem(text = { Text("Delete message") }, onClick = { expanded = false; onDelete() })
         }
     }
 }
