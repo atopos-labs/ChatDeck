@@ -5,6 +5,8 @@ import com.relaychat.data.ChatProtocol
 import com.relaychat.data.ChatTurn
 import com.relaychat.data.CustomProvider
 import com.relaychat.data.GenerationPreferences
+import com.relaychat.data.ModelCapability
+import com.relaychat.data.ModelCatalogInfo
 import com.relaychat.data.Provider
 import com.relaychat.data.ProviderProfile
 import com.relaychat.data.Role
@@ -73,16 +75,20 @@ class ChatApi(
         }
     }
 
-    suspend fun listModels(provider: ProviderProfile, key: String?, options: ChatRequestOptions? = null): List<ChatModel> {
+    suspend fun listModels(
+        provider: ProviderProfile, key: String?, options: ChatRequestOptions? = null, includeAll: Boolean = false
+    ): List<ChatModel> {
         try {
-            return fetchModels(provider, key, options)
+            return fetchModels(provider, key, options, includeAll)
         } catch (failure: ChatFailure) {
             if (provider.fallbackModelIds.isEmpty() || failure.statusCode !in setOf(404, 405, 501)) throw failure
             return provider.fallbackModelIds.map { ChatModel(provider, it, it) }
         }
     }
 
-    private suspend fun fetchModels(provider: ProviderProfile, key: String?, options: ChatRequestOptions?): List<ChatModel> {
+    private suspend fun fetchModels(
+        provider: ProviderProfile, key: String?, options: ChatRequestOptions?, includeAll: Boolean
+    ): List<ChatModel> {
         val labelFields = when (provider.protocol) {
             ChatProtocol.GEMINI -> listOf("displayName")
             ChatProtocol.CHAT_COMPLETIONS -> listOf("display_name", "name", "title", "displayName")
@@ -92,7 +98,7 @@ class ChatApi(
         val seenPages = mutableSetOf<String>()
         var nextPage: String? = null
         do {
-            val (page, items) = readModelPage(provider, key, options, nextPage)
+            val (page, items) = readModelPage(provider, key, options, nextPage, includeAll)
             for (index in 0 until items.length()) {
                 val item = items.optJSONObject(index) ?: continue
                 val gemini = provider.protocol == ChatProtocol.GEMINI
@@ -103,11 +109,12 @@ class ChatApi(
                     gemini -> rawId.removePrefix("models/")
                     else -> rawId
                 }
-                if (!supportsChat(provider, item, id)) continue
+                val chat = supportsChat(provider, item, id)
+                if (!includeAll && !chat) continue
                 val label = labelFields.firstNotNullOfOrNull { field ->
                     (item.opt(field) as? String)?.takeIf(String::isNotBlank)
                 } ?: id
-                models.add(ChatModel(provider, id, label))
+                models.add(ChatModel(provider, id, label, catalogInfo = if (includeAll) catalogInfo(item, chat) else null))
             }
             nextPage = when {
                 provider == Provider.COHERE -> page.optString("next_page_token")
@@ -123,7 +130,8 @@ class ChatApi(
         provider: ProviderProfile,
         key: String?,
         options: ChatRequestOptions?,
-        nextPage: String?
+        nextPage: String?,
+        includeAll: Boolean = false
     ): Pair<JSONObject, JSONArray> {
         val url = when (provider) {
             is CustomProvider -> provider.endpoint(provider.modelsPath).newBuilder()
@@ -133,7 +141,7 @@ class ChatApi(
                 provider == Provider.COHERE -> {
                     // Cohere lists models under its native API, on the same host as its compatibility API.
                     encodedPath("/v1/models")
-                    addQueryParameter("endpoint", "chat")
+                    if (!includeAll) addQueryParameter("endpoint", "chat")
                     addQueryParameter("page_size", "100")
                     nextPage?.let { addQueryParameter("page_token", it) }
                 }
@@ -145,9 +153,10 @@ class ChatApi(
                     if (provider == Provider.GEMINI) addQueryParameter("pageSize", "100")
                     nextPage?.let { addQueryParameter("pageToken", it) }
                 }
-                provider == Provider.VENICE -> addQueryParameter("type", "text")
+                provider == Provider.OPENROUTER && includeAll -> addQueryParameter("output_modalities", "all")
+                provider == Provider.VENICE && !includeAll -> addQueryParameter("type", "text")
                 provider == Provider.FEATHERLESS -> {
-                    addQueryParameter("training", "uncensored")
+                    if (!includeAll) addQueryParameter("training", "uncensored")
                     addQueryParameter("available_on_current_plan", "true")
                     addQueryParameter("sort", "-popularity")
                     addQueryParameter("per_page", "100")
@@ -321,13 +330,8 @@ class ChatApi(
         if (type in nonChatTypes || type.split('-', '_').any { it in nonChatIdParts }) return false
 
         val architecture = item.optJSONObject("architecture")
-        val modalities = item.optJSONObject("modalities")
-        val input = architecture?.optJSONArray("input_modalities")
-            ?: item.optJSONArray("input_modalities") ?: modalities?.optJSONArray("input")
-        if (!allowsText(input)) return false
-        val output = architecture?.optJSONArray("output_modalities")
-            ?: item.optJSONArray("output_modalities") ?: modalities?.optJSONArray("output")
-        if (!allowsText(output)) return false
+        if (!allowsText(item.catalogModalities("input"))) return false
+        if (!allowsText(item.catalogModalities("output"))) return false
 
         val modality = architecture?.optString("modality").orEmpty()
         if ("->" in modality && "text" !in modality.substringAfter("->").split('+')) return false
@@ -355,6 +359,39 @@ class ChatApi(
         )
     }
 }
+
+private fun catalogInfo(item: JSONObject, chatCompatible: Boolean): ModelCatalogInfo {
+    val topProvider = item.optJSONObject("top_provider")
+    val capabilities = item.optJSONObject("capabilities")
+    val flags = catalogLabels(item.optJSONArray("supported_parameters"))
+    return ModelCatalogInfo(
+        chatCompatible = chatCompatible,
+        inputs = catalogLabels(item.catalogModalities("input")),
+        outputs = catalogLabels(item.catalogModalities("output")),
+        capabilities = buildSet {
+            if ("tools" in flags || "tool_choice" in flags || capabilities?.opt("tools") == true ||
+                capabilities?.opt("function_calling") == true) add(ModelCapability.TOOLS)
+            if ("reasoning" in flags || "reasoning_effort" in flags || capabilities?.opt("reasoning") == true ||
+                item.opt("thinking") == true) add(ModelCapability.REASONING)
+        },
+        contextTokens = item.tokenLimit("context_length") ?: topProvider?.tokenLimit("context_length"),
+        inputTokens = item.tokenLimit("inputTokenLimit"),
+        outputTokens = item.tokenLimit("outputTokenLimit") ?: topProvider?.tokenLimit("max_completion_tokens")
+            ?: item.tokenLimit("max_completion_tokens")
+    )
+}
+
+private fun JSONObject.catalogModalities(direction: String): JSONArray? {
+    val field = "${direction}_modalities"
+    return optJSONObject("architecture")?.optJSONArray(field) ?: optJSONArray(field) ?: optJSONObject("modalities")?.optJSONArray(direction)
+}
+
+private fun JSONObject.tokenLimit(key: String): Int? = opt(key)?.toString()?.toIntOrNull()?.takeIf { it > 0 }
+
+private val catalogLabelPattern = Regex("[a-z0-9_-]{1,40}")
+private fun catalogLabels(values: JSONArray?): List<String> = (0 until (values?.length() ?: 0)).mapNotNull { index ->
+    (values?.opt(index) as? String)?.trim()?.lowercase()?.takeIf(catalogLabelPattern::matches)
+}.distinct()
 
 private fun httpFailure(provider: ProviderProfile, code: Int, retryAfter: String? = null): ChatFailure = ChatFailure(
     when (code) {

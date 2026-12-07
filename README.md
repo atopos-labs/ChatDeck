@@ -15,7 +15,7 @@ The provider preset supplies the API endpoint. Qwen uses Alibaba Model Studio’
 
 1. Install the debug APK on an Android device or emulator running Android 8.0 (API 26) or newer.
 2. Open ChatDeck and tap **Add API key**, or open **Menu → Settings → Providers**. Choose a provider and paste its API key.
-3. Tap the model control, select a model, then tap **Use model**. Use **Enter model ID** for a model missing from the list. Open **Menu → Settings → Models** to edit model capabilities and favorites. API requests are billed according to your provider account.
+3. Open **Menu → Settings → Providers** and tap **Models** beside a provider to search its catalog and see capabilities. Star models and tap **Save favorites** to keep them. In chat, tap the model control, select a model, then tap **Use model**. Use **Enter model ID** for a model missing from the list. API requests are billed according to your provider account.
 4. Open a reply’s **Message actions** menu and tap **Try another model** to answer the same prompt in a separate chat. The branch icon next to a prompt opens the same picker.
 5. Open **Menu → Settings → Appearance** to choose a theme, font, or chat text size. Chat text defaults to 60% of the previous default size. Tap **Save** to apply changes.
 6. Open the top-left **Menu** to browse chat history or **Search chats and messages**. Tap a message snippet to jump to that message.

@@ -370,6 +370,32 @@ class ChatApiTest {
         assertEquals(listOf(ChatModel(Provider.POLLINATIONS, "vendor/chat", "Chat")), models)
     }
 
+    @Test
+    fun fullProviderCatalogIncludesNonChatModelsAndReportedCapabilities() = runBlocking {
+        val api = ChatApi(endpoints = mapOf(Provider.OPENROUTER to server.url("/v1/")))
+        server.enqueue(MockResponse().setBody("""
+            {"data":[
+              {"id":"vendor/chat","name":"Vision Chat","context_length":32000,
+               "architecture":{"input_modalities":["text","image"],"output_modalities":["text"]},
+               "supported_parameters":["tools","reasoning"],"top_provider":{"max_completion_tokens":4096}},
+              {"id":"vendor/embed","name":"Embed","input_modalities":["text"],"output_modalities":["embeddings"]}
+            ]}
+        """.trimIndent()))
+
+        val models = api.listModels(Provider.OPENROUTER, "fixture", includeAll = true).associateBy { it.id }
+        val chat = requireNotNull(models.getValue("vendor/chat").catalogInfo)
+        val embed = requireNotNull(models.getValue("vendor/embed").catalogInfo)
+
+        assertEquals("/v1/models?output_modalities=all", server.takeRequest().path)
+        assertTrue(chat.chatCompatible)
+        assertEquals(listOf("text", "image"), chat.inputs)
+        assertEquals(32000, chat.contextTokens)
+        assertEquals(4096, chat.outputTokens)
+        assertEquals(setOf(com.relaychat.data.ModelCapability.REASONING, com.relaychat.data.ModelCapability.TOOLS), chat.capabilities)
+        assertFalse(embed.chatCompatible)
+        assertEquals(listOf("embeddings"), embed.outputs)
+    }
+
     private fun events(vararg data: String) {
         server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(data.joinToString("")))
     }

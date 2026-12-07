@@ -167,13 +167,24 @@ data class ChatModel(
     val provider: ProviderProfile,
     val id: String,
     val label: String,
-    val settings: ModelSettings = defaultModelSettings(provider, id)
+    val settings: ModelSettings = defaultModelSettings(provider, id),
+    val catalogInfo: ModelCatalogInfo? = null
 ) {
     val isUncensoredVariant: Boolean
         get() = uncensoredName.containsMatchIn("$id $label")
 
     fun supportsInput(modality: ModelModality): Boolean = modality in settings.inputModalities
 }
+
+data class ModelCatalogInfo(
+    val chatCompatible: Boolean,
+    val inputs: List<String>,
+    val outputs: List<String>,
+    val capabilities: Set<ModelCapability>,
+    val contextTokens: Int?,
+    val inputTokens: Int?,
+    val outputTokens: Int?
+)
 
 private val uncensoredName = Regex("uncensored|abliterat|heretic|dolphin-mistral-24b-venice-edition", RegexOption.IGNORE_CASE)
 

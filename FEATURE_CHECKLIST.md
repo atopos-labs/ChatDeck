@@ -83,6 +83,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 - [x] **P0** Edit model capabilities, input and output modalities, context limits, and provider-specific options.
 - [x] **P1** Favorite and reorder models.
 - [x] **P1** Search the model catalog with multiple keywords and refresh it manually.
+- [x] Browse each provider’s catalog from provider settings, star models, and see reported capabilities.
 - [ ] Import provider configurations by QR code.
 
 ### Provider-specific integrations

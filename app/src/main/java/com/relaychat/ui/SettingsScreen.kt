@@ -49,11 +49,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.relaychat.ChatViewModel
@@ -152,7 +154,7 @@ private fun SettingsRow(glyph: GlyphShape, label: String, summary: String, onCli
 }
 
 @Composable
-fun ProviderSettingsScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
+fun ProviderSettingsScreen(viewModel: ChatViewModel, onBack: () -> Unit, onBrowseModels: (ProviderProfile) -> Unit) {
     val colors = MaterialTheme.colorScheme
     var editor by rememberSaveable { mutableStateOf<Provider?>(null) }
     var removal by rememberSaveable { mutableStateOf<Provider?>(null) }
@@ -218,9 +220,11 @@ fun ProviderSettingsScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
                                 Text(
                                     if (provider.enabled) provider.baseUrl else "Disabled",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onSurfaceVariant
+                                    color = colors.onSurfaceVariant,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            BrowseProviderModels(provider, onBrowseModels)
                             TextButton(onClick = { customEditor = provider.name }) { Text("Edit") }
                         }
                     }
@@ -231,12 +235,12 @@ fun ProviderSettingsScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
             }
             if (saved.isNotEmpty()) {
                 item("saved") {
-                    ProviderKeyGroup("Your providers", saved, viewModel, editKey, { removal = it }, { requestOptions = it })
+                    ProviderKeyGroup("Your providers", saved, viewModel, editKey, { removal = it }, { requestOptions = it }, onBrowseModels)
                 }
             }
             if (more.isNotEmpty()) {
                 item("more") {
-                    ProviderKeyGroup("More providers", more, viewModel, editKey, { removal = it }, { requestOptions = it })
+                    ProviderKeyGroup("More providers", more, viewModel, editKey, { removal = it }, { requestOptions = it }, onBrowseModels)
                 }
             }
             if (matches.isEmpty() && customMatches.isEmpty()) {
@@ -275,7 +279,8 @@ private fun ProviderKeyGroup(
     viewModel: ChatViewModel,
     onEdit: (Provider) -> Unit,
     onRemove: (Provider) -> Unit,
-    onOptions: (Provider) -> Unit
+    onOptions: (Provider) -> Unit,
+    onBrowseModels: (ProviderProfile) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -293,7 +298,8 @@ private fun ProviderKeyGroup(
                         editing = viewModel.editingKey == provider,
                         onEdit = { onEdit(provider) },
                         onRemove = { onRemove(provider) },
-                        onOptions = { onOptions(provider) }
+                        onOptions = { onOptions(provider) },
+                        onBrowseModels = onBrowseModels
                     )
                     if (index != providers.lastIndex) {
                         HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = colors.outlineVariant)
@@ -311,7 +317,8 @@ private fun ProviderKeyRow(
     editing: Boolean,
     onEdit: () -> Unit,
     onRemove: () -> Unit,
-    onOptions: () -> Unit
+    onOptions: () -> Unit,
+    onBrowseModels: (ProviderProfile) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     var menu by remember(provider) { mutableStateOf(false) }
@@ -321,7 +328,12 @@ private fun ProviderKeyRow(
     ) {
         ProviderMark(provider)
         Spacer(Modifier.width(11.dp))
-        Text(provider.label, Modifier.weight(1f).padding(vertical = 7.dp), style = MaterialTheme.typography.titleMedium)
+        Column(Modifier.weight(1f).padding(vertical = 7.dp)) {
+            Text(provider.label, style = MaterialTheme.typography.titleMedium)
+            if (connected) Text(if (provider.requiresKey) "Key saved" else "Connected",
+                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        }
+        BrowseProviderModels(provider, onBrowseModels, enabled = !editing)
         when {
             editing -> {
                 CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
@@ -329,14 +341,6 @@ private fun ProviderKeyRow(
             }
             !connected -> TextButton(onClick = onEdit, modifier = Modifier.heightIn(min = 48.dp)) { Text("Add key") }
             else -> {
-                Surface(
-                    color = colors.tertiaryContainer, contentColor = colors.onTertiaryContainer,
-                    shape = RoundedCornerShape(6.dp)
-                ) {
-                    Row(Modifier.padding(horizontal = 7.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        ActionLabel(GlyphShape.CHECK, "Key saved", compact = true)
-                    }
-                }
                 Box {
                     GlyphButton(GlyphShape.MORE, "Manage ${provider.label} key", { menu = true })
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -357,6 +361,15 @@ private fun ProviderKeyRow(
             }
         }
     }
+}
+
+@Composable
+private fun BrowseProviderModels(provider: ProviderProfile, onBrowse: (ProviderProfile) -> Unit, enabled: Boolean = true) {
+    TextButton(
+        onClick = { onBrowse(provider) }, enabled = enabled,
+        modifier = Modifier.semantics { contentDescription = "Browse ${provider.label} models" },
+        contentPadding = PaddingValues(horizontal = 8.dp)
+    ) { Text("Models") }
 }
 
 @Composable

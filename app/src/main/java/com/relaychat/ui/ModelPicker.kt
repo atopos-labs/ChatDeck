@@ -51,15 +51,19 @@ import com.relaychat.ChatViewModel
 import com.relaychat.R
 import com.relaychat.data.ChatModel
 import com.relaychat.data.Provider
+import com.relaychat.data.ModelCapability
 import com.relaychat.data.ModelFavorites
 import com.relaychat.data.ModelModality
 import com.relaychat.data.ProviderProfile
 import com.relaychat.data.normalizeModelId
 import com.relaychat.data.supportsAttachmentInput
+import com.relaychat.network.ChatFailure
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.text.NumberFormat
 
 @Composable
 fun ModelPicker(
@@ -69,6 +73,7 @@ fun ModelPicker(
     onDismiss: () -> Unit,
     onSettings: () -> Unit,
     requiredInputs: Set<ModelModality> = emptySet(),
+    catalogProvider: ProviderProfile? = null,
     onSelect: ((ChatModel) -> Unit)? = null
 ) {
     val managing = onSelect == null
@@ -78,7 +83,7 @@ fun ModelPicker(
         val start = selected?.provider ?: providers.firstOrNull { it in viewModel.configured } ?: Provider.OPENAI
         mutableStateOf(start.name)
     }
-    val provider = providers.firstOrNull { it.name == providerName } ?: Provider.OPENAI
+    val provider = catalogProvider ?: providers.firstOrNull { it.name == providerName } ?: Provider.OPENAI
     var search by rememberSaveable(providerName) { mutableStateOf("") }
     var custom by rememberSaveable(providerName) { mutableStateOf(false) }
     var choiceId by rememberSaveable(providerName) { mutableStateOf<String?>(null) }
@@ -92,7 +97,8 @@ fun ModelPicker(
     var savingFavorites by remember { mutableStateOf(false) }
     var favoritesError by remember { mutableStateOf(false) }
     var manageFavorites by rememberSaveable(provider.name) { mutableStateOf(false) }
-    val savedFavorites = remember(provider.name, favoritesRevision) { favoritesStore.load(provider.name) }
+    val browsing = catalogProvider != null
+    val savedFavorites = remember(provider.name, favoritesRevision, browsing) { favoritesStore.load(provider.name, browsing) }
     val favoriteIds = pendingFavorites[provider.name] ?: savedFavorites
     fun updateFavorites(ids: List<String>) {
         pendingFavorites = if (ids == savedFavorites) pendingFavorites - provider.name
@@ -101,9 +107,17 @@ fun ModelPicker(
     }
     BackHandler(savingFavorites) {}
     val connected = provider in viewModel.configured
-    val loading = provider in viewModel.loadingModels
-    val modelError = viewModel.modelErrors[provider]
-    val catalog = viewModel.models[provider].orEmpty().map(viewModel::resolveModel)
+    var browsedModels by remember(provider) { mutableStateOf(emptyList<ChatModel>()) }
+    var browseLoading by remember(provider) { mutableStateOf(false) }
+    var browseError by remember(provider) { mutableStateOf<String?>(null) }
+    var browseRefresh by remember { mutableIntStateOf(0) }
+    val loading = if (browsing) browseLoading else provider in viewModel.loadingModels
+    val modelError = if (browsing) browseError else viewModel.modelErrors[provider]
+    val catalog = (if (browsing) browsedModels else viewModel.models[provider].orEmpty()).map(viewModel::resolveModel)
+    val knownChat = catalog.filter { it.catalogInfo?.chatCompatible == true }.map { it.id }.toSet()
+    val catalogOnly = (favoritesStore.catalogOnly(provider.name) - knownChat) +
+        catalog.filter { it.catalogInfo?.chatCompatible == false }.map { it.id }
+    val refresh = { if (browsing) browseRefresh++ else viewModel.refreshModels(provider) }
     val current = selected?.let(viewModel::resolveModel)
     val recent = remember(provider.name) { viewModel.recentModels.load(provider) }
     val availableById = (catalog + listOfNotNull(current?.takeIf { it.provider.name == provider.name }) + recent +
@@ -119,12 +133,27 @@ fun ModelPicker(
         else -> null
     }
 
-    LaunchedEffect(provider, connected, viewModel.providerCatalogRevision) {
-        if (connected && provider !in viewModel.models) viewModel.refreshModels(provider)
+    LaunchedEffect(provider, connected, browsing, browseRefresh, viewModel.providerCatalogRevision) {
+        if (connected && browsing) {
+            browseLoading = true
+            browseError = null
+            try {
+                browsedModels = viewModel.browseProviderCatalog(provider)
+            } catch (failure: ChatFailure) {
+                browseError = failure.message ?: "Couldn’t load the provider catalog."
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                browseError = "Couldn’t load the provider catalog. Check the provider settings and try again."
+            } finally {
+                browseLoading = false
+            }
+        } else if (connected && provider !in viewModel.models) viewModel.refreshModels(provider)
     }
 
     Column(Modifier.fillMaxSize()) {
         val title = when {
+            catalogProvider != null -> "${provider.label} models"
             managing -> "Models"
             branching -> "Try another model"
             requiredInputs.isNotEmpty() -> "Switch model"
@@ -153,8 +182,10 @@ fun ModelPicker(
                     )
                 }
             }
-            item("provider") {
-                ProviderMenu(provider, providers, viewModel.configured) { providerName = it.name }
+            if (catalogProvider == null) {
+                item("provider") {
+                    ProviderMenu(provider, providers, viewModel.configured) { providerName = it.name }
+                }
             }
             when {
                 !connected -> item("missingKey") {
@@ -179,7 +210,7 @@ fun ModelPicker(
                                 leadingIcon = { Glyph(GlyphShape.SEARCH, colors.onSurfaceVariant, 18.dp) },
                                 shape = RoundedCornerShape(11.dp)
                             )
-                            GlyphButton(GlyphShape.RETRY, "Refresh models", { viewModel.refreshModels(provider) }, enabled = !loading)
+                            GlyphButton(GlyphShape.RETRY, "Refresh models", { refresh() }, enabled = !loading)
                         }
                     }
                     if (favoriteIds.isNotEmpty()) item("favorites") {
@@ -191,6 +222,8 @@ fun ModelPicker(
                     val renderModel: @Composable (ChatModel) -> Unit = { model ->
                         val favorite = model.id in favoriteIds
                         ModelRow(model, model.id == choice?.id, favorite, requiredInputs.isNotEmpty(), !savingFavorites,
+                            showDetails = managing, catalogOnly = model.id in catalogOnly,
+                            showConfiguredInputs = model.catalogInfo != null && viewModel.providerSettings.override(model) != null,
                             onFavorite = { updateFavorites(if (favorite) favoriteIds - model.id else favoriteIds + model.id) },
                             onClick = { choiceId = model.id })
                     }
@@ -211,7 +244,7 @@ fun ModelPicker(
                         item("error") {
                             Column {
                                 Text(modelError, color = colors.error, style = MaterialTheme.typography.bodyMedium)
-                                TextButton(onClick = { viewModel.refreshModels(provider) }) { Text("Reload models") }
+                                TextButton(onClick = { refresh() }) { Text("Reload models") }
                             }
                         }
                     } else if (sections.isEmpty()) {
@@ -246,7 +279,9 @@ fun ModelPicker(
                     favoritesError = false
                     scope.launch {
                         try {
-                            withContext(Dispatchers.IO) { favoritesStore.save(edits) }
+                            withContext(Dispatchers.IO) {
+                                favoritesStore.save(edits, if (browsing) mapOf(provider.name to catalogOnly) else emptyMap())
+                            }
                             favoritesRevision++
                             pendingFavorites = emptyMap()
                         } catch (_: IOException) {
@@ -270,7 +305,8 @@ fun ModelPicker(
                 else if (managing) editingModel = choice
                 else choice?.let { onSelect?.invoke(it) }
             },
-            enabled = !savingFavorites && (needsKey || (choice != null && requiredInputs.all(choice::supportsAttachmentInput))),
+            enabled = !savingFavorites && (needsKey || (choice != null && choice.id !in catalogOnly &&
+                requiredInputs.all(choice::supportsAttachmentInput))),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp).heightIn(min = 48.dp),
             shape = RoundedCornerShape(11.dp)
         ) {
@@ -377,7 +413,8 @@ private fun ProviderMenu(
 @Composable
 private fun ModelRow(
     model: ChatModel, isSelected: Boolean, favorite: Boolean, fitsAttachments: Boolean,
-    canEditFavorites: Boolean, onFavorite: () -> Unit, onClick: () -> Unit
+    canEditFavorites: Boolean, showDetails: Boolean, catalogOnly: Boolean, showConfiguredInputs: Boolean,
+    onFavorite: () -> Unit, onClick: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
@@ -401,7 +438,23 @@ private fun ModelRow(
                         maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                 }
-                Text(model.inputSummary(), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                val inputs = model.catalogInfo?.inputs.orEmpty()
+                val inputLabel = when {
+                    inputs.isNotEmpty() -> "Inputs ${inputs.joinToString(", ")}"
+                    catalogOnly -> "Input details unavailable"
+                    else -> model.inputSummary()
+                }
+                Text(inputLabel, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                if (showConfiguredInputs && inputs.isNotEmpty()) {
+                    Text("Configured inputs ${model.inputSummary()}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                }
+                if (showDetails) {
+                    val details = remember(model.settings, model.catalogInfo) { model.catalogDetails() }
+                    if (details.isNotEmpty()) {
+                        Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    }
+                }
+                if (catalogOnly) Text("Catalog only", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                 if (fitsAttachments) {
                     Text("Fits attachments", style = MaterialTheme.typography.labelSmall, color = colors.onTertiaryContainer)
                 }
@@ -463,6 +516,22 @@ internal fun ChatModel.inputSummary(): String {
     if (media.isEmpty() && supportsInput(ModelModality.TEXT)) return "Text only"
     val inputs = if (supportsInput(ModelModality.TEXT)) listOf(ModelModality.TEXT) + media else media
     return inputs.joinToString(" · ") { it.inputLabel }.ifBlank { "Input support unavailable" }
+}
+
+internal fun ChatModel.catalogDetails(): List<String> = buildList {
+    val capabilities = settings.capabilities + catalogInfo?.capabilities.orEmpty()
+    if (ModelCapability.REASONING in capabilities) add("Reasoning")
+    if (ModelCapability.TOOLS in capabilities) add("Tools")
+    val listedOutputs = catalogInfo?.outputs.orEmpty()
+    if (listedOutputs.isNotEmpty()) {
+        add("Outputs ${listedOutputs.joinToString()}")
+    } else if (settings.outputModalities.any { it != ModelModality.TEXT }) {
+        add("Configured outputs ${settings.outputModalities.joinToString { it.name.lowercase() }}")
+    }
+    val numbers = NumberFormat.getIntegerInstance()
+    (catalogInfo?.contextTokens ?: settings.contextTokens)?.let { add("${numbers.format(it)} context tokens") }
+    catalogInfo?.inputTokens?.let { add("${numbers.format(it)} max input tokens") }
+    (catalogInfo?.outputTokens ?: settings.maxOutputTokens)?.let { add("${numbers.format(it)} max output tokens") }
 }
 
 internal fun modelHeaderLabel(name: String, fits: (String) -> Boolean): String {

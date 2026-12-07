@@ -1016,6 +1016,11 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         job.start()
     }
 
+    internal suspend fun browseProviderCatalog(provider: ProviderProfile): List<ChatModel> {
+        val connection = providerSettings.connection(provider)
+        return api.listModels(provider, connection.key, connection.options, includeAll = true)
+    }
+
     internal fun saveCustomProvider(
         provider: CustomProvider,
         key: String,

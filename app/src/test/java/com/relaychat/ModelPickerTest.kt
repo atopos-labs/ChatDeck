@@ -1,13 +1,16 @@
 package com.relaychat
 
 import com.relaychat.data.ChatModel
+import com.relaychat.data.ModelCapability
 import com.relaychat.data.ModelModality
 import com.relaychat.data.ModelSettings
 import com.relaychat.data.Provider
+import com.relaychat.ui.catalogDetails
 import com.relaychat.ui.inputSummary
 import com.relaychat.ui.modelHeaderLabel
 import com.relaychat.ui.pickerSections
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ModelPickerTest {
@@ -44,6 +47,23 @@ class ModelPickerTest {
 
         assertEquals("DeepSeek … 1017 Uncensored", modelHeaderLabel(name) { it.length <= 28 })
         assertEquals(name, modelHeaderLabel(name) { it.length <= 40 })
+    }
+
+    @Test
+    fun catalogDetailsUseTheSavedModelCapabilitiesAndLimits() {
+        val configured = vision.copy(settings = vision.settings.copy(
+            capabilities = setOf(ModelCapability.REASONING, ModelCapability.TOOLS),
+            outputModalities = setOf(ModelModality.TEXT, ModelModality.IMAGE),
+            contextTokens = 32_000,
+            maxOutputTokens = 512
+        ))
+
+        val details = configured.catalogDetails()
+
+        assertTrue(details.containsAll(listOf("Reasoning", "Tools", "Configured outputs text, image")))
+        assertTrue(details.any { it.endsWith("context tokens") })
+        assertTrue(details.any { it.endsWith("max output tokens") })
+        assertTrue(text.catalogDetails().isEmpty())
     }
 
     private fun model(id: String, title: String, vararg media: ModelModality) = ChatModel(

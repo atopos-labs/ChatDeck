@@ -68,7 +68,7 @@ import com.relaychat.network.searchMode
 import kotlinx.coroutines.launch
 
 private enum class Screen {
-    CHAT, SETTINGS, API_KEYS, MODEL_PICKER, MODELS, BACKUP, APPEARANCE, ASSISTANTS, SPEECH, REQUEST_ACTIVITY,
+    CHAT, SETTINGS, API_KEYS, PROVIDER_MODELS, MODEL_PICKER, MODELS, BACKUP, APPEARANCE, ASSISTANTS, SPEECH, REQUEST_ACTIVITY,
     ACTIVE_TASKS, SAVED_PROMPTS, BOOKMARKS, WEB_SEARCH
 }
 
@@ -101,6 +101,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
     }
     var screen by rememberSaveable { mutableStateOf(Screen.CHAT) }
     var keysFrom by rememberSaveable { mutableStateOf(Screen.CHAT) }
+    var catalogProviderId by rememberSaveable { mutableStateOf<String?>(null) }
     var branchMessageId by rememberSaveable { mutableStateOf<String?>(null) }
     var searchTargetMessageId by rememberSaveable { mutableStateOf<String?>(null) }
     var searchJump by rememberSaveable { mutableIntStateOf(0) }
@@ -184,6 +185,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
         }
         screen = when (screen) {
             Screen.API_KEYS -> keysFrom
+            Screen.PROVIDER_MODELS -> Screen.API_KEYS
             Screen.MODELS, Screen.BACKUP, Screen.APPEARANCE, Screen.SPEECH,
             Screen.REQUEST_ACTIVITY, Screen.ACTIVE_TASKS -> Screen.SETTINGS
             Screen.ASSISTANTS -> assistantsFrom
@@ -347,7 +349,25 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                 onRequestActivity = { screen = Screen.REQUEST_ACTIVITY },
                 onActiveTasks = { screen = Screen.ACTIVE_TASKS }
             )
-            Screen.API_KEYS -> ProviderSettingsScreen(viewModel, closePage)
+            Screen.API_KEYS -> pageState.SaveableStateProvider(Screen.API_KEYS.name) {
+                ProviderSettingsScreen(viewModel, closePage, onBrowseModels = { provider ->
+                    pageState.removeState(Screen.PROVIDER_MODELS.name)
+                    catalogProviderId = provider.name
+                    screen = Screen.PROVIDER_MODELS
+                })
+            }
+            Screen.PROVIDER_MODELS -> pageState.SaveableStateProvider(Screen.PROVIDER_MODELS.name) {
+                val provider = catalogProviderId?.let(viewModel.providerSettings::provider)
+                if (provider == null) {
+                    Column {
+                        PageHeader("Provider models", closePage)
+                        Text("This provider is unavailable.", Modifier.padding(18.dp))
+                    }
+                } else {
+                    ModelPicker(viewModel, selected = null, branching = false, onDismiss = closePage,
+                        onSettings = closePage, catalogProvider = provider)
+                }
+            }
             Screen.MODELS -> pageState.SaveableStateProvider(Screen.MODELS.name) {
                 ModelPicker(viewModel, model, branching = false, onDismiss = closePage, onSettings = openKeys)
             }
