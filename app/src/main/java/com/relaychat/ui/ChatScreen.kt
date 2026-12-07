@@ -140,6 +140,9 @@ fun ChatScreen(
             focus.clearFocus()
             onPickModel()
         }
+        model?.settings?.contextTokens?.takeIf { it > 0 }?.let { limit ->
+            ChatContextMeter(limit, messages, draft, attachments)
+        }
         if (needsKey && model != null) {
             Surface(
                 Modifier.padding(start = 18.dp, end = 18.dp, top = 8.dp),
