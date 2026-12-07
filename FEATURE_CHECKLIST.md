@@ -11,7 +11,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 ### Attachments
 
 - [ ] **P0** Attach images from the gallery and send them to a vision-capable model.
-- [ ] **P1** Capture and crop camera photos before sending.
+- [x] **P1** Capture and crop camera photos before sending.
 - [ ] Attach audio and video for models that accept those formats.
 - [ ] **P0** Attach files through the Android picker and preview attachments before sending.
 - [ ] Draw a sketch and attach it to a message.
