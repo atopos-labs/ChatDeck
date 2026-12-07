@@ -60,7 +60,8 @@ data class Message(
     val error: String? = null,
     @ColumnInfo(defaultValue = "'[]'") val attachmentData: String = "[]",
     val createdAt: Long? = null,
-    @ColumnInfo(defaultValue = "0") val variantOrdinal: Int = 0
+    @ColumnInfo(defaultValue = "0") val variantOrdinal: Int = 0,
+    val replyMetadata: String? = null
 )
 
 @Fts4(tokenizer = "unicode61")
@@ -100,7 +101,7 @@ interface ChatDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveAlternative(reply: ReplyAlternative)
 
-    @Query("INSERT OR IGNORE INTO ReplyAlternative(messageId, ordinal, text, status, error, createdAt) SELECT id, variantOrdinal, text, status, error, createdAt FROM Message WHERE variantOrdinal > 0 AND role = 'ASSISTANT'")
+    @Query("INSERT OR IGNORE INTO ReplyAlternative(messageId, ordinal, text, status, error, createdAt, replyMetadata) SELECT id, variantOrdinal, text, status, error, createdAt, replyMetadata FROM Message WHERE variantOrdinal > 0 AND role = 'ASSISTANT'")
     suspend fun recoverReplyAlternatives()
 
     @RawQuery(observedEntities = [Message::class, Conversation::class, MessageSearchIndex::class])
@@ -175,7 +176,7 @@ interface ChatDao {
 
 @Database(
     entities = [Conversation::class, Message::class, MessageSearchIndex::class, ReplyAlternative::class, AssistantProfile::class],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class ChatDatabase : RoomDatabase() {
@@ -235,13 +236,19 @@ abstract class ChatDatabase : RoomDatabase() {
                 )
             }
         }
+        private val migration8To9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE Message ADD COLUMN replyMetadata TEXT")
+                db.execSQL("ALTER TABLE ReplyAlternative ADD COLUMN replyMetadata TEXT")
+            }
+        }
 
         fun get(context: Context): ChatDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext,
                 ChatDatabase::class.java,
                 "relay-chat.db"
-            ).addMigrations(migration1To2, migration2To3, migration3To4, migration4To5, migration5To6, migration6To7, migration7To8)
+            ).addMigrations(migration1To2, migration2To3, migration3To4, migration4To5, migration5To6, migration6To7, migration7To8, migration8To9)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) { installMessageSearchIndex(db) }
                 }).build().also { instance = it }

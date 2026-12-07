@@ -22,6 +22,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.relaychat.data.Message
+import com.relaychat.data.decodeReplyMetadata
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -30,9 +31,11 @@ import java.io.File
 import java.text.DateFormat
 import java.util.Date
 
-/** Optional metadata may be supplied by callers when it becomes available. */
 data class ExportMessage(val id: String, val role: String, val text: String, val timestamp: Long? = null, val reasoning: String? = null)
-fun Message.toExportMessage() = ExportMessage(id, role.name.lowercase().replaceFirstChar { it.uppercase() }, text, createdAt)
+fun Message.toExportMessage() = ExportMessage(
+    id, role.name.lowercase().replaceFirstChar { it.uppercase() }, text, createdAt,
+    decodeReplyMetadata(replyMetadata).reasoning
+)
 
 private enum class ExportFormat(val mime: String, val extension: String) { MARKDOWN("text/markdown", "md"), IMAGE("image/png", "png") }
 private data class ExportRequest(val title: String, val messages: List<ExportMessage>, val timestamps: Boolean, val reasoning: Boolean, val format: ExportFormat)

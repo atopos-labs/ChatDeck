@@ -47,6 +47,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -80,6 +81,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.relaychat.ChatViewModel
 import com.relaychat.LiveReply
 import com.relaychat.data.AssistantBackground
+import com.relaychat.data.decodeReplyMetadata
+import com.relaychat.network.supportsNativeWebSearch
 import com.relaychat.R
 import com.relaychat.data.ChatAttachment
 import com.relaychat.data.ChatModel
@@ -126,7 +129,9 @@ fun ChatScreen(
     onPickModel: () -> Unit,
     onBranch: (Message) -> Unit,
     onEditPrompt: (String, String) -> Unit,
-    onDeleteMessage: (String) -> Unit
+    onDeleteMessage: (String) -> Unit,
+    webSearchEnabled: Boolean = false,
+    onWebSearchChange: (Boolean) -> Unit = {}
 ) {
     val focus = LocalFocusManager.current
     val colors = MaterialTheme.colorScheme
@@ -195,6 +200,9 @@ fun ChatScreen(
             ready = !loadingChat && canReply,
             canAttach = !loadingChat && !busy && !importingAttachment,
             appearance = appearance,
+            model = model,
+            webSearchEnabled = webSearchEnabled,
+            onWebSearchChange = onWebSearchChange,
             onDraft = onDraft,
             onAttach = onAttach,
             onRemoveAttachment = onRemoveAttachment,
@@ -385,6 +393,9 @@ private fun Composer(
     ready: Boolean,
     canAttach: Boolean,
     appearance: ChatAppearance,
+    model: ChatModel?,
+    webSearchEnabled: Boolean,
+    onWebSearchChange: (Boolean) -> Unit,
     onDraft: (String) -> Unit,
     onAttach: (Uri) -> Unit,
     onRemoveAttachment: (ChatAttachment) -> Unit,
@@ -396,6 +407,16 @@ private fun Composer(
     var focused by remember { mutableStateOf(false) }
     Column {
         HorizontalDivider(color = colors.outlineVariant)
+        if (model != null) {
+            val searchAvailable = model.supportsNativeWebSearch()
+            FilterChip(
+                selected = searchAvailable && webSearchEnabled,
+                onClick = { onWebSearchChange(!webSearchEnabled) },
+                enabled = searchAvailable && ready && !busy,
+                label = { Text(if (searchAvailable) "Web search" else "Web search unavailable") },
+                modifier = Modifier.padding(start = 17.dp, top = 3.dp)
+            )
+        }
         if (attachments.isNotEmpty() || importingAttachment) {
             Box(Modifier.padding(horizontal = 17.dp)) {
                 Column {
@@ -529,7 +550,7 @@ private fun ConversationThread(
             Box(highlight) {
                 Column {
                     MessageItem(
-                        message, live?.text ?: message.text, !busy, index == messages.lastIndex, canRetryLast,
+                        message, live, !busy, index == messages.lastIndex, canRetryLast,
                         onRetry, onBranch, onEdit, onDelete, speech, appearance
                     )
                     val total = alternatives[message.id] ?: 0
@@ -556,7 +577,7 @@ private fun ReplyVersions(ordinal: Int, total: Int, enabled: Boolean, onSwitch: 
 @Composable
 private fun MessageItem(
     message: Message,
-    text: String,
+    live: LiveReply?,
     idle: Boolean,
     isLast: Boolean,
     canRetry: Boolean,
@@ -570,6 +591,7 @@ private fun MessageItem(
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
     val font = remember(appearance.font, appearance.fontPath) { appearance.fontFamily() }
+    val text = live?.text ?: message.text
 
     if (message.role == MessageRole.USER) {
         val files = remember(message.attachmentData) { runCatching { decodeAttachments(message.attachmentData) }.getOrDefault(emptyList()) }
@@ -599,6 +621,8 @@ private fun MessageItem(
         return
     }
 
+    val metadata = live?.metadata ?: remember(message.replyMetadata) { decodeReplyMetadata(message.replyMetadata) }
+    val answer = remember(text, metadata.sources) { inlineReplyCitations(text, metadata.sources) }
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             BrandMark(25.dp, filled = false)
@@ -606,7 +630,8 @@ private fun MessageItem(
             Text(stringResource(R.string.app_name), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
         }
         Spacer(Modifier.height(7.dp))
-        if (text.isNotEmpty()) MarkdownWithCodeBlocks(text) { Markdown(it, appearance) }
+        ReplyReasoning(message.id, metadata.reasoning)
+        if (answer.isNotEmpty()) MarkdownWithCodeBlocks(answer) { Markdown(it, appearance) }
         when (message.status) {
             MessageStatus.STREAMING -> ReplyDots("Waiting for reply")
             MessageStatus.STOPPED -> Text(
@@ -620,6 +645,7 @@ private fun MessageItem(
             )
             MessageStatus.COMPLETE -> Unit
         }
+        ReplyDetails(message.id, metadata, message.status)
         if (message.status != MessageStatus.STREAMING) {
             HorizontalDivider(Modifier.padding(top = 9.dp, bottom = 2.dp), color = colors.outlineVariant)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(3.dp)) {

@@ -186,7 +186,9 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                         onPickModel = { openPicker(null) },
                         onBranch = { openPicker(it.id) },
                         onEditPrompt = viewModel::editPrompt,
-                        onDeleteMessage = viewModel::deleteMessage
+                        onDeleteMessage = viewModel::deleteMessage,
+                        webSearchEnabled = viewModel.webSearchFor(chat),
+                        onWebSearchChange = viewModel::updateWebSearch
                     )
                     Screen.HISTORY -> pageState.SaveableStateProvider(Screen.HISTORY.name) {
                         HistoryScreen(

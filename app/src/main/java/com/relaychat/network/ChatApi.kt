@@ -14,6 +14,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -159,13 +160,27 @@ class ChatApi(
         return page to items
     }
 
-    fun stream(model: ChatModel, key: String?, turns: List<ChatTurn>, options: ChatRequestOptions? = null): Flow<String> {
+    fun stream(model: ChatModel, key: String?, turns: List<ChatTurn>, options: ChatRequestOptions? = null): Flow<String> =
+        streamEvents(model, key, turns, options, webSearch = false, readTrailingUsage = false)
+            .mapNotNull { (it as? ChatStreamEvent.TextDelta)?.text }
+
+    fun streamEvents(
+        model: ChatModel, key: String?, turns: List<ChatTurn>, options: ChatRequestOptions? = null,
+        webSearch: Boolean = false
+    ): Flow<ChatStreamEvent> = streamEvents(model, key, turns, options, webSearch, readTrailingUsage = true)
+
+    private fun streamEvents(
+        model: ChatModel, key: String?, turns: List<ChatTurn>, options: ChatRequestOptions?,
+        webSearch: Boolean, readTrailingUsage: Boolean
+    ): Flow<ChatStreamEvent> {
         require(model.provider.baseUrl != null) { "Select a live model before sending a message." }
         return callbackFlow {
             val provider = model.provider
             val generation = options?.generation ?: GenerationPreferences()
             val streaming = generation.streaming != false
+            val search = generation.webSearch ?: webSearch
             if (!provider.enabled) throw ChatFailure("Enable ${provider.label} in Settings to send a message.")
+            if (search && !model.supportsNativeWebSearch()) throw ChatFailure("Web search is unavailable for this model.")
             val url = when (provider) {
                 is CustomProvider -> provider.endpoint(provider.chatPath, model.id, streaming)
                 is Provider -> url(provider).apply {
@@ -181,10 +196,13 @@ class ChatApi(
                     }
                 }.build()
             }
+            val body = payload(model, turns, options?.body.orEmpty(), generation).apply {
+                if (search) addNativeWebSearch()
+            }
             val call = client.newCall(
                 request(provider, key, url, options)
                     .header("Accept", if (streaming) "text/event-stream" else "application/json")
-                    .post(payload(model, turns, options?.body.orEmpty(), generation).toString().toRequestBody(JSON))
+                    .post(body.toString().toRequestBody(JSON))
                     .build()
             )
             call.enqueue(object : Callback {
@@ -197,15 +215,21 @@ class ChatApi(
                         response.use {
                             if (!it.isSuccessful) throw httpFailure(provider, it.code)
                             val source = it.body?.source() ?: throw ChatFailure("The provider sent an empty response.")
-                            val events = StreamEvents(provider)
+                            val events = StreamEvents(provider, readTrailingUsage)
                             val consume = consume@{ event: ServerEvent ->
                                 events.consume(event).forEach { delta ->
                                     if (trySendBlocking(delta).isFailure) return@consume false
                                 }
-                                !events.finished
+                                !events.done
                             }
-                            if (streaming) readEvents(source, consume)
-                            else readCompleteReply(provider.protocol, JSONObject(source.readUtf8()), consume)
+                            try {
+                                if (streaming) readEvents(source, consume)
+                                else readCompleteReply(provider.protocol, JSONObject(source.readUtf8()), consume)
+                            } catch (failure: ChatFailure) {
+                                throw failure
+                            } catch (failure: IOException) {
+                                if (!events.finished) throw failure
+                            }
                             events.checkComplete()
                         }
                         close()

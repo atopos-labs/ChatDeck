@@ -1,0 +1,103 @@
+package com.relaychat.data
+
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+
+data class ReplyUsage(
+    val inputTokens: Long? = null,
+    val outputTokens: Long? = null,
+    val totalTokens: Long? = null,
+    val reasoningTokens: Long? = null,
+    val cachedTokens: Long? = null
+) {
+    internal fun updatedWith(new: ReplyUsage) = ReplyUsage(
+        new.inputTokens ?: inputTokens,
+        new.outputTokens ?: outputTokens,
+        new.totalTokens ?: totalTokens,
+        new.reasoningTokens ?: reasoningTokens,
+        new.cachedTokens ?: cachedTokens
+    )
+
+    internal fun toJson() = JSONObject().put("input", inputTokens).put("output", outputTokens)
+        .put("total", totalTokens).put("reasoning", reasoningTokens).put("cached", cachedTokens)
+}
+
+data class ReplyTool(
+    val id: String,
+    val name: String,
+    val status: String? = null,
+    val input: String? = null,
+    val result: String? = null,
+    val elapsedMillis: Long? = null
+)
+
+data class ReplySource(val url: String, val title: String? = null, val answerEnd: Int? = null) {
+    companion object {
+        internal fun from(url: String?, title: String?, answerEnd: Int? = null): ReplySource? {
+            val parsed = url?.toHttpUrlOrNull() ?: return null
+            if (parsed.encodedUsername.isNotEmpty() || parsed.encodedPassword.isNotEmpty()) return null
+            return ReplySource(parsed.toString(), title?.takeIf(String::isNotBlank), answerEnd)
+        }
+    }
+}
+
+data class ReplyMetadata(
+    val reasoning: String? = null,
+    val usage: ReplyUsage? = null,
+    val tools: List<ReplyTool> = emptyList(),
+    val sources: List<ReplySource> = emptyList(),
+    val elapsedMillis: Long? = null,
+    val firstTextMillis: Long? = null
+)
+
+internal fun ReplyMetadata.encode(): String? {
+    if (this == ReplyMetadata()) return null
+    return JSONObject().put("reasoning", reasoning).put("usage", usage?.toJson())
+        .put("elapsedMs", elapsedMillis).put("firstTextMs", firstTextMillis).apply {
+            if (tools.isNotEmpty()) put("tools", JSONArray().apply {
+                tools.forEach { tool ->
+                    put(JSONObject().put("id", tool.id).put("name", tool.name).put("status", tool.status)
+                        .put("input", tool.input).put("result", tool.result).put("elapsedMs", tool.elapsedMillis))
+                }
+            })
+            if (sources.isNotEmpty()) put("sources", JSONArray().apply {
+                sources.forEach { source ->
+                    put(JSONObject().put("url", source.url).put("title", source.title).put("end", source.answerEnd))
+                }
+            })
+        }.toString()
+}
+
+internal fun decodeReplyMetadata(data: String?): ReplyMetadata {
+    if (data == null) return ReplyMetadata()
+    val json = try { JSONObject(data) } catch (_: JSONException) { return ReplyMetadata() }
+    return ReplyMetadata(
+        reasoning = json.string("reasoning"),
+        usage = json.optJSONObject("usage")?.let {
+            ReplyUsage(it.count("input"), it.count("output"), it.count("total"), it.count("reasoning"), it.count("cached"))
+        },
+        tools = json.optJSONArray("tools").objects().mapNotNull { tool ->
+            val id = tool.string("id") ?: return@mapNotNull null
+            val name = tool.string("name") ?: return@mapNotNull null
+            ReplyTool(id, name, tool.string("status"), tool.string("input"), tool.string("result"), tool.count("elapsedMs"))
+        },
+        sources = json.optJSONArray("sources").objects().mapNotNull {
+            ReplySource.from(it.string("url"), it.string("title"), it.count("end")?.takeIf { end -> end <= Int.MAX_VALUE }?.toInt())
+        },
+        elapsedMillis = json.count("elapsedMs"),
+        firstTextMillis = json.count("firstTextMs")
+    )
+}
+
+internal fun JSONObject.string(key: String): String? = opt(key) as? String
+
+internal fun JSONObject.count(key: String): Long? = when (val value = opt(key)) {
+    is Int -> value.toLong().takeIf { it >= 0 }
+    is Long -> value.takeIf { it >= 0 }
+    else -> null
+}
+
+internal fun JSONArray?.objects(): List<JSONObject> =
+    if (this == null) emptyList() else (0 until length()).mapNotNull(::optJSONObject)

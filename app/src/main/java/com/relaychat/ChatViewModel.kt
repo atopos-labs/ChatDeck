@@ -3,6 +3,7 @@ package com.relaychat
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -33,16 +34,23 @@ import com.relaychat.data.MessageSearchSort
 import com.relaychat.data.ModelSettings
 import com.relaychat.data.Provider
 import com.relaychat.data.ProviderProfile
+import com.relaychat.data.ReplyMetadata
+import com.relaychat.data.ReplySource
+import com.relaychat.data.ReplyTool
+import com.relaychat.data.ReplyUsage
 import com.relaychat.data.Role
 import com.relaychat.data.decodeAttachments
 import com.relaychat.data.encodeAttachments
 import com.relaychat.data.searchMessages
 import com.relaychat.data.toAlternative
+import com.relaychat.data.encode
 import com.relaychat.data.ModelModality
 import com.relaychat.data.normalizeModelId
 import com.relaychat.network.ChatApi
 import com.relaychat.network.ChatFailure
 import com.relaychat.network.ChatRequestOptions
+import com.relaychat.network.ChatStreamEvent
+import com.relaychat.network.supportsNativeWebSearch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -78,7 +86,7 @@ private const val attachmentPreferencePrefix = "attachment_draft:"
 
 enum class AppearanceMode { LIGHT, DARK, SYSTEM }
 data class Transcript(val chatId: String?, val messages: List<Message>, val alternatives: Map<String, Int> = emptyMap())
-data class LiveReply(val messageId: String, val text: String)
+data class LiveReply(val messageId: String, val text: String, val metadata: ReplyMetadata = ReplyMetadata())
 data class CompletedReply(val chatId: String, val messageId: String, val text: String)
 
 class ChatViewModel(application: Application, private val savedState: SavedStateHandle) :
@@ -542,7 +550,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             check(history.any { it.role == Role.USER })
             dao.saveAlternative(last.toAlternative())
             val assistant = last.copy(
-                text = "", status = MessageStatus.STREAMING, error = null,
+                text = "", status = MessageStatus.STREAMING, error = null, replyMetadata = null,
                 createdAt = System.currentTimeMillis(), variantOrdinal = dao.lastReplyOrdinal(last.id) + 1
             )
             dao.update(assistant)
@@ -561,7 +569,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     val alternate = dao.replyAlternative(messageId, current.variantOrdinal + offset) ?: return@withTransaction
                     dao.update(current.copy(
                         text = alternate.text, status = alternate.status, error = alternate.error,
-                        createdAt = alternate.createdAt, variantOrdinal = alternate.ordinal
+                        createdAt = alternate.createdAt, variantOrdinal = alternate.ordinal, replyMetadata = alternate.replyMetadata
                     ))
                 }
             } catch (cancelled: CancellationException) {
@@ -599,6 +607,20 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         if (!canStop) return
         canStop = false
         replyJob?.cancel()
+    }
+
+    internal fun webSearchFor(chat: Conversation?): Boolean {
+        val overrides = if (chat == null) draftOverrides else GenerationPreferences.decode(chat.assistantOverrides)
+        val profile = assistantFor(if (chat == null) draftAssistantId else chat.assistantId)
+        return overrides.over(profile?.generation ?: GenerationPreferences()).webSearch == true
+    }
+
+    fun updateWebSearch(enabled: Boolean) {
+        if (busy) return
+        val id = selectedId.value
+        val chat = if (id == null) null else conversations.value.firstOrNull { it.id == id } ?: return
+        val overrides = if (chat == null) draftOverrides else GenerationPreferences.decode(chat.assistantOverrides)
+        saveChatOverrides(id, overrides.copy(webSearch = enabled))
     }
 
     fun rename(id: String, name: String) {
@@ -851,21 +873,26 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     }
 
     private suspend fun generate(reply: PendingReply) {
-        val content = StringBuilder()
+        val progress = ReplyProgress()
         var status = MessageStatus.STOPPED
         var error: String? = null
-        var savedAt = android.os.SystemClock.elapsedRealtime()
+        var savedAt = SystemClock.elapsedRealtime()
         try {
             val model = reply.settings.model
             val connection = providerSettings.connection(model.provider)
             val turns = withContext(Dispatchers.IO) { requestTurns(model, reply.history) }
-            val options = (connection.options ?: ChatRequestOptions()).withGeneration(reply.settings.generation)
-            api.stream(model, connection.key, turns, options).collect { delta ->
-                content.append(delta)
-                liveReply = LiveReply(reply.message.id, content.toString())
-                val now = android.os.SystemClock.elapsedRealtime()
+            val search = reply.settings.generation.webSearch == true && model.supportsNativeWebSearch()
+            val generation = reply.settings.generation.copy(webSearch = search)
+            val options = (connection.options ?: ChatRequestOptions()).withGeneration(generation)
+            progress.startedAt = SystemClock.elapsedRealtime()
+            api.streamEvents(model, connection.key, turns, options).collect { event ->
+                val now = SystemClock.elapsedRealtime()
+                progress.consume(event, now)
+                val text = progress.content.toString()
+                val metadata = progress.metadata(now)
+                liveReply = LiveReply(reply.message.id, text, metadata)
                 if (now - savedAt >= 500) {
-                    dao.update(reply.message.copy(text = content.toString()))
+                    dao.update(reply.message.copy(text = text, replyMetadata = metadata.encode()))
                     savedAt = now
                 }
             }
@@ -879,9 +906,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             status = MessageStatus.FAILED
             error = "$appName couldn’t finish this reply. You can retry."
         } finally {
+            val metadata = progress.metadata(SystemClock.elapsedRealtime()).encode()
             withContext(NonCancellable) {
-                val text = content.toString()
-                val completed = reply.message.copy(text = text, status = status, error = error)
+                val text = progress.content.toString()
+                val completed = reply.message.copy(text = text, status = status, error = error, replyMetadata = metadata)
                 database.withTransaction {
                     dao.update(completed)
                     if (completed.variantOrdinal > 0) dao.saveAlternative(completed.toAlternative())
@@ -1010,4 +1038,41 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     companion object {
         const val MAX_PROMPT_CHARS = 32_000
     }
+}
+
+private class ReplyProgress {
+    val content = StringBuilder()
+    var startedAt: Long? = null
+    private val reasoning = StringBuilder()
+    private var usage: ReplyUsage? = null
+    private val tools = linkedMapOf<String, ReplyTool>()
+    private val sources = linkedMapOf<Pair<String, Int?>, ReplySource>()
+    private var firstTextMillis: Long? = null
+
+    fun consume(event: ChatStreamEvent, now: Long) {
+        when (event) {
+            is ChatStreamEvent.TextDelta -> {
+                if (firstTextMillis == null) firstTextMillis = startedAt?.let { now - it }
+                content.append(event.text)
+            }
+            is ChatStreamEvent.ReasoningDelta -> reasoning.append(event.text)
+            is ChatStreamEvent.Usage -> usage = usage?.updatedWith(event.usage) ?: event.usage
+            is ChatStreamEvent.Tool -> tools[event.tool.id] = event.tool
+            is ChatStreamEvent.Source -> {
+                val source = event.source
+                val key = source.url to source.answerEnd
+                val fallbackKey = source.url to null
+                if (source.answerEnd == null && sources.keys.any { it.first == source.url && it.second != null }) return
+                val previous = sources[key] ?: sources[fallbackKey]
+                sources[key] = source.copy(title = source.title ?: previous?.title)
+                if (key != fallbackKey) sources.remove(fallbackKey)
+            }
+        }
+    }
+
+    fun metadata(now: Long) = ReplyMetadata(
+        reasoning = reasoning.toString().takeIf(String::isNotBlank), usage = usage,
+        tools = tools.values.toList(), sources = sources.values.toList(),
+        elapsedMillis = startedAt?.let { now - it }, firstTextMillis = firstTextMillis
+    )
 }

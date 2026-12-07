@@ -2,6 +2,13 @@ package com.relaychat.network
 
 import com.relaychat.data.ChatProtocol
 import com.relaychat.data.ProviderProfile
+import com.relaychat.data.ReplySource
+import com.relaychat.data.ReplyTool
+import com.relaychat.data.ReplyUsage
+import com.relaychat.data.count
+import com.relaychat.data.objects
+import com.relaychat.data.string
+import com.relaychat.network.ChatStreamEvent.*
 import okio.BufferedSource
 import org.json.JSONArray
 import org.json.JSONObject
@@ -35,28 +42,42 @@ internal fun readEvents(source: BufferedSource, consume: (ServerEvent) -> Boolea
     dispatch()
 }
 
-internal class StreamEvents(private val provider: ProviderProfile) {
+internal class StreamEvents(
+    private val provider: ProviderProfile,
+    private val readTrailingUsage: Boolean = true,
+    private val nanoTime: () -> Long = System::nanoTime
+) {
     var finished: Boolean = false
+        private set
+    var done: Boolean = false
         private set
     private var emittedText = false
     private var tokenLimit = false
     private var terminalError: String? = null
+    private val tools = mutableMapOf<String, ReplyTool>()
+    private val toolStarts = mutableMapOf<String, Long>()
+    private val sources = mutableSetOf<ReplySource>()
+    private val streamedReasoning = mutableSetOf<Pair<String, Int>>()
+    private val textPartStarts = mutableMapOf<Pair<String, Int>, Int>()
+    private var answerLength = 0
 
-    fun consume(event: ServerEvent): List<String> {
+    fun consume(event: ServerEvent): List<ChatStreamEvent> {
         if (event.data.trim() == "[DONE]") {
-            if (provider.protocol == ChatProtocol.CHAT_COMPLETIONS) finished = true
+            if (provider.protocol == ChatProtocol.CHAT_COMPLETIONS) finish()
             return emptyList()
         }
-        val json = JSONObject(event.data)
-        if (event.name == "error" || !json.isNull("error")) throw providerError(json)
-        val pieces = when (provider.protocol) {
-            ChatProtocol.RESPONSES -> openAi(json, event.name)
-            ChatProtocol.MESSAGES -> anthropic(json, event.name)
-            ChatProtocol.GEMINI -> gemini(json)
-            ChatProtocol.CHAT_COMPLETIONS -> chatCompletions(json)
-        }.filter { it.isNotEmpty() }
-        emittedText = emittedText || pieces.isNotEmpty()
-        return pieces
+        val output = buildList {
+            val json = JSONObject(event.data)
+            if (event.name == "error" || !json.isNull("error")) throw providerError(json)
+            when (provider.protocol) {
+                ChatProtocol.RESPONSES -> openAi(json, event.name)
+                ChatProtocol.MESSAGES -> anthropic(json, event.name)
+                ChatProtocol.GEMINI -> gemini(json)
+                ChatProtocol.CHAT_COMPLETIONS -> chatCompletions(json)
+            }
+        }
+        emittedText = emittedText || output.any { it is TextDelta }
+        return output
     }
 
     fun checkComplete() {
@@ -66,92 +87,288 @@ internal class StreamEvents(private val provider: ProviderProfile) {
         if (!emittedText) throw ChatFailure("The model returned no text. Try a different prompt or model.")
     }
 
-    private fun chatCompletions(json: JSONObject): List<String> {
-        val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: return emptyList()
+    private fun MutableList<ChatStreamEvent>.chatCompletions(json: JSONObject) {
+        val usage = json.optJSONObject("usage")
+        reportUsage(usage?.let {
+            ReplyUsage(it.count("prompt_tokens"), it.count("completion_tokens"), it.count("total_tokens"),
+                it.optJSONObject("completion_tokens_details")?.count("reasoning_tokens"),
+                it.optJSONObject("prompt_tokens_details")?.count("cached_tokens"))
+        })
+        if (finished) return
+        val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: return
         val reason = choice.opt("finish_reason") as? String
         when (reason) {
             null, "" -> Unit
-            "stop" -> finished = true
+            "stop" -> finish(mayHaveTrailingUsage = true)
             "length" -> {
                 tokenLimit = true
-                finished = true
+                finish(mayHaveTrailingUsage = true)
             }
             "content_filter", "safety" -> {
                 terminalError = "${provider.label} filtered this reply."
-                finished = true
+                finish(mayHaveTrailingUsage = true)
             }
             "tool_calls", "function_call" -> {
                 terminalError = "The model requested a tool. Try a different model or prompt."
-                finished = true
+                finish(mayHaveTrailingUsage = true)
             }
             else -> {
                 terminalError = providerError(choice).message
-                finished = true
+                finish(mayHaveTrailingUsage = true)
             }
         }
 
-        val delta = choice.optJSONObject("delta") ?: return emptyList()
-        return when (val content = delta.opt("content")) {
-            is String -> listOf(content)
-            is JSONArray -> (0 until content.length()).mapNotNull { index ->
-                val part = content.optJSONObject(index) ?: return@mapNotNull null
-                if (part.optString("type") in setOf("text", "output_text")) part.opt("text") as? String else null
+        val delta = choice.optJSONObject("delta") ?: return
+        reasoning(delta.string("reasoning_content") ?: delta.string("reasoning"))
+        for ((index, call) in delta.optJSONArray("tool_calls").objects().withIndex()) {
+            val function = call.optJSONObject("function") ?: continue
+            val key = "tool:${call.count("index") ?: index.toLong()}"
+            tool(key, function.string("name"), input = function.string("arguments"), appendInput = true)
+        }
+        delta.optJSONObject("function_call")?.let {
+            tool("function", it.string("name"), input = it.string("arguments"), appendInput = true)
+        }
+        when (val content = delta.opt("content")) {
+            is String -> text(content)
+            is JSONArray -> for (part in content.objects()) {
+                if (part.optString("type") in setOf("text", "output_text")) text(part.string("text"))
             }
-            else -> listOfNotNull(delta.opt("refusal") as? String)
+            else -> text(delta.string("refusal"))
         }
     }
 
-    private fun openAi(json: JSONObject, eventName: String): List<String> =
+    private fun MutableList<ChatStreamEvent>.openAi(json: JSONObject, eventName: String) {
+        val itemId = json.optString("item_id")
+        val partKey = itemId to json.optInt("content_index")
         when (json.optString("type", eventName)) {
-            "response.output_text.delta", "response.refusal.delta" -> listOf(json.optString("delta"))
-            "response.completed" -> finish()
-            "response.incomplete" -> {
-                tokenLimit = json.optJSONObject("response")?.optJSONObject("incomplete_details")
-                    ?.optString("reason") == "max_output_tokens"
-                if (!tokenLimit) throw ChatFailure("${provider.label} ended this reply before completion.")
+            "response.output_text.delta", "response.refusal.delta" -> {
+                textPartStarts.putIfAbsent(partKey, answerLength)
+                text(json.string("delta"))
+            }
+            "response.reasoning_summary_text.delta", "response.reasoning_text.delta" -> {
+                val index = json.optInt("summary_index", json.optInt("content_index"))
+                if (streamedReasoning.add(itemId to index) && streamedReasoning.size > 1) reasoning("\n\n")
+                reasoning(json.string("delta"))
+            }
+            "response.output_text.annotation.added" -> citation(json.optJSONObject("annotation"))
+            "response.output_item.added", "response.output_item.done" -> {
+                val isDone = json.optString("type", eventName) == "response.output_item.done"
+                json.optJSONObject("item")?.let { responseItem(it, isDone) }
+            }
+            "response.web_search_call.in_progress", "response.web_search_call.searching" ->
+                tool(itemId, "Web search", json.optString("type", eventName).substringAfterLast('.'), start = true)
+            "response.web_search_call.completed" -> tool(itemId, "Web search", "completed", stop = true)
+            "response.function_call_arguments.delta" ->
+                tool(itemId, input = json.string("delta"), appendInput = true)
+            "response.function_call_arguments.done" -> tool(itemId, input = json.string("arguments"))
+            "response.completed" -> {
+                responseMetadata(json.optJSONObject("response"))
                 finish()
             }
-            "response.failed", "error" -> throw providerError(json.optJSONObject("response") ?: json)
-            else -> emptyList()
+            "response.incomplete" -> {
+                val response = json.optJSONObject("response")
+                responseMetadata(response)
+                tokenLimit = response?.optJSONObject("incomplete_details")
+                    ?.optString("reason") == "max_output_tokens"
+                if (!tokenLimit) terminalError = "${provider.label} ended this reply before completion."
+                finish()
+            }
+            "response.failed", "error" -> {
+                val response = json.optJSONObject("response")
+                responseMetadata(response)
+                terminalError = providerError(response ?: json).message
+                finish()
+            }
         }
+    }
 
-    private fun anthropic(json: JSONObject, eventName: String): List<String> =
+    private fun MutableList<ChatStreamEvent>.responseMetadata(response: JSONObject?) {
+        reportUsage(response?.optJSONObject("usage")?.let {
+            ReplyUsage(it.count("input_tokens"), it.count("output_tokens"), it.count("total_tokens"),
+                it.optJSONObject("output_tokens_details")?.count("reasoning_tokens"),
+                it.optJSONObject("input_tokens_details")?.count("cached_tokens"))
+        })
+        response?.optJSONArray("output").objects().forEach { responseItem(it, final = true) }
+    }
+
+    private fun MutableList<ChatStreamEvent>.responseItem(item: JSONObject, final: Boolean) {
+        val id = item.optString("id")
+        val kind = item.optString("type")
+        when (kind) {
+            "reasoning" -> {
+                if (!final) return
+                val parts = item.optJSONArray("summary") ?: item.optJSONArray("content")
+                for ((index, part) in parts.objects().withIndex()) {
+                    val text = part.string("text")?.takeIf(String::isNotEmpty) ?: continue
+                    if (streamedReasoning.add(id to index)) {
+                        if (streamedReasoning.size > 1) reasoning("\n\n")
+                        reasoning(text)
+                    }
+                }
+            }
+            "message" -> for ((index, part) in item.optJSONArray("content").objects().withIndex()) {
+                val start = textPartStarts[id to index]
+                val text = part.string("text")
+                part.optJSONArray("annotations").objects().forEach { citation(it, start, text) }
+            }
+            "web_search_call" -> {
+                val action = item.optJSONObject("action")
+                val input = action?.string("query") ?: action?.string("url")
+                    ?: action?.optJSONArray("queries")?.toString()
+                tool(id, "Web search", item.string("status"), input, start = !final, stop = final)
+                action?.optJSONArray("sources").objects().forEach {
+                    source(it.string("url"), it.string("title"))
+                }
+            }
+            "function_call_output", "custom_tool_call_output" -> {
+                val call = item.string("call_id") ?: id
+                val key = tools.entries.firstOrNull { it.value.id == call }?.key ?: call
+                tool(key, tools[key]?.name ?: "Tool result", item.string("status"), result = item.detail("output"))
+            }
+            "function_call", "custom_tool_call", "mcp_call", "file_search_call", "code_interpreter_call" ->
+                tool(id, item.string("name") ?: kind.replace('_', ' '), item.string("status"),
+                    input = item.detail("arguments") ?: item.detail("input") ?: item.detail("queries") ?: item.string("code"),
+                    result = item.detail("output") ?: item.detail("results") ?: item.detail("outputs"),
+                    start = !final, stop = final, id = item.string("call_id") ?: id)
+        }
+    }
+
+    private fun MutableList<ChatStreamEvent>.citation(annotation: JSONObject?, start: Int? = null, text: String? = null) {
+        if (annotation?.optString("type") != "url_citation") return
+        val end = annotation.count("end_index")?.takeIf { start != null && text != null && it <= text.codePointCount(0, text.length) }
+        source(annotation.string("url"), annotation.string("title"),
+            if (start != null && text != null && end != null) start + text.offsetByCodePoints(0, end.toInt()) else null)
+    }
+
+    private fun MutableList<ChatStreamEvent>.anthropic(json: JSONObject, eventName: String) {
+        val key = "block:${json.optInt("index")}"
         when (json.optString("type", eventName)) {
+            "message_start" -> anthropicUsage(json.optJSONObject("message")?.optJSONObject("usage"))
+            "content_block_start" -> {
+                val block = json.optJSONObject("content_block") ?: return
+                when (val kind = block.optString("type")) {
+                    "thinking" -> reasoning(block.string("thinking"))
+                    "tool_use", "server_tool_use" -> tool(key, block.string("name"),
+                        input = block.optJSONObject("input")?.takeIf { it.length() > 0 }?.toString(),
+                        start = kind == "server_tool_use", id = block.string("id"))
+                    "web_search_tool_result", "code_execution_tool_result", "web_fetch_tool_result" -> {
+                        val callId = block.string("tool_use_id")
+                        val callKey = tools.entries.firstOrNull { it.value.id == callId }?.key ?: key
+                        val result = if (kind == "web_search_tool_result") anthropicSearchResults(block) else block.detail("content")
+                        tool(callKey, tools[callKey]?.name ?: kind.replace('_', ' '), result = result, stop = true, id = callId)
+                    }
+                }
+            }
             "content_block_delta" -> {
-                val delta = json.optJSONObject("delta")
-                if (delta?.optString("type") == "text_delta") listOf(delta.optString("text")) else emptyList()
+                val delta = json.optJSONObject("delta") ?: return
+                when (delta.optString("type")) {
+                    "text_delta" -> text(delta.string("text"))
+                    "thinking_delta" -> reasoning(delta.string("thinking"))
+                    "input_json_delta" -> tool(key, input = delta.string("partial_json"), appendInput = true)
+                }
             }
             "message_delta" -> {
                 tokenLimit = json.optJSONObject("delta")?.optString("stop_reason") == "max_tokens"
-                emptyList()
+                anthropicUsage(json.optJSONObject("usage"))
             }
             "message_stop" -> finish()
-            else -> emptyList()
-        }
-
-    private fun gemini(json: JSONObject): List<String> {
-        if (json.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty().isNotEmpty()) {
-            throw ChatFailure("Gemini blocked this prompt. Try rephrasing it.")
-        }
-        val candidate = json.optJSONArray("candidates")?.optJSONObject(0) ?: return emptyList()
-        when (candidate.optString("finishReason")) {
-            "", "FINISH_REASON_UNSPECIFIED" -> Unit
-            "STOP" -> finished = true
-            "MAX_TOKENS" -> {
-                tokenLimit = true
-                finished = true
-            }
-            else -> throw ChatFailure("Gemini ended this reply before completion. Try rephrasing your prompt.")
-        }
-        val parts = candidate.optJSONObject("content")?.optJSONArray("parts") ?: return emptyList()
-        return (0 until parts.length()).mapNotNull { index ->
-            parts.optJSONObject(index)?.takeUnless { it.optBoolean("thought") }?.optString("text")
         }
     }
 
-    private fun finish(): List<String> {
+    private fun MutableList<ChatStreamEvent>.anthropicUsage(usage: JSONObject?) = reportUsage(usage?.let {
+        ReplyUsage(inputTokens = it.count("input_tokens"), outputTokens = it.count("output_tokens"),
+            cachedTokens = it.count("cache_read_input_tokens"))
+    })
+
+    private fun MutableList<ChatStreamEvent>.anthropicSearchResults(block: JSONObject): String? {
+        val items = block.optJSONArray("content") ?: return block.optJSONObject("content")?.string("error_code")
+        return items.objects().mapNotNull { result ->
+            val url = result.string("url") ?: return@mapNotNull null
+            val title = result.string("title")
+            source(url, title)
+            listOfNotNull(title, url).joinToString("\n")
+        }.joinToString("\n\n").takeIf(String::isNotEmpty)
+    }
+
+    private fun MutableList<ChatStreamEvent>.gemini(json: JSONObject) {
+        reportUsage(json.optJSONObject("usageMetadata")?.let {
+            ReplyUsage(it.count("promptTokenCount"), it.count("candidatesTokenCount"), it.count("totalTokenCount"),
+                it.count("thoughtsTokenCount"), it.count("cachedContentTokenCount"))
+        })
+        if (finished) return
+        if (json.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty().isNotEmpty()) {
+            throw ChatFailure("Gemini blocked this prompt. Try rephrasing it.")
+        }
+        val candidate = json.optJSONArray("candidates")?.optJSONObject(0) ?: return
+        when (candidate.optString("finishReason")) {
+            "", "FINISH_REASON_UNSPECIFIED" -> Unit
+            "STOP" -> finish(mayHaveTrailingUsage = true)
+            "MAX_TOKENS" -> {
+                tokenLimit = true
+                finish(mayHaveTrailingUsage = true)
+            }
+            else -> {
+                terminalError = "Gemini ended this reply before completion. Try rephrasing your prompt."
+                finish()
+                return
+            }
+        }
+        for (part in candidate.optJSONObject("content")?.optJSONArray("parts").objects()) {
+            if (part.optBoolean("thought")) reasoning(part.string("text")) else text(part.string("text"))
+            part.optJSONObject("functionCall")?.let {
+                tool(it.string("id") ?: "gemini:${tools.size}", it.string("name"), input = it.detail("args"))
+            }
+            part.optJSONObject("functionResponse")?.let {
+                val name = it.string("name")
+                val key = it.string("id") ?: tools.entries.lastOrNull { entry -> entry.value.name == name }?.key
+                    ?: "gemini:${tools.size}"
+                tool(key, name, result = it.detail("response"))
+            }
+        }
+    }
+
+    private fun finish(mayHaveTrailingUsage: Boolean = false) {
         finished = true
-        return emptyList()
+        done = !mayHaveTrailingUsage || !readTrailingUsage
+    }
+
+    private fun MutableList<ChatStreamEvent>.text(value: String?) {
+        if (value.isNullOrEmpty()) return
+        answerLength += value.length
+        add(TextDelta(value))
+    }
+
+    private fun MutableList<ChatStreamEvent>.reasoning(value: String?) {
+        if (!value.isNullOrEmpty()) add(ReasoningDelta(value))
+    }
+
+    private fun MutableList<ChatStreamEvent>.reportUsage(usage: ReplyUsage?) {
+        if (usage != null && usage != ReplyUsage()) add(Usage(usage))
+    }
+
+    private fun MutableList<ChatStreamEvent>.source(url: String?, title: String?, end: Int? = null) {
+        val source = ReplySource.from(url, title, end) ?: return
+        if (sources.add(source)) add(Source(source))
+    }
+
+    private fun MutableList<ChatStreamEvent>.tool(
+        key: String, name: String? = null, status: String? = null, input: String? = null,
+        result: String? = null, start: Boolean = false, stop: Boolean = false, appendInput: Boolean = false,
+        id: String? = null
+    ) {
+        if (key.isBlank()) return
+        val previous = tools[key]
+        val label = name ?: previous?.name ?: return
+        if (start && previous?.elapsedMillis == null) toolStarts.putIfAbsent(key, nanoTime())
+        val elapsed = if (stop) toolStarts.remove(key)?.let { (nanoTime() - it) / 1_000_000 } else null
+        val updated = ReplyTool(
+            id ?: previous?.id ?: key, label, status ?: previous?.status,
+            if (appendInput && input != null) previous?.input.orEmpty() + input else input ?: previous?.input,
+            result ?: previous?.result, elapsed ?: previous?.elapsedMillis
+        )
+        if (updated == previous) return
+        tools[key] = updated
+        add(Tool(updated))
     }
 
     private fun providerError(json: JSONObject): ChatFailure {
@@ -167,4 +384,9 @@ internal class StreamEvents(private val provider: ProviderProfile) {
             else -> ChatFailure("${provider.label} couldn’t finish this reply. You can retry.")
         }
     }
+}
+
+private fun JSONObject.detail(key: String): String? = when (val value = opt(key)) {
+    is String, is JSONObject, is JSONArray -> value.toString().takeIf(String::isNotBlank)
+    else -> null
 }

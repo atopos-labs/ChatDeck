@@ -1,0 +1,139 @@
+package com.relaychat.ui
+
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.relaychat.data.MessageStatus
+import com.relaychat.data.ReplyMetadata
+import com.relaychat.data.ReplySource
+import java.text.NumberFormat
+
+@Composable
+internal fun ReplyReasoning(id: String, reasoning: String?) {
+    if (reasoning.isNullOrBlank()) return
+    var expanded by rememberSaveable(id) { mutableStateOf(false) }
+    Column {
+        TextButton(onClick = { expanded = !expanded }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+            Text(if (expanded) "Hide reasoning" else "Show reasoning")
+        }
+        if (expanded) Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small) {
+            SelectionContainer {
+                Text(reasoning, Modifier.fillMaxWidth().padding(12.dp), style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ReplyDetails(id: String, metadata: ReplyMetadata, status: MessageStatus) {
+    val context = LocalContext.current
+    val detailsColor = MaterialTheme.colorScheme.onSurfaceVariant
+    var toolsExpanded by rememberSaveable(id) { mutableStateOf(false) }
+    var linkError by remember { mutableStateOf(false) }
+    val metrics = remember(metadata.usage, metadata.elapsedMillis, metadata.firstTextMillis, status) {
+        buildList {
+            metadata.usage?.inputTokens?.let { add("${number(it)} input tokens") }
+            metadata.usage?.outputTokens?.let { add("${number(it)} output tokens") }
+            metadata.usage?.totalTokens?.let { add("${number(it)} total tokens") }
+            metadata.usage?.reasoningTokens?.let { add("${number(it)} reasoning tokens") }
+            metadata.usage?.cachedTokens?.let { add("${number(it)} cached tokens") }
+            metadata.firstTextMillis?.let { add("First text ${duration(it)}") }
+            metadata.elapsedMillis?.let { elapsed ->
+                add("${duration(elapsed)} elapsed")
+                if (status == MessageStatus.COMPLETE && elapsed > 0) metadata.usage?.outputTokens?.let { tokens ->
+                    add("${number(tokens * 1000.0 / elapsed)} output tok/s avg")
+                }
+            }
+        }.joinToString(" · ")
+    }
+    if (metadata.tools.isNotEmpty()) {
+        TextButton(onClick = { toolsExpanded = !toolsExpanded }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+            Text(if (toolsExpanded) "Hide tools" else "Tools (${metadata.tools.size})")
+        }
+        if (toolsExpanded) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (tool in metadata.tools) {
+                val description = listOfNotNull(tool.status?.replace('_', ' '), tool.elapsedMillis?.let(::duration))
+                Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small) {
+                    Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                        Text(tool.name, style = MaterialTheme.typography.labelLarge)
+                        if (description.isNotEmpty()) Text(description.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                        tool.input?.let { ToolField("Input", it) }
+                        tool.result?.let { ToolField("Result", it) }
+                    }
+                }
+            }
+        }
+    }
+    if (metadata.sources.isNotEmpty()) {
+        Text("Sources", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.labelLarge)
+        for ((index, source) in metadata.sources.distinctBy { it.url }.withIndex()) {
+            TextButton(
+                onClick = {
+                    try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(source.url)))
+                        linkError = false
+                    } catch (_: ActivityNotFoundException) {
+                        linkError = true
+                    }
+                },
+                contentPadding = PaddingValues(horizontal = 4.dp)
+            ) {
+                Text("[${index + 1}] ${source.title ?: source.url}", maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (linkError) Text("No browser is available to open this link.", color = MaterialTheme.colorScheme.error)
+    }
+    if (metrics.isNotEmpty() && status != MessageStatus.STREAMING) {
+        Text(metrics, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = detailsColor)
+    }
+}
+
+@Composable
+private fun ToolField(label: String, value: String) {
+    Text(label, Modifier.padding(top = 6.dp), style = MaterialTheme.typography.labelMedium)
+    SelectionContainer { Text(value, style = MaterialTheme.typography.bodySmall) }
+}
+
+internal fun inlineReplyCitations(answer: String, sources: List<ReplySource>): String {
+    val numbers = sources.distinctBy { it.url }.mapIndexed { index, source -> source.url to index + 1 }.toMap()
+    val anchored = sources.distinctBy { it.url to it.answerEnd }
+        .filter { (it.answerEnd ?: 0) in 1..answer.length }
+        .groupBy { requireNotNull(it.answerEnd) }
+    if (anchored.isEmpty()) return answer
+    return buildString {
+        var offset = 0
+        for ((end, citations) in anchored.toSortedMap()) {
+            append(answer, offset, end)
+            for (citation in citations) {
+                val url = citation.url.replace("&", "&amp;").replace("<", "%3C").replace(">", "%3E")
+                append(" [${numbers.getValue(citation.url)}](<$url>)")
+            }
+            offset = end
+        }
+        append(answer, offset, answer.length)
+    }
+}
+
+private fun duration(millis: Long): String = if (millis < 1000) "$millis ms" else "${number(millis / 1000.0)} s"
+
+private fun number(value: Number): String = NumberFormat.getNumberInstance().apply { maximumFractionDigits = 1 }.format(value)

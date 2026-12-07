@@ -18,9 +18,10 @@ data class ReplyAlternative(
     val text: String,
     val status: MessageStatus,
     val error: String?,
-    val createdAt: Long?
+    val createdAt: Long?,
+    val replyMetadata: String? = null
 )
 
 data class ReplyAlternativeCount(val messageId: String, val total: Int)
 
-internal fun Message.toAlternative() = ReplyAlternative(id, variantOrdinal, text, status, error, createdAt)
+internal fun Message.toAlternative() = ReplyAlternative(id, variantOrdinal, text, status, error, createdAt, replyMetadata)
