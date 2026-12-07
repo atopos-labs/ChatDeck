@@ -61,7 +61,7 @@ private val topKeyProviders = listOf(Provider.OPENAI, Provider.ANTHROPIC, Provid
 private val keyProviders = topKeyProviders + liveProviders.filterNot { it in topKeyProviders }
 
 @Composable
-fun SettingsScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
+fun SettingsScreen(viewModel: ChatViewModel, speech: ChatSpeechController, onBack: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     var editor by rememberSaveable { mutableStateOf<Provider?>(null) }
     var removal by rememberSaveable { mutableStateOf<Provider?>(null) }
@@ -82,6 +82,7 @@ fun SettingsScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
             contentPadding = PaddingValues(18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            item("speech") { SpeechSettings(speech) }
             item("search") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(

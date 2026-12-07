@@ -100,6 +100,7 @@ fun ChatScreen(
     canStop: Boolean,
     hasApiKeys: Boolean,
     needsKey: Boolean,
+    speech: ChatSpeechController,
     onDraft: (String) -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
@@ -154,7 +155,7 @@ fun ChatScreen(
                 messages.isEmpty() -> Welcome(model != null, hasApiKeys, onSettings)
                 else -> ConversationThread(
                     title, messages, searchTargetMessageId, liveReply, busy, canReply, onRetry, onBranch,
-                    onEdit = { editingId = it.id }, onDelete = { deletingId = it.id }
+                    onEdit = { editingId = it.id }, onDelete = { deletingId = it.id }, speech = speech
                 )
             }
         }
@@ -183,6 +184,13 @@ fun ChatScreen(
                 TextButton(enabled = !busy, onClick = { onDeleteMessage(message.id); deletingId = null }) { Text("Delete") }
             },
             dismissButton = { TextButton(onClick = { deletingId = null }) { Text("Cancel") } }
+        )
+    }
+    speech.error?.let { error ->
+        AlertDialog(
+            onDismissRequest = speech::clearError,
+            text = { Text(error) },
+            confirmButton = { TextButton(onClick = speech::clearError) { Text("OK") } }
         )
     }
 }
@@ -363,6 +371,7 @@ private fun Composer(
                         }
                     }
                 )
+                DictationButton(draft, onDraft, enabled = ready && !busy)
                 Button(
                     onClick = if (busy) onStop else onSend,
                     enabled = if (busy) canStop else ready && draft.isNotBlank(),
@@ -394,7 +403,8 @@ private fun ConversationThread(
     onRetry: () -> Unit,
     onBranch: (Message) -> Unit,
     onEdit: (Message) -> Unit,
-    onDelete: (Message) -> Unit
+    onDelete: (Message) -> Unit,
+    speech: ChatSpeechController
 ) {
     val targetIndex = remember(messages, searchTargetMessageId) {
         if (searchTargetMessageId == null) -1 else messages.indexOfFirst { it.id == searchTargetMessageId }
@@ -442,7 +452,7 @@ private fun ConversationThread(
             Box(highlight) {
                 MessageItem(
                     message, live?.text ?: message.text, !busy, index == messages.lastIndex, canRetryLast,
-                    onRetry, onBranch, onEdit, onDelete
+                    onRetry, onBranch, onEdit, onDelete, speech
                 )
             }
         }
@@ -461,7 +471,8 @@ private fun MessageItem(
     onRetry: () -> Unit,
     onBranch: (Message) -> Unit,
     onEdit: (Message) -> Unit,
-    onDelete: (Message) -> Unit
+    onDelete: (Message) -> Unit,
+    speech: ChatSpeechController
 ) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -518,6 +529,10 @@ private fun MessageItem(
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         val label = context.getString(R.string.reply_clip_label, context.getString(R.string.app_name))
                         clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+                    }
+                    val reading = speech.speakingMessageId == message.id
+                    TextButton(onClick = { if (reading) speech.stop() else speech.speak(message.id, text) }) {
+                        Text(if (reading) "Stop reading" else "Read aloud")
                     }
                 }
                 ReplyAction(GlyphShape.BRANCH, "Try another model", idle) { onBranch(message) }

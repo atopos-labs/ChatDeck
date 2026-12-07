@@ -50,6 +50,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.relaychat.AppearanceMode
 import com.relaychat.ChatViewModel
 import com.relaychat.data.model
@@ -70,12 +73,23 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode) {
     var appearanceOpen by rememberSaveable { mutableStateOf(false) }
     val pageState = rememberSaveableStateHolder()
     val snackbars = remember { SnackbarHostState() }
+    val speech = rememberChatSpeechController()
+    val lifecycleOwner = LocalLifecycleOwner.current
     val colors = MaterialTheme.colorScheme
 
     LaunchedEffect(viewModel.notice) {
         viewModel.notice?.let {
             snackbars.showSnackbar(it)
             viewModel.clearNotice()
+        }
+    }
+    LaunchedEffect(viewModel, speech, lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            viewModel.completedReplies.collect { reply ->
+                if (speech.autoRead && reply.chatId == viewModel.selectedId.value) {
+                    speech.speak(reply.messageId, reply.text)
+                }
+            }
         }
     }
 
@@ -121,6 +135,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode) {
                         canStop = viewModel.canStop,
                         hasApiKeys = viewModel.configured.isNotEmpty(),
                         needsKey = model != null && model.provider !in viewModel.configured,
+                        speech = speech,
                         onDraft = viewModel::updateDraft,
                         onSend = viewModel::send,
                         onStop = viewModel::stop,
@@ -150,7 +165,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode) {
                             onDelete = viewModel::delete
                         )
                     }
-                    Screen.API_KEYS -> SettingsScreen(viewModel, closePage)
+                    Screen.API_KEYS -> SettingsScreen(viewModel, speech, closePage)
                     Screen.MODEL_PICKER -> pageState.SaveableStateProvider(Screen.MODEL_PICKER.name) {
                         ModelPicker(
                             viewModel = viewModel,

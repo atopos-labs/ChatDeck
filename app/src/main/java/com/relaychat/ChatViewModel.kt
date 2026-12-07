@@ -30,7 +30,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -52,6 +54,7 @@ private const val draftPreferencePrefix = "chat_draft:"
 enum class AppearanceMode { LIGHT, DARK, SYSTEM }
 data class Transcript(val chatId: String?, val messages: List<Message>)
 data class LiveReply(val messageId: String, val text: String)
+data class CompletedReply(val chatId: String, val messageId: String, val text: String)
 
 class ChatViewModel(application: Application, private val savedState: SavedStateHandle) :
     AndroidViewModel(application) {
@@ -111,6 +114,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     private var replyJob: Job? = null
     private val drafts = mutableMapOf<String, String>()
+    private val _completedReplies = MutableSharedFlow<CompletedReply>(extraBufferCapacity = 1)
+    val completedReplies = _completedReplies.asSharedFlow()
 
     init {
         viewModelScope.launch {
@@ -473,7 +478,11 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             error = "$appName couldn’t finish this reply. You can retry."
         } finally {
             withContext(NonCancellable) {
-                dao.update(reply.message.copy(text = content.toString(), status = status, error = error))
+                val text = content.toString()
+                dao.update(reply.message.copy(text = text, status = status, error = error))
+                if (status == MessageStatus.COMPLETE && text.isNotBlank()) {
+                    _completedReplies.tryEmit(CompletedReply(reply.chat.id, reply.message.id, text))
+                }
             }
         }
     }
