@@ -438,14 +438,7 @@ private fun ModelRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(model.label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                    if (isSelected) {
-                        Box(Modifier.size(20.dp).background(selectionColor, CircleShape), contentAlignment = Alignment.Center) {
-                            Glyph(GlyphShape.CHECK, colors.surface, 15.dp)
-                        }
-                    }
-                }
+                Text(model.label, style = MaterialTheme.typography.titleMedium)
                 if (model.id != model.label) {
                     Text(
                         model.id,
@@ -474,12 +467,21 @@ private fun ModelRow(
                     Text("Fits attachments", style = MaterialTheme.typography.labelSmall, color = colors.onTertiaryContainer)
                 }
             }
-            IconToggleButton(checked = favorite, onCheckedChange = { onFavorite() }, enabled = canEditFavorites) {
-                Glyph(
-                    GlyphShape.STAR, if (favorite) favoriteColor else colors.onSurfaceVariant, 24.dp,
-                    if (favorite) "Remove ${model.label} from favorites" else "Add ${model.label} to favorites",
-                    filled = favorite
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (isSelected) {
+                    Box(Modifier.size(20.dp).background(selectionColor, CircleShape), contentAlignment = Alignment.Center) {
+                        Glyph(GlyphShape.CHECK, colors.surface, 15.dp)
+                    }
+                } else {
+                    Spacer(Modifier.width(20.dp))
+                }
+                IconToggleButton(checked = favorite, onCheckedChange = { onFavorite() }, enabled = canEditFavorites) {
+                    Glyph(
+                        GlyphShape.STAR, if (favorite) favoriteColor else colors.onSurfaceVariant, 24.dp,
+                        if (favorite) "Remove ${model.label} from favorites" else "Add ${model.label} to favorites",
+                        filled = favorite
+                    )
+                }
             }
         }
     }
