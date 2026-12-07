@@ -68,7 +68,7 @@ data class CustomProvider(
         require(path == "/" || path.length <= 240 && segments.all { segment ->
             segment !in setOf(".", "..") && segment.replace("{model}", "model").matches(pathSegment)
         }) { "Enter an API path with ordinary path segments and no query or fragment." }
-        val placeholders = Regex("\\{model}").findAll(path).count()
+        val placeholders = path.split("{model}").size - 1
         require(placeholders == if (allowModel) 1 else 0) {
             if (allowModel) "The Gemini chat path must contain one {model} placeholder."
             else "This path cannot contain a {model} placeholder."
