@@ -295,14 +295,20 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         }) {
             val now = System.currentTimeMillis()
             val chat = chatId?.let { dao.conversation(it) ?: error("Missing chat") }
-                ?: Conversation(uuid(), titleFrom(prompt.ifEmpty { attachments.first().name }), model.provider, model.id, model.label, now)
+                ?: Conversation(
+                    uuid(), titleFrom(prompt.ifEmpty { attachments.first().name }), model.provider, model.id, model.label,
+                    updatedAt = now, createdAt = now
+                )
                     .also { dao.insert(it) }
             check(canUse(chat.model))
             val history = dao.messages(chat.id)
             val allAttachments = history.filter { it.role == Role.USER }.flatMap { decodeAttachments(it.attachmentData) } + attachments
             checkAttachments(model, allAttachments)
             val position = (history.lastOrNull()?.position ?: -1) + 1
-            val user = Message(uuid(), chat.id, position, Role.USER, prompt, attachmentData = encodeAttachments(attachments))
+            val user = Message(
+                uuid(), chat.id, position, Role.USER, prompt,
+                attachmentData = encodeAttachments(attachments), createdAt = now
+            )
             val assistant = blankReply(chat.id, position + 1)
             dao.insert(listOf(user, assistant))
             dao.touch(chat.id, now)
@@ -375,8 +381,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             val messages = history.take(promptIndex + 1).mapIndexed { position, message ->
                 message.copy(id = uuid(), conversationId = id, position = position)
             }
+            val now = System.currentTimeMillis()
             val chat = Conversation(
-                id, titleFrom(messages.last().text.ifEmpty { "Attachment chat" }), model.provider, model.id, model.label, System.currentTimeMillis()
+                id, titleFrom(messages.last().text.ifEmpty { "Attachment chat" }), model.provider, model.id, model.label,
+                updatedAt = now, createdAt = now
             )
             val assistant = blankReply(id, messages.size)
             dao.insert(chat)
@@ -414,18 +422,25 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         }
     }
 
-    fun delete(id: String) {
-        if (busy) return
+    fun delete(id: String) = deleteConversations(setOf(id))
+
+    fun deleteConversations(ids: Set<String>) {
+        if (busy || ids.isEmpty()) return
         viewModelScope.launch {
             try {
-                dao.delete(id)
-                saveDraft(id, "")
-                val attachments = attachmentDrafts[attachmentDraftName(id)].orEmpty()
-                saveAttachmentDraft(id, emptyList())
+                database.withTransaction {
+                    ids.chunked(200).forEach { dao.deleteConversations(it) }
+                }
+                val attachments = ids.flatMap { id ->
+                    saveDraft(id, "")
+                    attachmentDrafts[attachmentDraftName(id)].orEmpty().also { saveAttachmentDraft(id, emptyList()) }
+                }
+                if (selectedId.value in ids) newChat()
                 withContext(Dispatchers.IO) { attachments.forEach(attachmentStore::remove) }
-                if (selectedId.value == id) newChat()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Exception) {
-                notice = "$appName couldn’t delete this chat."
+                notice = "$appName couldn’t delete the selected chats."
             }
         }
     }
@@ -660,7 +675,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     }
 
     private fun blankReply(chatId: String, position: Int) =
-        Message(uuid(), chatId, position, Role.ASSISTANT, "", MessageStatus.STREAMING)
+        Message(uuid(), chatId, position, Role.ASSISTANT, "", MessageStatus.STREAMING, createdAt = System.currentTimeMillis())
 
     private fun titleFrom(prompt: String): String {
         val line = prompt.lineSequence().first().trim()

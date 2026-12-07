@@ -25,7 +25,8 @@ data class Conversation(
     val modelId: String,
     val modelLabel: String,
     val updatedAt: Long,
-    @ColumnInfo(defaultValue = "0") val pinned: Boolean = false
+    @ColumnInfo(defaultValue = "0") val pinned: Boolean = false,
+    val createdAt: Long? = null
 )
 
 val Conversation.model: ChatModel?
@@ -48,7 +49,8 @@ data class Message(
     val text: String,
     val status: MessageStatus = MessageStatus.COMPLETE,
     val error: String? = null,
-    @ColumnInfo(defaultValue = "'[]'") val attachmentData: String = "[]"
+    @ColumnInfo(defaultValue = "'[]'") val attachmentData: String = "[]",
+    val createdAt: Long? = null
 )
 
 data class MessageSearchHit(
@@ -119,14 +121,14 @@ interface ChatDao {
     @Query("UPDATE Conversation SET updatedAt = :now WHERE id = :id")
     suspend fun touch(id: String, now: Long)
 
-    @Query("DELETE FROM Conversation WHERE id = :id")
-    suspend fun delete(id: String)
+    @Query("DELETE FROM Conversation WHERE id IN (:ids)")
+    suspend fun deleteConversations(ids: List<String>)
 
     @Query("UPDATE Message SET status = 'STOPPED' WHERE status = 'STREAMING'")
     suspend fun recoverInterruptedReplies()
 }
 
-@Database(entities = [Conversation::class, Message::class], version = 3, exportSchema = false)
+@Database(entities = [Conversation::class, Message::class], version = 4, exportSchema = false)
 abstract class ChatDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
 
@@ -142,13 +144,19 @@ abstract class ChatDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE Message ADD COLUMN attachmentData TEXT NOT NULL DEFAULT '[]'")
             }
         }
+        private val migration3To4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE Conversation ADD COLUMN createdAt INTEGER")
+                db.execSQL("ALTER TABLE Message ADD COLUMN createdAt INTEGER")
+            }
+        }
 
         fun get(context: Context): ChatDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext,
                 ChatDatabase::class.java,
                 "relay-chat.db"
-            ).addMigrations(migration1To2, migration2To3).build().also { instance = it }
+            ).addMigrations(migration1To2, migration2To3, migration3To4).build().also { instance = it }
         }
     }
 }

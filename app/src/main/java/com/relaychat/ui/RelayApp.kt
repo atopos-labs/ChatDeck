@@ -166,7 +166,8 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode) {
                             onOpenMessage = { chatId, messageId -> openChat(chatId, messageId) },
                             onRename = viewModel::rename,
                             onSetPinned = viewModel::setPinned,
-                            onDelete = viewModel::delete
+                            onDelete = viewModel::delete,
+                            onDeleteMany = viewModel::deleteConversations
                         )
                     }
                     Screen.API_KEYS -> SettingsScreen(viewModel, speech, closePage)

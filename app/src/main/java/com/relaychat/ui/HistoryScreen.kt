@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -38,6 +39,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -48,6 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.relaychat.data.ChatFolders
 import com.relaychat.data.Conversation
 import com.relaychat.data.MessageSearchHit
 import com.relaychat.data.Role
@@ -74,17 +77,35 @@ fun HistoryScreen(
     onOpenMessage: (String, String) -> Unit,
     onRename: (String, String) -> Unit,
     onSetPinned: (String, Boolean) -> Unit,
-    onDelete: (String) -> Unit
+    onDelete: (String) -> Unit,
+    onDeleteMany: (Set<String>) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val focus = LocalFocusManager.current
+    val context = LocalContext.current
+    val folderStore = remember(context) { ChatFolders(context) }
+    var folderState by remember { mutableStateOf(folderStore.load()) }
+    fun saveFolders(state: com.relaychat.data.ChatFolderState) { folderState = state; folderStore.save(state) }
+    var folderFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var folderEdit by rememberSaveable { mutableStateOf<String?>(null) }
+    var deleteFolder by rememberSaveable { mutableStateOf<String?>(null) }
+    var moveChat by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectMode by rememberSaveable { mutableStateOf(false) }
+    var selected by remember { mutableStateOf(setOf<String>()) }
+    var confirmBulk by remember { mutableStateOf(false) }
+    var sortCreated by rememberSaveable { mutableStateOf(false) }
+    var folderMenu by remember { mutableStateOf(false) }
+    val scoped = conversations.filter { folderFilter == null || folderState.assignments[it.id] == folderFilter }
+    val scopedIds = remember(scoped) { scoped.mapTo(hashSetOf()) { it.id } }
     var search by rememberSaveable { mutableStateOf("") }
     var renameId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
     val query = search.trim()
-    val titleMatches = if (query.isEmpty()) conversations else conversations.filter {
+    val titleMatches = (if (query.isEmpty()) scoped else scoped.filter {
         it.title.contains(query, ignoreCase = true)
-    }
+    }).sortedWith(compareByDescending<Conversation> { it.pinned }
+        .thenByDescending { if (sortCreated) it.createdAt else it.updatedAt }
+        .thenBy { it.id })
     val messageMatches: List<MessageSearchHit>? = if (query.isEmpty()) emptyList() else key(query) {
         val matches = remember(searchMessages) {
             flow<List<MessageSearchHit>?> {
@@ -94,6 +115,8 @@ fun HistoryScreen(
         }
         matches.collectAsStateWithLifecycle(initialValue = null).value
     }
+
+    val visibleMessageMatches = messageMatches?.filter { hit -> hit.conversationId in scopedIds }
 
     Column(Modifier.fillMaxSize()) {
         PageHeader("Chats", onBack) {
@@ -125,6 +148,34 @@ fun HistoryScreen(
                     ActionLabel(GlyphShape.APPEARANCE, "Appearance")
                 }
             }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    TextButton(onClick = { folderMenu = true }) {
+                        Text(folderState.folders.firstOrNull { it.id == folderFilter }?.name ?: "All chats", maxLines = 1)
+                    }
+                    DropdownMenu(folderMenu, onDismissRequest = { folderMenu = false }) {
+                        DropdownMenuItem(text = { Text("All chats") }, onClick = { folderFilter = null; folderMenu = false })
+                        folderState.folders.forEach { folder ->
+                            DropdownMenuItem(text = { Text(folder.name) }, onClick = { folderFilter = folder.id; folderMenu = false })
+                        }
+                        DropdownMenuItem(text = { Text("Create folder") }, onClick = { folderMenu = false; folderEdit = "" })
+                        folderState.folders.firstOrNull { it.id == folderFilter }?.let { folder ->
+                            DropdownMenuItem(text = { Text("Rename folder") }, onClick = { folderMenu = false; folderEdit = folder.id })
+                            DropdownMenuItem(text = { Text("Delete folder") }, onClick = { folderMenu = false; deleteFolder = folder.id })
+                        }
+                    }
+                }
+                if (conversations.any { it.createdAt != null }) {
+                    TextButton(onClick = { sortCreated = !sortCreated }) { Text(if (sortCreated) "Created" else "Updated") }
+                }
+                TextButton(onClick = { selectMode = !selectMode; selected = emptySet() }) { Text(if (selectMode) "Cancel" else "Select") }
+            }
+            if (selectMode) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { selected = selected + titleMatches.map { it.id } }) { Text("Select visible") }
+                    TextButton(onClick = { confirmBulk = true }, enabled = selected.isNotEmpty() && !busy) { Text("Delete (${selected.size})", color = colors.error) }
+                }
+            }
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it.take(100) },
@@ -138,7 +189,7 @@ fun HistoryScreen(
                 shape = RoundedCornerShape(14.dp)
             )
         }
-        if (messageMatches == null || (titleMatches.isEmpty() && messageMatches.isEmpty())) {
+        if (visibleMessageMatches == null || (titleMatches.isEmpty() && visibleMessageMatches.isEmpty())) {
             Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                 Text(
                     when {
@@ -156,15 +207,15 @@ fun HistoryScreen(
                 contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (messageMatches.isNotEmpty()) {
+                if (visibleMessageMatches.isNotEmpty()) {
                     item(key = "messages-heading") { HistoryHeading("Messages") }
-                    items(messageMatches.take(MESSAGE_RESULT_LIMIT), key = { "message:" + it.messageId }) { match ->
+                    items(visibleMessageMatches.take(MESSAGE_RESULT_LIMIT), key = { "message:" + it.messageId }) { match ->
                         MessageResult(match, query) {
                             focus.clearFocus()
                             onOpenMessage(match.conversationId, match.messageId)
                         }
                     }
-                    if (messageMatches.size > MESSAGE_RESULT_LIMIT) {
+                    if (visibleMessageMatches.size > MESSAGE_RESULT_LIMIT) {
                         item(key = "message-limit") {
                             Text(
                                 "Showing the first $MESSAGE_RESULT_LIMIT messages. Refine your search for more.",
@@ -183,9 +234,12 @@ fun HistoryScreen(
                         active = chat.id == activeId,
                         busy = busy,
                         onOpen = {
-                            focus.clearFocus()
-                            onOpen(chat.id)
+                            if (selectMode) selected = if (chat.id in selected) selected - chat.id else selected + chat.id
+                            else { focus.clearFocus(); onOpen(chat.id) }
                         },
+                        selected = selectMode && chat.id in selected,
+                        selectMode = selectMode,
+                        onMove = { moveChat = chat.id },
                         onPinToggle = { onSetPinned(chat.id, !chat.pinned) },
                         onRename = { renameId = chat.id },
                         onDelete = { deleteId = chat.id }
@@ -193,6 +247,44 @@ fun HistoryScreen(
                 }
             }
         }
+    }
+
+    if (folderEdit != null) {
+        val original = folderState.folders.firstOrNull { it.id == folderEdit }
+        var name by rememberSaveable(folderEdit) { mutableStateOf(original?.name ?: "") }
+        AlertDialog(onDismissRequest = { folderEdit = null }, title = { Text(if (original == null) "Create folder" else "Rename folder") },
+            text = { OutlinedTextField(value = name, onValueChange = { name = it.take(100) }, label = { Text("Folder name") }, singleLine = true) },
+            confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = {
+                val folder = original?.copy(name = name.trim()) ?: ChatFolders.newFolder(name)
+                saveFolders(folderState.copy(folders = if (original == null) folderState.folders + folder else folderState.folders.map { if (it.id == folder.id) folder else it }))
+                folderEdit = null
+            }) { Text("Save") } }, dismissButton = { TextButton(onClick = { folderEdit = null }) { Text("Cancel") } })
+    }
+    folderState.folders.firstOrNull { it.id == deleteFolder }?.let { folder ->
+        AlertDialog(onDismissRequest = { deleteFolder = null }, title = { Text("Delete folder?") },
+            text = { Text("Chats in ${folder.name} will remain in All chats.") },
+            confirmButton = { TextButton(onClick = {
+                saveFolders(folderState.copy(folders = folderState.folders.filterNot { it.id == folder.id }, assignments = folderState.assignments.filterValues { it != folder.id }))
+                if (folderFilter == folder.id) folderFilter = null
+                deleteFolder = null
+            }) { Text("Delete", color = colors.error) } }, dismissButton = { TextButton(onClick = { deleteFolder = null }) { Text("Cancel") } })
+    }
+    moveChat?.let { chatId ->
+        AlertDialog(onDismissRequest = { moveChat = null }, title = { Text("Move chat") }, text = {
+            Column {
+                TextButton(onClick = { saveFolders(folderState.copy(assignments = folderState.assignments - chatId)); moveChat = null }) { Text("No folder") }
+                folderState.folders.forEach { folder ->
+                    TextButton(onClick = { saveFolders(folderState.copy(assignments = folderState.assignments + (chatId to folder.id))); moveChat = null }) { Text(folder.name) }
+                }
+                if (folderState.folders.isEmpty()) Text("Create a folder first.")
+            }
+        }, confirmButton = {}, dismissButton = { TextButton(onClick = { moveChat = null }) { Text("Cancel") } })
+    }
+    if (confirmBulk) {
+        AlertDialog(onDismissRequest = { confirmBulk = false }, title = { Text("Delete ${selected.size} chats?") },
+            text = { Text("The selected chats and their messages will be deleted from this device.") },
+            confirmButton = { TextButton(enabled = !busy && selected.isNotEmpty(), onClick = { onDeleteMany(selected); selected = emptySet(); selectMode = false; confirmBulk = false }) { Text("Delete", color = colors.error) } },
+            dismissButton = { TextButton(onClick = { confirmBulk = false }) { Text("Cancel") } })
     }
 
     conversations.firstOrNull { it.id == renameId }?.let { chat ->
@@ -289,6 +381,9 @@ private fun HistoryRow(
     active: Boolean,
     busy: Boolean,
     onOpen: () -> Unit,
+    selected: Boolean,
+    selectMode: Boolean,
+    onMove: () -> Unit,
     onPinToggle: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit
@@ -305,6 +400,7 @@ private fun HistoryRow(
             Modifier.fillMaxWidth().heightIn(min = 70.dp).padding(start = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (selectMode) Checkbox(checked = selected, onCheckedChange = { onOpen() })
             Box(
                 Modifier.size(37.dp).background(
                     if (active) colors.surface else colors.surfaceVariant, RoundedCornerShape(11.dp)
@@ -330,7 +426,7 @@ private fun HistoryRow(
                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant
                 )
             }
-            Box {
+            if (!selectMode) Box {
                 GlyphButton(GlyphShape.MORE, "Chat options", { menu = true })
                 DropdownMenu(menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(
@@ -338,6 +434,7 @@ private fun HistoryRow(
                         leadingIcon = { Glyph(GlyphShape.PIN, colors.onSurfaceVariant, 18.dp) },
                         onClick = { menu = false; onPinToggle() }
                     )
+                    DropdownMenuItem(text = { Text("Move to folder") }, onClick = { menu = false; onMove() })
                     DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; onRename() })
                     DropdownMenuItem(
                         text = { Text("Delete", color = colors.error) },

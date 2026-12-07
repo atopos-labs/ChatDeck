@@ -32,7 +32,7 @@ import java.util.Date
 
 /** Optional metadata may be supplied by callers when it becomes available. */
 data class ExportMessage(val id: String, val role: String, val text: String, val timestamp: Long? = null, val reasoning: String? = null)
-fun Message.toExportMessage() = ExportMessage(id, role.name.lowercase().replaceFirstChar { it.uppercase() }, text)
+fun Message.toExportMessage() = ExportMessage(id, role.name.lowercase().replaceFirstChar { it.uppercase() }, text, createdAt)
 
 private enum class ExportFormat(val mime: String, val extension: String) { MARKDOWN("text/markdown", "md"), IMAGE("image/png", "png") }
 private data class ExportRequest(val title: String, val messages: List<ExportMessage>, val timestamps: Boolean, val reasoning: Boolean, val format: ExportFormat)
