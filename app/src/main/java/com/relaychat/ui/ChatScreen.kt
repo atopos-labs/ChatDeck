@@ -119,9 +119,12 @@ fun ChatScreen(
     val messageChatId = messages.firstOrNull()?.conversationId
     var editingId by rememberSaveable(messageChatId) { mutableStateOf<String?>(null) }
     var deletingId by rememberSaveable(messageChatId) { mutableStateOf<String?>(null) }
+    var exportOpen by rememberSaveable(messageChatId) { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
-        ChatHeader(title != null, busy, onHistory, onNewChat)
+        ChatHeader(title != null, busy, onHistory, onNewChat, onExport =
+            if (!busy && !loadingChat && messages.isNotEmpty()) ({ exportOpen = true }) else null
+        )
         ModelControl(model, !busy && !loadingChat) {
             focus.clearFocus()
             onPickModel()
@@ -168,6 +171,9 @@ fun ChatScreen(
             onSend = { focus.clearFocus(); onSend() },
             onStop = onStop
         )
+    }
+    if (exportOpen && !loadingChat && messages.isNotEmpty()) {
+        ChatExportDialog(title ?: "Chat", messages.map { it.toExportMessage() }) { exportOpen = false }
     }
     messages.firstOrNull { it.id == editingId }?.let { message ->
         EditPromptDialog(message, busy, onDismiss = { editingId = null }) { value ->
@@ -223,7 +229,13 @@ private fun EditPromptDialog(message: Message, busy: Boolean, onDismiss: () -> U
 }
 
 @Composable
-private fun ChatHeader(hasChat: Boolean, busy: Boolean, onHistory: () -> Unit, onNewChat: () -> Unit) {
+private fun ChatHeader(
+    hasChat: Boolean,
+    busy: Boolean,
+    onHistory: () -> Unit,
+    onNewChat: () -> Unit,
+    onExport: (() -> Unit)?
+) {
     val colors = MaterialTheme.colorScheme
     val outlined = ButtonDefaults.outlinedButtonColors(containerColor = colors.surface, contentColor = colors.onSurface)
     Column {
@@ -235,6 +247,9 @@ private fun ChatHeader(hasChat: Boolean, busy: Boolean, onHistory: () -> Unit, o
             if (hasChat) {
                 TextButton(onClick = onHistory, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 5.dp)) {
                     ActionLabel(GlyphShape.BACK, "Chats")
+                }
+                if (onExport != null) {
+                    TextButton(onClick = onExport, modifier = Modifier.heightIn(min = 48.dp)) { Text("Export") }
                 }
                 OutlinedButton(
                     onClick = onNewChat, enabled = !busy,
