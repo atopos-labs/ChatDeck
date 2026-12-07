@@ -152,6 +152,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     fun openChat(id: String) = select(id)
 
+    fun searchMessages(term: String, limit: Int) = dao.observeMessageSearch(term, limit)
+
     fun newChat() {
         select(null)
         draft = ""

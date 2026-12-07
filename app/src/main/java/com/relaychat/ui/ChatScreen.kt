@@ -15,6 +15,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,6 +54,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,6 +91,7 @@ fun ChatScreen(
     title: String?,
     loadingChat: Boolean,
     messages: List<Message>,
+    searchTargetMessageId: String?,
     liveReply: LiveReply?,
     draft: String,
     busy: Boolean,
@@ -138,7 +141,7 @@ fun ChatScreen(
                     focus.clearFocus()
                     onPrompt(it)
                 }
-                else -> ConversationThread(title, messages, liveReply, busy, onRetry, onBranch)
+                else -> ConversationThread(title, messages, searchTargetMessageId, liveReply, busy, onRetry, onBranch)
             }
         }
         Composer(
@@ -367,22 +370,36 @@ private fun Composer(
 private fun ConversationThread(
     title: String?,
     messages: List<Message>,
+    searchTargetMessageId: String?,
     liveReply: LiveReply?,
     busy: Boolean,
     onRetry: () -> Unit,
     onBranch: (Message) -> Unit
 ) {
-    val list = rememberLazyListState()
+    val targetIndex = remember(messages, searchTargetMessageId) {
+        if (searchTargetMessageId == null) -1 else messages.indexOfFirst { it.id == searchTargetMessageId }
+    }
+    val titleItems = if (title == null) 0 else 1
+    val list = rememberLazyListState(initialFirstVisibleItemIndex = if (targetIndex < 0) 0 else targetIndex + titleItems)
     val dragged by list.interactionSource.collectIsDraggedAsState()
-    var follow by remember(messages.first().conversationId) { mutableStateOf(true) }
+    val chatId = messages.first().conversationId
+    val lastMessageId = messages.last().id
+    val outline = MaterialTheme.colorScheme.outline
+    var follow by rememberSaveable(chatId) { mutableStateOf(targetIndex < 0) }
+    var previousLastMessageId by remember(chatId) { mutableStateOf(lastMessageId) }
 
     LaunchedEffect(dragged, list.canScrollForward) {
         if (dragged) follow = false
-        else if (!list.canScrollForward) follow = true
+        else if (list.layoutInfo.totalItemsCount > 0 && !list.canScrollForward) follow = true
     }
-    LaunchedEffect(messages.last().id) { follow = true }
-    LaunchedEffect(messages.last().id, liveReply?.text?.length, follow, messages.last().status, title) {
-        if (follow && !dragged) list.scrollToItem(messages.size + if (title == null) 0 else 1)
+    LaunchedEffect(lastMessageId) {
+        if (previousLastMessageId != lastMessageId) {
+            previousLastMessageId = lastMessageId
+            follow = true
+        }
+    }
+    LaunchedEffect(lastMessageId, liveReply?.text?.length, follow, messages.last().status, titleItems) {
+        if (follow && !dragged) list.scrollToItem(messages.size + titleItems)
     }
 
     LazyColumn(
@@ -398,7 +415,12 @@ private fun ConversationThread(
         }
         itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
             val live = liveReply?.takeIf { it.messageId == message.id && message.status == MessageStatus.STREAMING }
-            MessageItem(message, live?.text ?: message.text, !busy, index == messages.lastIndex, onRetry, onBranch)
+            val highlight = if (message.id == searchTargetMessageId) {
+                Modifier.border(1.dp, outline, RoundedCornerShape(13.dp)).padding(8.dp)
+            } else Modifier
+            Box(highlight) {
+                MessageItem(message, live?.text ?: message.text, !busy, index == messages.lastIndex, onRetry, onBranch)
+            }
         }
         item { Spacer(Modifier.height(2.dp)) }
     }

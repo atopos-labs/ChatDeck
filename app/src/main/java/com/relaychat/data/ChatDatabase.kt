@@ -46,6 +46,16 @@ data class Message(
     val error: String? = null
 )
 
+data class MessageSearchHit(
+    val messageId: String,
+    val conversationId: String,
+    val title: String,
+    val role: Role,
+    val snippet: String,
+    val clippedBefore: Boolean,
+    val clippedAfter: Boolean
+)
+
 @Dao
 interface ChatDao {
     @Query("SELECT * FROM Conversation ORDER BY updatedAt DESC, id")
@@ -53,6 +63,23 @@ interface ChatDao {
 
     @Query("SELECT * FROM Message WHERE conversationId = :chatId ORDER BY position")
     fun observeMessages(chatId: String): Flow<List<Message>>
+
+    @Query("""
+        SELECT messageId, conversationId, title, role,
+               substr(body, max(1, hit - 32), min(32, hit - 1) + length(:term) + 48) AS snippet,
+               hit > 33 AS clippedBefore,
+               hit + length(:term) + 48 <= length(body) AS clippedAfter
+        FROM (
+            SELECT m.id AS messageId, m.conversationId, c.title, m.role, m.text AS body,
+                   c.updatedAt AS chatUpdatedAt, m.position,
+                   instr(lower(m.text), lower(:term)) AS hit
+            FROM Message m JOIN Conversation c ON c.id = m.conversationId
+        )
+        WHERE :term <> '' AND hit > 0
+        ORDER BY chatUpdatedAt DESC, conversationId, position DESC
+        LIMIT :limit
+    """)
+    fun observeMessageSearch(term: String, limit: Int): Flow<List<MessageSearchHit>>
 
     @Query("SELECT * FROM Message WHERE conversationId = :chatId ORDER BY position")
     suspend fun messages(chatId: String): List<Message>

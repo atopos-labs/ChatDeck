@@ -67,6 +67,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode) {
     var screen by rememberSaveable { mutableStateOf(Screen.CHAT) }
     var keysFrom by rememberSaveable { mutableStateOf(Screen.CHAT) }
     var branchMessageId by rememberSaveable { mutableStateOf<String?>(null) }
+    var searchTargetMessageId by rememberSaveable { mutableStateOf<String?>(null) }
     var appearanceOpen by rememberSaveable { mutableStateOf(false) }
     val pageState = rememberSaveableStateHolder()
     val snackbars = remember { SnackbarHostState() }
@@ -92,6 +93,17 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode) {
         if (screen == Screen.MODEL_PICKER) branchMessageId = null
         screen = if (screen == Screen.API_KEYS) keysFrom else Screen.CHAT
     }
+    val openChat: (String, String?) -> Unit = { chatId, messageId ->
+        searchTargetMessageId = messageId
+        viewModel.openChat(chatId)
+        screen = Screen.CHAT
+    }
+    val newChat = {
+        searchTargetMessageId = null
+        pageState.removeState(Screen.HISTORY.name)
+        viewModel.newChat()
+        screen = Screen.CHAT
+    }
     BackHandler(screen != Screen.CHAT, closePage)
 
     Surface(Modifier.fillMaxSize(), color = colors.background) {
@@ -103,6 +115,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode) {
                         title = chat?.title,
                         loadingChat = !viewModel.ready || (selectedId != null && transcript.chatId != selectedId),
                         messages = if (transcript.chatId == selectedId) transcript.messages else emptyList(),
+                        searchTargetMessageId = searchTargetMessageId,
                         liveReply = viewModel.liveReply,
                         draft = viewModel.draft,
                         busy = viewModel.busy,
@@ -113,24 +126,28 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode) {
                         onStop = viewModel::stop,
                         onRetry = viewModel::retry,
                         onPrompt = { viewModel.updateDraft(it); viewModel.send() },
-                        onNewChat = viewModel::newChat,
+                        onNewChat = newChat,
                         onHistory = { screen = Screen.HISTORY },
                         onSettings = openKeys,
                         onPickModel = { openPicker(null) },
                         onBranch = { openPicker(it.id) }
                     )
-                    Screen.HISTORY -> HistoryScreen(
-                        conversations = conversations,
-                        activeId = selectedId,
-                        busy = viewModel.busy,
-                        onBack = closePage,
-                        onSettings = openKeys,
-                        onAppearance = { appearanceOpen = true },
-                        onNewChat = { viewModel.newChat(); screen = Screen.CHAT },
-                        onOpen = { viewModel.openChat(it); screen = Screen.CHAT },
-                        onRename = viewModel::rename,
-                        onDelete = viewModel::delete
-                    )
+                    Screen.HISTORY -> pageState.SaveableStateProvider(Screen.HISTORY.name) {
+                        HistoryScreen(
+                            conversations = conversations,
+                            activeId = selectedId,
+                            busy = viewModel.busy,
+                            searchMessages = viewModel::searchMessages,
+                            onBack = closePage,
+                            onSettings = openKeys,
+                            onAppearance = { appearanceOpen = true },
+                            onNewChat = newChat,
+                            onOpen = { openChat(it, null) },
+                            onOpenMessage = { chatId, messageId -> openChat(chatId, messageId) },
+                            onRename = viewModel::rename,
+                            onDelete = viewModel::delete
+                        )
+                    }
                     Screen.API_KEYS -> SettingsScreen(viewModel, closePage)
                     Screen.MODEL_PICKER -> pageState.SaveableStateProvider(Screen.MODEL_PICKER.name) {
                         ModelPicker(
@@ -144,7 +161,10 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode) {
                                 val id = selectedId
                                 closePage()
                                 if (source == null) viewModel.selectModel(choice)
-                                else if (id != null) viewModel.branch(id, source, choice)
+                                else if (id != null) {
+                                    searchTargetMessageId = null
+                                    viewModel.branch(id, source, choice)
+                                }
                             }
                         )
                     }

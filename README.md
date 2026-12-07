@@ -19,6 +19,7 @@ The provider preset supplies the API endpoint. Qwen uses Alibaba Model Studio’
 4. Tap the model name, select a model, then tap **Use model**. Use **Enter model ID** for a model missing from the list. API requests are billed according to your provider account.
 5. Tap **Try another model** under a reply to answer the same prompt in a separate chat. The branch icon next to a prompt opens the same picker.
 6. Open **Chats → Appearance** to choose Light, Dark, or System. System follows Android’s theme setting.
+7. Use **Search chats and messages** in **Chats**. Tap a message snippet to jump to that message.
 
 Install over USB or onto a running emulator with this command.
 

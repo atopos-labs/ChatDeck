@@ -31,34 +31,67 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.relaychat.data.Conversation
+import com.relaychat.data.MessageSearchHit
+import com.relaychat.data.Role
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+
+private const val MESSAGE_RESULT_LIMIT = 100
+private val snippetWhitespace = Regex("\\s+")
 
 @Composable
 fun HistoryScreen(
     conversations: List<Conversation>,
     activeId: String?,
     busy: Boolean,
+    searchMessages: (String, Int) -> Flow<List<MessageSearchHit>>,
     onBack: () -> Unit,
     onSettings: () -> Unit,
     onAppearance: () -> Unit,
     onNewChat: () -> Unit,
     onOpen: (String) -> Unit,
+    onOpenMessage: (String, String) -> Unit,
     onRename: (String, String) -> Unit,
     onDelete: (String) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val focus = LocalFocusManager.current
     var search by rememberSaveable { mutableStateOf("") }
     var renameId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
-    val results = conversations.filter { it.title.contains(search.trim(), ignoreCase = true) }
+    val query = search.trim()
+    val titleMatches = if (query.isEmpty()) conversations else conversations.filter {
+        it.title.contains(query, ignoreCase = true)
+    }
+    val messageMatches: List<MessageSearchHit>? = if (query.isEmpty()) emptyList() else key(query) {
+        val matches = remember(searchMessages) {
+            flow<List<MessageSearchHit>?> {
+                delay(180)
+                emitAll(searchMessages(query, MESSAGE_RESULT_LIMIT + 1))
+            }
+        }
+        matches.collectAsStateWithLifecycle(initialValue = null).value
+    }
 
     Column(Modifier.fillMaxSize()) {
         PageHeader("Chats", onBack) {
@@ -94,7 +127,7 @@ fun HistoryScreen(
                 value = search,
                 onValueChange = { search = it.take(100) },
                 modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-                label = { Text("Search chats") },
+                label = { Text("Search chats and messages") },
                 singleLine = true,
                 leadingIcon = { Glyph(GlyphShape.SEARCH, colors.onSurfaceVariant) },
                 trailingIcon = if (search.isNotEmpty()) {
@@ -103,10 +136,14 @@ fun HistoryScreen(
                 shape = RoundedCornerShape(14.dp)
             )
         }
-        if (results.isEmpty()) {
+        if (messageMatches == null || (titleMatches.isEmpty() && messageMatches.isEmpty())) {
             Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                 Text(
-                    if (search.isBlank()) "Your conversations will appear here." else "No chats match your search.",
+                    when {
+                        query.isEmpty() -> "Your conversations will appear here."
+                        messageMatches == null -> "Searching chats…"
+                        else -> "No matching chats or messages."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.onSurfaceVariant
                 )
@@ -117,8 +154,32 @@ fun HistoryScreen(
                 contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(results, key = { it.id }) { chat ->
-                    HistoryRow(chat, chat.id == activeId, busy, { onOpen(chat.id) }, {
+                if (messageMatches.isNotEmpty()) {
+                    item(key = "messages-heading") { HistoryHeading("Messages") }
+                    items(messageMatches.take(MESSAGE_RESULT_LIMIT), key = { "message:" + it.messageId }) { match ->
+                        MessageResult(match, query) {
+                            focus.clearFocus()
+                            onOpenMessage(match.conversationId, match.messageId)
+                        }
+                    }
+                    if (messageMatches.size > MESSAGE_RESULT_LIMIT) {
+                        item(key = "message-limit") {
+                            Text(
+                                "Showing the first $MESSAGE_RESULT_LIMIT messages. Refine your search for more.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                if (query.isNotEmpty() && titleMatches.isNotEmpty()) {
+                    item(key = "titles-heading") { HistoryHeading("Chat titles") }
+                }
+                items(titleMatches, key = { it.id }) { chat ->
+                    HistoryRow(chat, chat.id == activeId, busy, {
+                        focus.clearFocus()
+                        onOpen(chat.id)
+                    }, {
                         renameId = chat.id
                     }, { deleteId = chat.id })
                 }
@@ -161,6 +222,56 @@ fun HistoryScreen(
             },
             dismissButton = { TextButton(onClick = { deleteId = null }) { Text("Cancel") } }
         )
+    }
+}
+
+@Composable
+private fun HistoryHeading(title: String) {
+    Text(
+        title, Modifier.padding(top = 4.dp).semantics { heading() },
+        style = MaterialTheme.typography.titleMedium
+    )
+}
+
+@Composable
+private fun MessageResult(match: MessageSearchHit, query: String, onOpen: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val snippet = buildAnnotatedString {
+        if (match.clippedBefore) append("…")
+        val start = match.snippet.indexOf(query, ignoreCase = true)
+        if (start < 0) {
+            append(snippetWhitespace.replace(match.snippet, " "))
+        } else {
+            val end = start + query.length
+            append(snippetWhitespace.replace(match.snippet.substring(0, start), " "))
+            withStyle(SpanStyle(background = colors.primaryContainer, color = colors.onPrimaryContainer, fontWeight = FontWeight.Bold)) {
+                append(snippetWhitespace.replace(match.snippet.substring(start, end), " "))
+            }
+            append(snippetWhitespace.replace(match.snippet.substring(end), " "))
+        }
+        if (match.clippedAfter) append("…")
+    }
+    Surface(
+        onClick = onOpen,
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.outline),
+        shape = RoundedCornerShape(13.dp)
+    ) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 70.dp).padding(horizontal = 12.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(match.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    if (match.role == Role.USER) "You" else "ChatDeck",
+                    style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant
+                )
+                Text(snippet, maxLines = 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+            }
+            Glyph(GlyphShape.RIGHT, colors.onSurfaceVariant, 17.dp)
+        }
     }
 }
 
