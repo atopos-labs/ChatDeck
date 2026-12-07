@@ -35,6 +35,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -44,6 +45,7 @@ import com.relaychat.R
 import com.relaychat.data.ChatModel
 import com.relaychat.data.ChatProtocol
 import com.relaychat.data.Provider
+import com.relaychat.data.ModelFavorites
 
 @Composable
 fun ModelPicker(
@@ -62,14 +64,24 @@ fun ModelPicker(
     var search by rememberSaveable(provider) { mutableStateOf("") }
     var custom by rememberSaveable(provider) { mutableStateOf(false) }
     var choiceId by rememberSaveable(provider) { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val favoritesStore = remember { ModelFavorites(context) }
+    var favoriteIds by remember(provider) { mutableStateOf(favoritesStore.load(provider.name)) }
+    fun updateFavorites(ids: List<String>) {
+        favoriteIds = ids
+        favoritesStore.save(provider.name, ids)
+    }
     val connected = provider in viewModel.configured
     val loading = provider in viewModel.loadingModels
     val modelError = viewModel.modelErrors[provider]
     val catalog = viewModel.models[provider].orEmpty()
     val query = search.trim()
-    val models = catalog.filter {
-        it.label.contains(query, ignoreCase = true) || it.id.contains(query, ignoreCase = true)
-    }.sortedByDescending { provider.offersUncensoredModels && it.isUncensoredVariant }
+    val terms = query.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val models = catalog.filter { model ->
+        terms.all { term -> model.label.contains(term, ignoreCase = true) || model.id.contains(term, ignoreCase = true) }
+    }.sortedWith(compareBy<ChatModel> { favoriteIds.indexOf(it.id).let { index -> if (index < 0) Int.MAX_VALUE else index } }
+        .thenByDescending { provider.offersUncensoredModels && it.isUncensoredVariant })
+    val visibleFavorites = models.map { it.id }.filter { it in favoriteIds }
     val choice = when {
         !connected -> null
         choiceId != null -> catalog.firstOrNull { it.id == choiceId }
@@ -114,6 +126,9 @@ fun ModelPicker(
                             shape = RoundedCornerShape(11.dp)
                         )
                     }
+                    item("refresh") {
+                        TextButton(onClick = { viewModel.refreshModels(provider) }, enabled = !loading) { Text("Refresh models") }
+                    }
                     if (loading) {
                         item("loading") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -140,7 +155,27 @@ fun ModelPicker(
                     if (models.isNotEmpty()) {
                         item("available") { Text("Available models", style = MaterialTheme.typography.titleMedium) }
                         items(models, key = { "model:" + it.id }) { model ->
-                            ModelRow(model, model.id == choice?.id) { choiceId = model.id }
+                            val favoriteIndex = favoriteIds.indexOf(model.id)
+                            val visibleIndex = visibleFavorites.indexOf(model.id)
+                            ModelRow(
+                                model, model.id == choice?.id, favoriteIndex >= 0,
+                                canMoveUp = visibleIndex > 0,
+                                canMoveDown = visibleIndex >= 0 && visibleIndex < visibleFavorites.lastIndex,
+                                onFavorite = {
+                                    updateFavorites(if (favoriteIndex >= 0) favoriteIds - model.id else favoriteIds + model.id)
+                                },
+                                onMove = { offset ->
+                                    val next = favoriteIds.toMutableList()
+                                    val neighbor = visibleFavorites.getOrNull(visibleIndex + offset)
+                                    val target = next.indexOf(neighbor)
+                                    if (favoriteIndex in next.indices && target in next.indices) {
+                                        next[favoriteIndex] = next[target]
+                                        next[target] = model.id
+                                        updateFavorites(next)
+                                    }
+                                },
+                                onClick = { choiceId = model.id }
+                            )
                         }
                     }
                     item("custom") {
@@ -228,7 +263,10 @@ private fun ProviderMenu(
 }
 
 @Composable
-private fun ModelRow(model: ChatModel, isSelected: Boolean, onClick: () -> Unit) {
+private fun ModelRow(
+    model: ChatModel, isSelected: Boolean, favorite: Boolean, canMoveUp: Boolean, canMoveDown: Boolean,
+    onFavorite: () -> Unit, onMove: (Int) -> Unit, onClick: () -> Unit
+) {
     val colors = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
@@ -251,9 +289,15 @@ private fun ModelRow(model: ChatModel, isSelected: Boolean, onClick: () -> Unit)
                     )
                 }
             }
-            if (isSelected) {
-                Glyph(GlyphShape.CHECK, colors.primary, 17.dp)
-                Text("Selected", style = MaterialTheme.typography.labelMedium, color = colors.primary)
+            Column(horizontalAlignment = Alignment.End) {
+                TextButton(onClick = onFavorite) { Text(if (favorite) "Unfavorite" else "Favorite") }
+                if (favorite) {
+                    Row {
+                        TextButton(onClick = { onMove(-1) }, enabled = canMoveUp) { Text("Up") }
+                        TextButton(onClick = { onMove(1) }, enabled = canMoveDown) { Text("Down") }
+                    }
+                }
+                if (isSelected) Text("Selected", style = MaterialTheme.typography.labelMedium, color = colors.primary)
             }
         }
     }
