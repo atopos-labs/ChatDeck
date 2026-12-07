@@ -1,7 +1,7 @@
 package com.relaychat.network
 
 import com.relaychat.data.ChatProtocol
-import com.relaychat.data.Provider
+import com.relaychat.data.ProviderProfile
 import okio.BufferedSource
 import org.json.JSONArray
 import org.json.JSONObject
@@ -35,7 +35,7 @@ internal fun readEvents(source: BufferedSource, consume: (ServerEvent) -> Boolea
     dispatch()
 }
 
-internal class StreamEvents(private val provider: Provider) {
+internal class StreamEvents(private val provider: ProviderProfile) {
     var finished: Boolean = false
         private set
     private var emittedText = false

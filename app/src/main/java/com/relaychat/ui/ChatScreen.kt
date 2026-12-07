@@ -142,9 +142,13 @@ fun ChatScreen(
                 shape = RoundedCornerShape(11.dp)
             ) {
                 Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp)) {
-                    Text("Add an API key for " + model.provider.label + " to use this model.", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        if (model.provider.enabled) "Add an API key for ${model.provider.label} to use this model."
+                        else "Enable ${model.provider.label} in Settings to use this model.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
                     TextButton(onClick = onSettings, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text("Open API keys")
+                        Text("Open provider settings")
                     }
                 }
             }

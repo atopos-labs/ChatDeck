@@ -3,8 +3,12 @@ package com.relaychat.network
 import com.relaychat.data.ChatModel
 import com.relaychat.data.ChatProtocol
 import com.relaychat.data.ChatTurn
+import com.relaychat.data.CustomProvider
 import com.relaychat.data.Provider
+import com.relaychat.data.ProviderProfile
 import com.relaychat.data.Role
+import com.relaychat.data.normalizeModelId
+import com.relaychat.data.requestFields
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.Flow
@@ -29,37 +33,51 @@ import kotlin.coroutines.resumeWithException
 
 class ChatFailure(message: String, val statusCode: Int? = null) : IOException(message)
 
+class ChatRequestOptions internal constructor(
+    internal val headers: Map<String, String> = emptyMap(),
+    internal val body: String = ""
+)
+
 class ChatApi(
-    private val client: OkHttpClient = OkHttpClient.Builder()
+    client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
-        .followRedirects(false)
-        .followSslRedirects(false)
         .retryOnConnectionFailure(false)
         .build(),
     private val endpoints: Map<Provider, HttpUrl> = Provider.entries.mapNotNull { provider ->
         provider.baseUrl?.let { provider to it.toHttpUrl() }
     }.toMap()
 ) {
-    suspend fun connect(provider: Provider, key: String): List<ChatModel> {
-        if (provider == Provider.OPENROUTER) {
-            // OpenRouter's public model catalog also responds without a valid key.
-            val keyUrl = url(provider).addPathSegment("key").build()
-            readJson(provider, request(provider, key, keyUrl).build())
-        }
-        return listModels(provider, key)
+    private val client = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+
+    suspend fun connect(provider: Provider, key: String, options: ChatRequestOptions? = null): List<ChatModel> {
+        checkKey(provider, key, options)
+        return listModels(provider, key, options)
     }
 
-    suspend fun listModels(provider: Provider, key: String): List<ChatModel> {
+    suspend fun testConnection(provider: ProviderProfile, key: String?, options: ChatRequestOptions? = null) {
+        checkKey(provider, key, options)
+        readModelPage(provider, key, options, null)
+    }
+
+    private suspend fun checkKey(provider: ProviderProfile, key: String?, options: ChatRequestOptions?) {
+        if (provider == Provider.OPENROUTER) {
+            // OpenRouter's public model catalog also responds without a valid key.
+            val keyUrl = url(Provider.OPENROUTER).addPathSegment("key").build()
+            readJson(provider, request(provider, key, keyUrl, options).build())
+        }
+    }
+
+    suspend fun listModels(provider: ProviderProfile, key: String?, options: ChatRequestOptions? = null): List<ChatModel> {
         try {
-            return fetchModels(provider, key)
+            return fetchModels(provider, key, options)
         } catch (failure: ChatFailure) {
             if (provider.fallbackModelIds.isEmpty() || failure.statusCode !in setOf(404, 405, 501)) throw failure
             return provider.fallbackModelIds.map { ChatModel(provider, it, it) }
         }
     }
 
-    private suspend fun fetchModels(provider: Provider, key: String): List<ChatModel> {
+    private suspend fun fetchModels(provider: ProviderProfile, key: String?, options: ChatRequestOptions?): List<ChatModel> {
         val labelFields = when (provider.protocol) {
             ChatProtocol.GEMINI -> listOf("displayName")
             ChatProtocol.CHAT_COMPLETIONS -> listOf("display_name", "name", "title", "displayName")
@@ -69,75 +87,96 @@ class ChatApi(
         val seenPages = mutableSetOf<String>()
         var nextPage: String? = null
         do {
-            val url = url(provider).addPathSegment("models").apply {
-                when (provider) {
-                    Provider.COHERE -> {
-                        // Cohere lists models under its native API, on the same host as its compatibility API.
-                        encodedPath("/v1/models")
-                        addQueryParameter("endpoint", "chat")
-                        addQueryParameter("page_size", "100")
-                        nextPage?.let { addQueryParameter("page_token", it) }
-                    }
-                    Provider.ANTHROPIC -> {
-                        addQueryParameter("limit", "100")
-                        nextPage?.let { addQueryParameter("after_id", it) }
-                    }
-                    Provider.GEMINI -> {
-                        addQueryParameter("pageSize", "100")
-                        nextPage?.let { addQueryParameter("pageToken", it) }
-                    }
-                    Provider.VENICE -> addQueryParameter("type", "text")
-                    Provider.FEATHERLESS -> {
-                        addQueryParameter("training", "uncensored")
-                        addQueryParameter("available_on_current_plan", "true")
-                        addQueryParameter("sort", "-popularity")
-                        addQueryParameter("per_page", "100")
-                    }
-                    else -> Unit
-                }
-            }.build()
-            val page = readJson(provider, request(provider, key, url).build())
-            val items = page.optJSONArray("data") ?: page.optJSONArray("models")
-                ?: throw ChatFailure("${provider.label} didn’t return a model list.")
+            val (page, items) = readModelPage(provider, key, options, nextPage)
             for (index in 0 until items.length()) {
                 val item = items.optJSONObject(index) ?: continue
-                val idField = if (provider == Provider.GEMINI || provider == Provider.COHERE) "name" else "id"
+                val gemini = provider.protocol == ChatProtocol.GEMINI
+                val idField = if (gemini || provider == Provider.COHERE) "name" else "id"
                 val rawId = item.opt(idField) as? String ?: continue
-                val id = if (provider == Provider.GEMINI) rawId.removePrefix("models/") else rawId
+                val id = when {
+                    provider is CustomProvider -> provider.normalizeModelId(rawId) ?: continue
+                    gemini -> rawId.removePrefix("models/")
+                    else -> rawId
+                }
                 if (!supportsChat(provider, item, id)) continue
                 val label = labelFields.firstNotNullOfOrNull { field ->
                     (item.opt(field) as? String)?.takeIf(String::isNotBlank)
                 } ?: id
                 models.add(ChatModel(provider, id, label))
             }
-            nextPage = when (provider) {
-                Provider.COHERE -> page.optString("next_page_token")
-                Provider.ANTHROPIC -> page.takeIf { it.optBoolean("has_more") }?.optString("last_id")
-                Provider.GEMINI -> page.optString("nextPageToken")
+            nextPage = when {
+                provider == Provider.COHERE -> page.optString("next_page_token")
+                provider.protocol == ChatProtocol.MESSAGES -> page.takeIf { it.optBoolean("has_more") }?.optString("last_id")
+                provider.protocol == ChatProtocol.GEMINI -> page.optString("nextPageToken")
                 else -> null
             }?.takeIf { it.isNotBlank() && seenPages.add(it) }
         } while (nextPage != null)
         return models.distinctBy { it.id }.sortedBy { it.label.lowercase() }
     }
 
-    fun stream(model: ChatModel, key: String, turns: List<ChatTurn>): Flow<String> {
+    private suspend fun readModelPage(
+        provider: ProviderProfile,
+        key: String?,
+        options: ChatRequestOptions?,
+        nextPage: String?
+    ): Pair<JSONObject, JSONArray> {
+        val url = when (provider) {
+            is CustomProvider -> provider.endpoint(provider.modelsPath).newBuilder()
+            is Provider -> url(provider).addPathSegment("models")
+        }.apply {
+            when {
+                provider == Provider.COHERE -> {
+                    // Cohere lists models under its native API, on the same host as its compatibility API.
+                    encodedPath("/v1/models")
+                    addQueryParameter("endpoint", "chat")
+                    addQueryParameter("page_size", "100")
+                    nextPage?.let { addQueryParameter("page_token", it) }
+                }
+                provider.protocol == ChatProtocol.MESSAGES -> {
+                    if (provider == Provider.ANTHROPIC) addQueryParameter("limit", "100")
+                    nextPage?.let { addQueryParameter("after_id", it) }
+                }
+                provider.protocol == ChatProtocol.GEMINI -> {
+                    if (provider == Provider.GEMINI) addQueryParameter("pageSize", "100")
+                    nextPage?.let { addQueryParameter("pageToken", it) }
+                }
+                provider == Provider.VENICE -> addQueryParameter("type", "text")
+                provider == Provider.FEATHERLESS -> {
+                    addQueryParameter("training", "uncensored")
+                    addQueryParameter("available_on_current_plan", "true")
+                    addQueryParameter("sort", "-popularity")
+                    addQueryParameter("per_page", "100")
+                }
+            }
+        }.build()
+        val page = readJson(provider, request(provider, key, url, options).build())
+        val items = page.optJSONArray("data") ?: page.optJSONArray("models")
+            ?: throw ChatFailure("${provider.label} didn’t return a model list.")
+        return page to items
+    }
+
+    fun stream(model: ChatModel, key: String?, turns: List<ChatTurn>, options: ChatRequestOptions? = null): Flow<String> {
         require(model.provider.baseUrl != null) { "Select a live model before sending a message." }
         return callbackFlow {
             val provider = model.provider
-            val url = url(provider).apply {
-                when (provider.protocol) {
-                    ChatProtocol.RESPONSES -> addPathSegment("responses")
-                    ChatProtocol.MESSAGES -> addPathSegment("messages")
-                    ChatProtocol.CHAT_COMPLETIONS -> addPathSegments("chat/completions")
-                    ChatProtocol.GEMINI -> addPathSegment("models")
-                        .addPathSegment("${model.id}:streamGenerateContent")
-                        .addQueryParameter("alt", "sse")
-                }
-            }.build()
+            if (!provider.enabled) throw ChatFailure("Enable ${provider.label} in Settings to send a message.")
+            val url = when (provider) {
+                is CustomProvider -> provider.endpoint(provider.chatPath, model.id)
+                is Provider -> url(provider).apply {
+                    when (provider.protocol) {
+                        ChatProtocol.RESPONSES -> addPathSegment("responses")
+                        ChatProtocol.MESSAGES -> addPathSegment("messages")
+                        ChatProtocol.CHAT_COMPLETIONS -> addPathSegments("chat/completions")
+                        ChatProtocol.GEMINI -> addPathSegment("models")
+                            .addPathSegment("${model.id}:streamGenerateContent")
+                            .addQueryParameter("alt", "sse")
+                    }
+                }.build()
+            }
             val call = client.newCall(
-                request(provider, key, url)
+                request(provider, key, url, options)
                     .header("Accept", "text/event-stream")
-                    .post(payload(model, turns).toString().toRequestBody(JSON))
+                    .post(payload(model, turns, options?.body.orEmpty()).toString().toRequestBody(JSON))
                     .build()
             )
             call.enqueue(object : Callback {
@@ -175,19 +214,30 @@ class ChatApi(
 
     private fun url(provider: Provider) = endpoints.getValue(provider).newBuilder()
 
-    private fun request(provider: Provider, key: String, url: HttpUrl): Request.Builder =
+    private fun request(
+        provider: ProviderProfile,
+        key: String?,
+        url: HttpUrl,
+        options: ChatRequestOptions? = null
+    ): Request.Builder =
         Request.Builder().url(url).apply {
+            if (provider.requiresKey && key.isNullOrEmpty()) throw ChatFailure("Add a ${provider.label} API key in Settings.")
+            if (provider is CustomProvider) {
+                require(url.isHttps && url.username.isEmpty() && url.password.isEmpty())
+            }
+            options?.headers?.forEach { (name, value) -> header(name, value) }
             when (provider.protocol) {
-                ChatProtocol.RESPONSES, ChatProtocol.CHAT_COMPLETIONS -> header("Authorization", "Bearer $key")
+                ChatProtocol.RESPONSES, ChatProtocol.CHAT_COMPLETIONS ->
+                    if (key != null) header("Authorization", "Bearer $key")
                 ChatProtocol.MESSAGES -> {
-                    header("x-api-key", key)
+                    if (key != null) header("x-api-key", key)
                     header("anthropic-version", "2023-06-01")
                 }
-                ChatProtocol.GEMINI -> header("x-goog-api-key", key)
+                ChatProtocol.GEMINI -> if (key != null) header("x-goog-api-key", key)
             }
         }
 
-    private suspend fun readJson(provider: Provider, request: Request): JSONObject = suspendCancellableCoroutine { result ->
+    private suspend fun readJson(provider: ProviderProfile, request: Request): JSONObject = suspendCancellableCoroutine { result ->
         val call = client.newCall(request)
         result.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
@@ -211,15 +261,19 @@ class ChatApi(
         })
     }
 
-    private fun supportsChat(provider: Provider, item: JSONObject, id: String): Boolean {
+    private fun supportsChat(provider: ProviderProfile, item: JSONObject, id: String): Boolean {
         if (id.isBlank()) return false
         return when (provider.protocol) {
             ChatProtocol.RESPONSES -> if (provider == Provider.OPENAI) {
                 (id.startsWith("gpt-") || id.matches(Regex("^o[0-9].*"))) && openAiNonChatModels.none { it in id }
             } else compatibleTextModel(item, id)
-            ChatProtocol.GEMINI -> item.optJSONArray("supportedGenerationMethods")?.let { methods ->
-                (0 until methods.length()).any { methods.optString(it) == "generateContent" }
-            } == true && id.startsWith("gemini-") && geminiNonChatModels.none { it in id }
+            ChatProtocol.GEMINI -> {
+                val generates = item.optJSONArray("supportedGenerationMethods")?.let { methods ->
+                    (0 until methods.length()).any { methods.optString(it) == "generateContent" }
+                }
+                if (provider is CustomProvider) generates != false && compatibleTextModel(item, id)
+                else generates == true && id.startsWith("gemini-") && geminiNonChatModels.none { it in id }
+            }
             ChatProtocol.CHAT_COMPLETIONS -> compatibleTextModel(item, id)
             ChatProtocol.MESSAGES -> true
         }
@@ -268,7 +322,7 @@ class ChatApi(
     }
 }
 
-private fun httpFailure(provider: Provider, code: Int): ChatFailure = ChatFailure(
+private fun httpFailure(provider: ProviderProfile, code: Int): ChatFailure = ChatFailure(
     when (code) {
         400, 422 -> "${provider.label} rejected the request. Try a different model or a shorter conversation."
         401, 403 -> "${provider.label} denied access. Check your API key and model permissions."
@@ -276,15 +330,19 @@ private fun httpFailure(provider: Provider, code: Int): ChatFailure = ChatFailur
         404 -> "${provider.label} couldn’t find this model. Choose another model and retry."
         413 -> "This conversation is too long for the provider. Start a new chat with a shorter prompt."
         429 -> "${provider.label} limited this request. Check your quota or billing, or try again shortly."
+        in 300..399 -> "${provider.label} redirected the request. Check the API paths in Settings."
         in 500..599 -> "${provider.label} is temporarily unavailable. Try again shortly."
         else -> "${provider.label} returned HTTP $code. You can retry."
     },
     statusCode = code
 )
 
-private fun payload(model: ChatModel, turns: List<ChatTurn>): JSONObject {
+private fun payload(model: ChatModel, turns: List<ChatTurn>, providerBody: String): JSONObject {
     val messages = JSONArray()
-    val body = JSONObject()
+    val body = requestFields(providerBody)
+    val modelFields = requestFields(model.settings.requestBody)
+    modelFields.keys().forEach { field -> body.put(field, modelFields.get(field)) }
+    val maxOutput = model.settings.maxOutputTokens
     val protocol = model.provider.protocol
     for (turn in mergeConsecutiveTurns(turns)) {
         val role = when {
@@ -304,12 +362,18 @@ private fun payload(model: ChatModel, turns: List<ChatTurn>): JSONObject {
     }
     return when (protocol) {
         ChatProtocol.RESPONSES -> body.put("model", model.id).put("input", messages)
-            .put("stream", true).put("store", false)
+            .put("stream", true).put("store", false).put("max_output_tokens", maxOutput)
         ChatProtocol.MESSAGES -> body.put("model", model.id).put("messages", messages)
-            .put("stream", true).put("max_tokens", 4096)
+            .put("stream", true).put("max_tokens", maxOutput ?: minOf(model.settings.contextTokens ?: 4096, 4096))
         ChatProtocol.CHAT_COMPLETIONS -> body.put("model", model.id).put("messages", messages).put("stream", true)
+            .put("max_tokens", maxOutput)
             .apply { if (model.provider == Provider.MINIMAX) put("reasoning_split", true) }
-        ChatProtocol.GEMINI -> body.put("contents", messages)
+        ChatProtocol.GEMINI -> body.put("contents", messages).apply {
+            if (maxOutput != null) {
+                val config = optJSONObject("generationConfig") ?: JSONObject()
+                put("generationConfig", config.put("maxOutputTokens", maxOutput))
+            }
+        }
     }
 }
 

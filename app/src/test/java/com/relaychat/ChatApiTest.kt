@@ -93,7 +93,7 @@ class ChatApiTest {
             ChatModel(Provider.NANOGPT, "vision-test", "Vision")
         )
         val endpoint = server.url("/v1/")
-        val api = ChatApi(endpoints = models.associate { it.provider to endpoint })
+        val api = ChatApi(endpoints = models.associate { it.provider as Provider to endpoint })
         val completions = listOf(
             """{"type":"response.output_text.delta","delta":"OK"}""" to """{"type":"response.completed"}""",
             """{"type":"content_block_delta","delta":{"type":"text_delta","text":"OK"}}""" to """{"type":"message_stop"}""",

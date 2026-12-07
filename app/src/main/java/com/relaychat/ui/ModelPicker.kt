@@ -43,9 +43,10 @@ import androidx.compose.ui.unit.dp
 import com.relaychat.ChatViewModel
 import com.relaychat.R
 import com.relaychat.data.ChatModel
-import com.relaychat.data.ChatProtocol
 import com.relaychat.data.Provider
 import com.relaychat.data.ModelFavorites
+import com.relaychat.data.ProviderProfile
+import com.relaychat.data.normalizeModelId
 
 @Composable
 fun ModelPicker(
@@ -57,16 +58,20 @@ fun ModelPicker(
     onSelect: (ChatModel) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    var provider by rememberSaveable {
-        val start = selected?.provider ?: liveProviders.firstOrNull { it in viewModel.configured } ?: Provider.OPENAI
-        mutableStateOf(start)
+    val providers = liveProviders + viewModel.providerSettings.customProviders
+    var providerName by rememberSaveable {
+        val start = selected?.provider ?: providers.firstOrNull { it in viewModel.configured } ?: Provider.OPENAI
+        mutableStateOf(start.name)
     }
-    var search by rememberSaveable(provider) { mutableStateOf("") }
-    var custom by rememberSaveable(provider) { mutableStateOf(false) }
-    var choiceId by rememberSaveable(provider) { mutableStateOf<String?>(null) }
+    val provider = providers.firstOrNull { it.name == providerName } ?: Provider.OPENAI
+    var search by rememberSaveable(providerName) { mutableStateOf("") }
+    var custom by rememberSaveable(providerName) { mutableStateOf(false) }
+    var choiceId by rememberSaveable(providerName) { mutableStateOf<String?>(null) }
+    var manualModelId by rememberSaveable(providerName) { mutableStateOf<String?>(null) }
+    var editingModel by remember(providerName) { mutableStateOf<ChatModel?>(null) }
     val context = LocalContext.current
     val favoritesStore = remember { ModelFavorites(context) }
-    var favoriteIds by remember(provider) { mutableStateOf(favoritesStore.load(provider.name)) }
+    var favoriteIds by remember(providerName) { mutableStateOf(favoritesStore.load(provider.name)) }
     fun updateFavorites(ids: List<String>) {
         favoriteIds = ids
         favoritesStore.save(provider.name, ids)
@@ -74,7 +79,7 @@ fun ModelPicker(
     val connected = provider in viewModel.configured
     val loading = provider in viewModel.loadingModels
     val modelError = viewModel.modelErrors[provider]
-    val catalog = viewModel.models[provider].orEmpty()
+    val catalog = viewModel.models[provider].orEmpty().map(viewModel::resolveModel)
     val query = search.trim()
     val terms = query.split(Regex("\\s+")).filter { it.isNotEmpty() }
     val models = catalog.filter { model ->
@@ -85,16 +90,21 @@ fun ModelPicker(
     val choice = when {
         !connected -> null
         choiceId != null -> catalog.firstOrNull { it.id == choiceId }
-        selected?.provider == provider -> selected
+            ?: manualModelId?.takeIf { it == choiceId }?.let { viewModel.resolveModel(ChatModel(provider, it, it)) }
+        selected?.provider?.name == provider.name -> viewModel.resolveModel(selected)
         else -> null
     }
 
-    LaunchedEffect(provider, connected) {
+    LaunchedEffect(provider, connected, viewModel.providerCatalogRevision) {
         if (connected && provider !in viewModel.models) viewModel.refreshModels(provider)
     }
 
     Column(Modifier.fillMaxSize()) {
-        PageHeader(if (branching) "Try another model" else "Choose a model", onDismiss)
+        PageHeader(if (branching) "Try another model" else "Choose a model", onDismiss) {
+            choice?.let { model ->
+                TextButton(onClick = { editingModel = model }) { Text("Model settings") }
+            }
+        }
         LazyColumn(
             Modifier.weight(1f),
             contentPadding = PaddingValues(horizontal = 18.dp, vertical = 16.dp),
@@ -108,13 +118,20 @@ fun ModelPicker(
                 )
             }
             item("provider") {
-                ProviderMenu(provider, viewModel.configured) { provider = it }
+                ProviderMenu(provider, providers, viewModel.configured) { providerName = it.name }
             }
             when {
                 !connected -> item("missingKey") {
-                    Text("Add an API key for " + provider.label + " to use its models.", color = colors.onSurfaceVariant)
+                    Text(
+                        if (provider.enabled) "Add an API key for ${provider.label} to use its models."
+                        else "Enable ${provider.label} in Settings to use its models.",
+                        color = colors.onSurfaceVariant
+                    )
                 }
                 else -> {
+                    if (choice != null && choice.id == manualModelId && catalog.none { it.id == choice.id }) {
+                        item("manualChoice") { Text(choice.label, style = MaterialTheme.typography.titleMedium) }
+                    }
                     item("search") {
                         OutlinedTextField(
                             value = search,
@@ -195,7 +212,7 @@ fun ModelPicker(
         ) {
             Text(
                 when {
-                    needsKey -> "Open API keys"
+                    needsKey -> "Open provider settings"
                     branching -> "Start branch"
                     else -> "Use model"
                 }
@@ -203,22 +220,29 @@ fun ModelPicker(
         }
     }
     if (custom) {
-        CustomModelDialog(provider, { custom = false }) { model ->
+        CustomModelDialog(provider, { custom = false }, onEdit = { model ->
             custom = false
-            onSelect(model)
+            manualModelId = model.id
+            choiceId = model.id
+            editingModel = viewModel.resolveModel(model)
+        }) { model ->
+            custom = false
+            onSelect(viewModel.resolveModel(model))
         }
     }
+    editingModel?.let { ModelSettingsDialog(viewModel, it) { editingModel = null } }
 }
 
 @Composable
 private fun ProviderMenu(
-    selected: Provider,
-    configured: Set<Provider>,
-    onSelect: (Provider) -> Unit
+    selected: ProviderProfile,
+    providers: List<ProviderProfile>,
+    configured: Set<ProviderProfile>,
+    onSelect: (ProviderProfile) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     var expanded by remember { mutableStateOf(false) }
-    val providers = liveProviders.sortedByDescending { it in configured }
+    val sortedProviders = providers.sortedByDescending { it in configured }
 
     Box(Modifier.fillMaxWidth()) {
         Surface(
@@ -242,13 +266,18 @@ private fun ProviderMenu(
             onDismissRequest = { expanded = false },
             modifier = Modifier.heightIn(max = 360.dp)
         ) {
-            providers.forEach { provider ->
+            sortedProviders.forEach { provider ->
                 DropdownMenuItem(
                     text = {
                         Column {
                             Text(provider.label)
-                            if (provider in configured) {
-                                Text("Key saved", style = MaterialTheme.typography.bodySmall, color = colors.primary)
+                            if (provider in configured || !provider.enabled) {
+                                val status = when {
+                                    !provider.enabled -> "Disabled"
+                                    provider.requiresKey -> "Key saved"
+                                    else -> "No API key required"
+                                }
+                                Text(status, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                             }
                         }
                     },
@@ -304,11 +333,14 @@ private fun ModelRow(
 }
 
 @Composable
-private fun CustomModelDialog(provider: Provider, onDismiss: () -> Unit, onSelect: (ChatModel) -> Unit) {
+private fun CustomModelDialog(
+    provider: ProviderProfile,
+    onDismiss: () -> Unit,
+    onEdit: (ChatModel) -> Unit,
+    onSelect: (ChatModel) -> Unit
+) {
     var input by rememberSaveable { mutableStateOf("") }
-    val id = input.trim().let { if (provider == Provider.GEMINI) it.removePrefix("models/") else it }
-    val pattern = if (provider.protocol == ChatProtocol.CHAT_COMPLETIONS) compatibleModelId else nativeModelId
-    val valid = id.matches(pattern)
+    val model = provider.normalizeModelId(input)?.let { ChatModel(provider, it, it) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("${provider.label} model ID") },
@@ -321,11 +353,13 @@ private fun CustomModelDialog(provider: Provider, onDismiss: () -> Unit, onSelec
             )
         },
         confirmButton = {
-            TextButton(onClick = { onSelect(ChatModel(provider, id, id)) }, enabled = valid) { Text("Use model") }
+            TextButton(onClick = { model?.let(onSelect) }, enabled = model != null) { Text("Use model") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+        dismissButton = {
+            Row {
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+                TextButton(onClick = { model?.let(onEdit) }, enabled = model != null) { Text("Edit settings") }
+            }
+        }
     )
 }
-
-private val compatibleModelId = Regex("[a-zA-Z0-9~][a-zA-Z0-9._:/+@~-]{0,255}")
-private val nativeModelId = Regex("[a-zA-Z0-9][a-zA-Z0-9._:-]{0,199}")

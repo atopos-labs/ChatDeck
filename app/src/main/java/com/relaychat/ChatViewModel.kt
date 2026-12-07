@@ -21,21 +21,26 @@ import com.relaychat.data.ChatModel
 import com.relaychat.data.ChatProtocol
 import com.relaychat.data.ChatTurn
 import com.relaychat.data.Conversation
+import com.relaychat.data.CustomProvider
 import com.relaychat.data.KeyVault
 import com.relaychat.data.Message
 import com.relaychat.data.MessageStatus
+import com.relaychat.data.ModelSettings
 import com.relaychat.data.Provider
+import com.relaychat.data.ProviderProfile
 import com.relaychat.data.Role
 import com.relaychat.data.decodeAttachments
 import com.relaychat.data.encodeAttachments
-import com.relaychat.data.model
+import com.relaychat.data.ModelModality
 import com.relaychat.network.ChatApi
 import com.relaychat.network.ChatFailure
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asSharedFlow
@@ -70,6 +75,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     private val api = ChatApi()
     private val vault = KeyVault(application)
     private val attachmentStore = AttachmentStore(application)
+    internal val providerSettings = ProviderConfiguration(vault, api)
     private val preferences = application.relayPreferences
     private val appName = application.getString(R.string.app_name)
 
@@ -97,8 +103,9 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         private set
     var importingAttachment by mutableStateOf(false)
         private set
-    var draftModel by mutableStateOf<ChatModel?>(null)
-        private set
+    private var rememberedModel by mutableStateOf<ChatModel?>(null)
+    val draftModel: ChatModel?
+        get() = rememberedModel?.let(::resolveModel)
     var busy by mutableStateOf(false)
         private set
     var canStop by mutableStateOf(false)
@@ -109,13 +116,14 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         private set
     var ready by mutableStateOf(false)
         private set
-    var configured by mutableStateOf(emptySet<Provider>())
+    private var builtInConfigured by mutableStateOf(emptySet<Provider>())
+    val configured: Set<ProviderProfile>
+        get() = builtInConfigured + providerSettings.configured
+    var models by mutableStateOf(emptyMap<ProviderProfile, List<ChatModel>>())
         private set
-    var models by mutableStateOf(emptyMap<Provider, List<ChatModel>>())
+    var modelErrors by mutableStateOf(emptyMap<ProviderProfile, String>())
         private set
-    var modelErrors by mutableStateOf(emptyMap<Provider, String>())
-        private set
-    var loadingModels by mutableStateOf(emptySet<Provider>())
+    var loadingModels by mutableStateOf(emptySet<ProviderProfile>())
         private set
     var editingKey by mutableStateOf<Provider?>(null)
         private set
@@ -123,18 +131,24 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         private set
     var keyCanSkipValidation by mutableStateOf(false)
         private set
+    internal var savingProviderSettings by mutableStateOf(false)
+        private set
+    internal var providerCatalogRevision by mutableStateOf(0)
+        private set
 
     private var replyJob: Job? = null
     private val drafts = mutableMapOf<String, String>()
     private val attachmentDrafts = mutableMapOf<String, List<ChatAttachment>>()
     private val _completedReplies = MutableSharedFlow<CompletedReply>(extraBufferCapacity = 1)
     val completedReplies = _completedReplies.asSharedFlow()
+    private val modelJobs = mutableMapOf<ProviderProfile, Job>()
 
     init {
         viewModelScope.launch {
             try {
                 dao.recoverInterruptedReplies()
-                configured = withContext(Dispatchers.IO) { vault.providers() }
+                builtInConfigured = withContext(Dispatchers.IO) { vault.providers() }
+                if (!providerSettings.load()) notice = "Android couldn’t unlock some provider settings."
                 val saved = try {
                     preferences.data.first()
                 } catch (_: IOException) {
@@ -150,11 +164,13 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                         }
                     }
                 }
-                val savedProvider = Provider.entries.firstOrNull { it.name == saved[defaultProviderPreference] }
+                val savedProvider = saved[defaultProviderPreference]?.let(providerSettings::provider)
                 val savedId = saved[defaultModelPreference]
-                if (savedProvider != null && savedProvider in configured && !savedId.isNullOrBlank()) {
+                if (savedProvider != null && !savedId.isNullOrBlank() &&
+                    (savedProvider is CustomProvider || savedProvider in configured)
+                ) {
                     val label = saved[defaultLabelPreference] ?: savedId
-                    draftModel = ChatModel(savedProvider, savedId, label)
+                    rememberedModel = ChatModel(savedProvider, savedId, label)
                 }
                 val id = selectedId.value
                 select(if (id != null && dao.conversation(id) != null) id else null)
@@ -262,6 +278,18 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         notice = null
     }
 
+    fun modelFor(conversation: Conversation): ChatModel? {
+        val provider = if (conversation.customProviderId != null) {
+            providerSettings.provider(conversation.customProviderId) as? CustomProvider ?: return null
+        } else {
+            conversation.provider
+        }
+        if (provider.baseUrl == null) return null
+        return resolveModel(ChatModel(provider, conversation.modelId, conversation.modelLabel))
+    }
+
+    fun resolveModel(model: ChatModel): ChatModel = providerSettings.resolveModel(model)
+
     fun selectModel(model: ChatModel) {
         if (busy || !ready || !canUse(model)) return
         val id = selectedId.value
@@ -271,7 +299,12 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 try {
                     database.withTransaction {
                         val chat = dao.conversation(id) ?: return@withTransaction
-                        dao.update(chat.copy(provider = model.provider, modelId = model.id, modelLabel = model.label))
+                        dao.update(chat.copy(
+                            provider = model.provider as? Provider ?: Provider.DEMO,
+                            customProviderId = (model.provider as? CustomProvider)?.name,
+                            modelId = model.id,
+                            modelLabel = model.label
+                        ))
                     }
                 } catch (_: Exception) {
                     notice = "$appName couldn’t save the model for this conversation."
@@ -286,7 +319,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         val attachments = draftAttachments
         if ((!ready || busy || importingAttachment) || (prompt.isEmpty() && attachments.isEmpty())) return
         val chatId = selectedId.value
-        val model = (if (chatId == null) draftModel else conversations.value.firstOrNull { it.id == chatId }?.model)
+        val model = (if (chatId == null) draftModel else conversations.value.firstOrNull { it.id == chatId }?.let(::modelFor))
             ?: return
         if (!canUse(model)) return
         startReply(onPrepared = {
@@ -295,12 +328,9 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         }) {
             val now = System.currentTimeMillis()
             val chat = chatId?.let { dao.conversation(it) ?: error("Missing chat") }
-                ?: Conversation(
-                    uuid(), titleFrom(prompt.ifEmpty { attachments.first().name }), model.provider, model.id, model.label,
-                    updatedAt = now, createdAt = now
-                )
+                ?: newConversation(uuid(), titleFrom(prompt.ifEmpty { attachments.first().name }), model, now)
                     .also { dao.insert(it) }
-            check(canUse(chat.model))
+            check(canUse(modelFor(chat)))
             val history = dao.messages(chat.id)
             val allAttachments = history.filter { it.role == Role.USER }.flatMap { decodeAttachments(it.attachmentData) } + attachments
             checkAttachments(model, allAttachments)
@@ -320,20 +350,23 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         val prompt = input.trim()
         if (!ready || busy || prompt.isEmpty() || prompt.length > MAX_PROMPT_CHARS) return
         val id = selectedId.value ?: return
-        if (!canUse(conversations.value.firstOrNull { it.id == id }?.model)) return
+        if (!canUse(conversations.value.firstOrNull { it.id == id }?.let(::modelFor))) return
         startReply {
             val chat = dao.conversation(id) ?: error("Missing chat")
-            check(canUse(chat.model))
+            val model = checkNotNull(modelFor(chat))
+            check(canUse(model))
             val history = dao.messages(id)
             val original = history.firstOrNull { it.id == messageId && it.role == Role.USER }
                 ?: error("Missing prompt")
+            val prefix = history.takeWhile { it.position < original.position }
+            checkAttachments(model, (prefix + original).flatMap { decodeAttachments(it.attachmentData) })
             val edited = original.copy(text = prompt)
             val assistant = blankReply(id, original.position + 1)
             dao.deleteMessagesAfter(id, original.position)
             dao.update(edited)
             dao.insert(listOf(assistant))
             dao.touch(id, System.currentTimeMillis())
-            PendingReply(chat, history.takeWhile { it.position < original.position } + edited, assistant)
+            PendingReply(chat, prefix + edited, assistant)
         }
     }
 
@@ -356,10 +389,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     fun retry() {
         if (!ready || busy) return
         val id = selectedId.value ?: return
-        if (!canUse(conversations.value.firstOrNull { it.id == id }?.model)) return
+        if (!canUse(conversations.value.firstOrNull { it.id == id }?.let(::modelFor))) return
         startReply {
             val chat = dao.conversation(id) ?: error("Missing chat")
-            check(canUse(chat.model))
+            check(canUse(modelFor(chat)))
             val history = dao.messages(id)
             val last = history.lastOrNull()?.takeIf { it.role == Role.ASSISTANT } ?: error("Missing reply")
             check(history.any { it.role == Role.USER })
@@ -381,11 +414,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             val messages = history.take(promptIndex + 1).mapIndexed { position, message ->
                 message.copy(id = uuid(), conversationId = id, position = position)
             }
-            val now = System.currentTimeMillis()
-            val chat = Conversation(
-                id, titleFrom(messages.last().text.ifEmpty { "Attachment chat" }), model.provider, model.id, model.label,
-                updatedAt = now, createdAt = now
-            )
+            val chat = newConversation(id, titleFrom(messages.last().text.ifEmpty { "Attachment chat" }), model, System.currentTimeMillis())
             val assistant = blankReply(id, messages.size)
             dao.insert(chat)
             dao.insert(messages + assistant)
@@ -445,17 +474,81 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         }
     }
 
-    fun refreshModels(provider: Provider) {
+    fun refreshModels(provider: ProviderProfile) {
         if (provider !in configured || provider in loadingModels || editingKey == provider) return
         loadingModels = loadingModels + provider
         modelErrors = modelErrors - provider
-        viewModelScope.launch {
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
-                models = models + (provider to api.listModels(provider, loadKey(provider)))
+                val connection = providerSettings.connection(provider)
+                models = models + (provider to api.listModels(provider, connection.key, connection.options))
             } catch (failure: ChatFailure) {
                 modelErrors = modelErrors + (provider to (failure.message ?: "Couldn’t load models."))
             } finally {
                 loadingModels = loadingModels - provider
+                modelJobs.remove(provider)
+            }
+        }
+        modelJobs[provider] = job
+        job.start()
+    }
+
+    internal fun saveCustomProvider(
+        provider: CustomProvider,
+        key: String,
+        headers: String,
+        body: String,
+        onSaved: () -> Unit,
+        onError: (String) -> Unit
+    ) = saveProviderSettings(onError) {
+        providerSettings.saveCustom(provider, key, headers, body)
+        invalidateCatalog(provider.name)
+        onSaved()
+    }
+
+    internal fun saveProviderRequestOptions(
+        provider: Provider,
+        headers: String,
+        body: String,
+        onSaved: () -> Unit,
+        onError: (String) -> Unit
+    ) = saveProviderSettings(onError) {
+        providerSettings.saveBuiltInOptions(provider, headers, body)
+        invalidateCatalog(provider.name)
+        onSaved()
+    }
+
+    private suspend fun invalidateCatalog(providerName: String) {
+        modelJobs.filterKeys { it.name == providerName }.values.toList().forEach { it.cancelAndJoin() }
+        models = models.filterKeys { it.name != providerName }
+        modelErrors = modelErrors.filterKeys { it.name != providerName }
+        providerCatalogRevision++
+    }
+
+    internal fun saveModelSettings(
+        model: ChatModel,
+        settings: ModelSettings?,
+        onSaved: () -> Unit,
+        onError: (String) -> Unit
+    ) = saveProviderSettings(onError) {
+        providerSettings.saveModel(model, settings)
+        onSaved()
+    }
+
+    private fun saveProviderSettings(onError: (String) -> Unit, save: suspend () -> Unit) {
+        if (savingProviderSettings) return
+        savingProviderSettings = true
+        viewModelScope.launch {
+            try {
+                save()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (invalid: IllegalArgumentException) {
+                onError(invalid.message ?: "Check your provider settings.")
+            } catch (_: Exception) {
+                onError("Android couldn’t save your provider settings.")
+            } finally {
+                savingProviderSettings = false
             }
         }
     }
@@ -476,9 +569,9 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         editingKey = provider
         viewModelScope.launch {
             try {
-                val available = if (validate) api.connect(provider, key) else null
+                val available = if (validate) api.connect(provider, key, providerSettings.builtInOptions(provider)) else null
                 withContext(Dispatchers.IO) { vault.save(provider, key) }
-                configured = configured + provider
+                builtInConfigured = builtInConfigured + provider
                 modelErrors = modelErrors - provider
                 models = if (available == null) models - provider else models + (provider to available)
                 if (draftModel == null) available?.preferred(provider)?.let(::rememberModel)
@@ -502,7 +595,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { vault.remove(provider) }
-                configured = configured - provider
+                builtInConfigured = builtInConfigured - provider
                 models = models - provider
                 modelErrors = modelErrors - provider
                 if (draftModel?.provider == provider) rememberModel(null)
@@ -549,10 +642,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         var error: String? = null
         var savedAt = android.os.SystemClock.elapsedRealtime()
         try {
-            val model = checkNotNull(reply.chat.model)
-            val key = loadKey(model.provider)
+            val model = checkNotNull(modelFor(reply.chat))
+            val connection = providerSettings.connection(model.provider)
             val turns = withContext(Dispatchers.IO) { requestTurns(model, reply.history) }
-            api.stream(model, key, turns).collect { delta ->
+            api.stream(model, connection.key, turns, connection.options).collect { delta ->
                 content.append(delta)
                 liveReply = LiveReply(reply.message.id, content.toString())
                 val now = android.os.SystemClock.elapsedRealtime()
@@ -608,34 +701,19 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         if (media.sumOf { it.size } > AttachmentStore.MAX_INLINE_BYTES) {
             throw ChatFailure("This chat exceeds the 12 MB media limit. Remove an attachment or start a new chat.")
         }
-        if (media.any { !it.isImage } && model.provider.protocol != ChatProtocol.GEMINI) {
-            throw ChatFailure("Choose a Gemini model that supports audio or video to send this attachment.")
+        for (file in media) {
+            val modality = when {
+                file.isImage -> ModelModality.IMAGE
+                file.mediaType.startsWith("audio/") -> ModelModality.AUDIO
+                else -> ModelModality.VIDEO
+            }
+            if (modality != ModelModality.IMAGE && model.provider.protocol != ChatProtocol.GEMINI) {
+                throw ChatFailure("Choose a Gemini model with ${modality.name.lowercase()} input to send ${file.name}.")
+            }
+            if (!model.supportsInput(modality)) {
+                throw ChatFailure("${model.label} doesn’t have ${modality.name.lowercase()} input enabled for ${file.name}.")
+            }
         }
-        if (media.any { it.isImage } && !supportsImageInput(model)) {
-            throw ChatFailure("Choose a model that supports image input to send this attachment.")
-        }
-    }
-
-    private fun supportsImageInput(model: ChatModel): Boolean {
-        val id = model.id.lowercase()
-        return when (model.provider.protocol) {
-            ChatProtocol.GEMINI -> id.startsWith("gemini-")
-            ChatProtocol.MESSAGES -> id.startsWith("claude-3") || id.startsWith("claude-") && "-4" in id
-            ChatProtocol.RESPONSES -> listOf("gpt-4o", "gpt-4.1", "gpt-5", "o3", "o4-mini").any(id::startsWith)
-            ChatProtocol.CHAT_COMPLETIONS -> listOf("vision", "-vl", "gpt-4o", "gpt-4.1", "gpt-5", "gemini-", "claude-3", "claude-sonnet-4", "claude-opus-4")
-                .any { it in id }
-        }
-    }
-
-    private suspend fun loadKey(provider: Provider): String {
-        val key = try {
-            withContext(Dispatchers.IO) { vault.read(provider) }
-        } catch (failure: CancellationException) {
-            throw failure
-        } catch (_: Exception) {
-            throw ChatFailure("Android couldn’t unlock your ${provider.label} key. Replace it in Settings.")
-        }
-        return key ?: throw ChatFailure("Add your ${provider.label} API key in Settings, then retry.")
     }
 
     private fun select(id: String?) {
@@ -648,7 +726,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         model != null && model.provider in configured
 
     private fun rememberModel(model: ChatModel?) {
-        draftModel = model
+        rememberedModel = model
         viewModelScope.launch {
             try {
                 preferences.edit { saved ->
@@ -676,6 +754,13 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     private fun blankReply(chatId: String, position: Int) =
         Message(uuid(), chatId, position, Role.ASSISTANT, "", MessageStatus.STREAMING, createdAt = System.currentTimeMillis())
+
+    private fun newConversation(id: String, title: String, model: ChatModel, updatedAt: Long) =
+        Conversation(
+            id, title, model.provider as? Provider ?: Provider.DEMO, model.id, model.label, updatedAt,
+            createdAt = updatedAt,
+            customProviderId = (model.provider as? CustomProvider)?.name
+        )
 
     private fun titleFrom(prompt: String): String {
         val line = prompt.lineSequence().first().trim()

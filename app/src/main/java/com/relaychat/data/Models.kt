@@ -3,14 +3,14 @@ package com.relaychat.data
 enum class ChatProtocol { RESPONSES, MESSAGES, GEMINI, CHAT_COMPLETIONS }
 
 enum class Provider(
-    val label: String,
-    val keyPage: String?,
-    val baseUrl: String?,
-    val protocol: ChatProtocol = ChatProtocol.CHAT_COMPLETIONS,
-    val offersUncensoredModels: Boolean = false,
-    val preferredModelId: String? = null,
-    val fallbackModelIds: List<String> = emptyList()
-) {
+    override val label: String,
+    override val keyPage: String?,
+    override val baseUrl: String?,
+    override val protocol: ChatProtocol = ChatProtocol.CHAT_COMPLETIONS,
+    override val offersUncensoredModels: Boolean = false,
+    override val preferredModelId: String? = null,
+    override val fallbackModelIds: List<String> = emptyList()
+) : ProviderProfile {
     // Existing saved chats can still contain this provider. It has no network endpoint.
     DEMO("No model selected", null, null),
     OPENAI(
@@ -163,9 +163,16 @@ enum class Provider(
     )
 }
 
-data class ChatModel(val provider: Provider, val id: String, val label: String) {
+data class ChatModel(
+    val provider: ProviderProfile,
+    val id: String,
+    val label: String,
+    val settings: ModelSettings = defaultModelSettings(provider, id)
+) {
     val isUncensoredVariant: Boolean
         get() = uncensoredName.containsMatchIn("$id $label")
+
+    fun supportsInput(modality: ModelModality): Boolean = modality in settings.inputModalities
 }
 
 private val uncensoredName = Regex("uncensored|abliterat|heretic|dolphin-mistral-24b-venice-edition", RegexOption.IGNORE_CASE)

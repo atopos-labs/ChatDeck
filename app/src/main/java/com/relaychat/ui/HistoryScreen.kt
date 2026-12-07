@@ -52,9 +52,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.relaychat.data.ChatFolders
 import com.relaychat.data.Conversation
+import com.relaychat.data.model
 import com.relaychat.data.MessageSearchHit
 import com.relaychat.data.Role
-import com.relaychat.data.model
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
@@ -121,7 +121,7 @@ fun HistoryScreen(
     Column(Modifier.fillMaxSize()) {
         PageHeader("Chats", onBack) {
             TextButton(onClick = onSettings, modifier = Modifier.heightIn(min = 48.dp)) {
-                ActionLabel(GlyphShape.KEY, "API keys")
+                ActionLabel(GlyphShape.KEY, "Providers")
             }
         }
         Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
@@ -421,7 +421,7 @@ private fun HistoryRow(
                     chat.updatedAt, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS
                 )
                 Text(
-                    "${chat.model?.label ?: "No model selected"}  ·  $relativeDate",
+                    "${if (chat.customProviderId != null) chat.modelLabel else chat.model?.label ?: "No model selected"}  ·  $relativeDate",
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant
                 )

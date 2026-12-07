@@ -26,7 +26,8 @@ data class Conversation(
     val modelLabel: String,
     val updatedAt: Long,
     @ColumnInfo(defaultValue = "0") val pinned: Boolean = false,
-    val createdAt: Long? = null
+    val createdAt: Long? = null,
+    val customProviderId: String? = null
 )
 
 val Conversation.model: ChatModel?
@@ -128,7 +129,7 @@ interface ChatDao {
     suspend fun recoverInterruptedReplies()
 }
 
-@Database(entities = [Conversation::class, Message::class], version = 4, exportSchema = false)
+@Database(entities = [Conversation::class, Message::class], version = 5, exportSchema = false)
 abstract class ChatDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
 
@@ -150,13 +151,18 @@ abstract class ChatDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE Message ADD COLUMN createdAt INTEGER")
             }
         }
+        private val migration4To5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE Conversation ADD COLUMN customProviderId TEXT")
+            }
+        }
 
         fun get(context: Context): ChatDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext,
                 ChatDatabase::class.java,
                 "relay-chat.db"
-            ).addMigrations(migration1To2, migration2To3, migration3To4).build().also { instance = it }
+            ).addMigrations(migration1To2, migration2To3, migration3To4, migration4To5).build().also { instance = it }
         }
     }
 }

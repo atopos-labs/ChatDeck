@@ -55,7 +55,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.relaychat.AppearanceMode
 import com.relaychat.ChatViewModel
-import com.relaychat.data.model
 
 private enum class Screen { CHAT, HISTORY, API_KEYS, MODEL_PICKER }
 
@@ -65,7 +64,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode) {
     val selectedId by viewModel.selectedId.collectAsStateWithLifecycle()
     val transcript by viewModel.transcript.collectAsStateWithLifecycle()
     val chat = conversations.firstOrNull { it.id == selectedId }
-    val model = if (selectedId == null) viewModel.draftModel else chat?.model
+    val model = if (selectedId == null) viewModel.draftModel else chat?.let(viewModel::modelFor)
     var screen by rememberSaveable { mutableStateOf(Screen.CHAT) }
     var keysFrom by rememberSaveable { mutableStateOf(Screen.CHAT) }
     var branchMessageId by rememberSaveable { mutableStateOf<String?>(null) }

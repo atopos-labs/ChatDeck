@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -50,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.relaychat.ChatViewModel
 import com.relaychat.R
 import com.relaychat.data.Provider
+import com.relaychat.data.ProviderProfile
 
 private val uncensoredProviders = Provider.entries.filter { it.offersUncensoredModels }
 private val otherProviders = listOf(Provider.ANONROUTER, Provider.OPENAI, Provider.ANTHROPIC, Provider.GEMINI)
@@ -65,18 +67,24 @@ fun SettingsScreen(viewModel: ChatViewModel, speech: ChatSpeechController, onBac
     val colors = MaterialTheme.colorScheme
     var editor by rememberSaveable { mutableStateOf<Provider?>(null) }
     var removal by rememberSaveable { mutableStateOf<Provider?>(null) }
+    var requestOptions by rememberSaveable { mutableStateOf<Provider?>(null) }
+    var addingCustom by remember { mutableStateOf(false) }
+    var customEditor by remember { mutableStateOf<String?>(null) }
     var providerSearch by rememberSaveable { mutableStateOf("") }
     val matches = remember(providerSearch) {
         keyProviders.filter { it.label.contains(providerSearch.trim(), ignoreCase = true) }
     }
     val (saved, more) = matches.partition { it in viewModel.configured }
+    val customMatches = viewModel.providerSettings.customProviders.filter {
+        it.label.contains(providerSearch.trim(), ignoreCase = true)
+    }
     val editKey: (Provider) -> Unit = {
         viewModel.resetKeyError()
         editor = it
     }
 
     Column(Modifier.fillMaxSize()) {
-        PageHeader("API keys", onBack)
+        PageHeader("Providers", onBack)
         LazyColumn(
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(18.dp),
@@ -108,22 +116,52 @@ fun SettingsScreen(viewModel: ChatViewModel, speech: ChatSpeechController, onBac
                     )
                 }
             }
+            item("custom") {
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Text("Custom providers", style = MaterialTheme.typography.titleMedium)
+                    customMatches.forEach { provider ->
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ProviderMark(provider)
+                            Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                                Text(provider.label, style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    if (provider.enabled) provider.baseUrl else "Disabled",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant
+                                )
+                            }
+                            TextButton(onClick = { customEditor = provider.name }) { Text("Edit") }
+                        }
+                    }
+                    TextButton(onClick = { addingCustom = true }, enabled = viewModel.ready) {
+                        ActionLabel(GlyphShape.PLUS, "Add custom provider")
+                    }
+                }
+            }
             if (saved.isNotEmpty()) {
                 item("saved") {
-                    ProviderKeyGroup("Your providers", saved, viewModel, editKey, { removal = it })
+                    ProviderKeyGroup("Your providers", saved, viewModel, editKey, { removal = it }, { requestOptions = it })
                 }
             }
             if (more.isNotEmpty()) {
                 item("more") {
-                    ProviderKeyGroup("More providers", more, viewModel, editKey, { removal = it })
+                    ProviderKeyGroup("More providers", more, viewModel, editKey, { removal = it }, { requestOptions = it })
                 }
             }
-            if (matches.isEmpty()) {
+            if (matches.isEmpty() && customMatches.isEmpty()) {
                 item("empty") { Text("No matching providers.", color = colors.onSurfaceVariant) }
             }
         }
     }
 
+    if (addingCustom) CustomProviderDialog(viewModel, null) { addingCustom = false }
+    viewModel.providerSettings.customProviders.firstOrNull { it.name == customEditor }?.let { provider ->
+        CustomProviderDialog(viewModel, provider) { customEditor = null }
+    }
+    requestOptions?.let { provider -> BuiltInOptionsDialog(viewModel, provider) { requestOptions = null } }
     editor?.let { provider ->
         KeyDialog(provider, provider in viewModel.configured, viewModel) { editor = null }
     }
@@ -148,7 +186,8 @@ private fun ProviderKeyGroup(
     providers: List<Provider>,
     viewModel: ChatViewModel,
     onEdit: (Provider) -> Unit,
-    onRemove: (Provider) -> Unit
+    onRemove: (Provider) -> Unit,
+    onOptions: (Provider) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -165,7 +204,8 @@ private fun ProviderKeyGroup(
                         connected = provider in viewModel.configured,
                         editing = viewModel.editingKey == provider,
                         onEdit = { onEdit(provider) },
-                        onRemove = { onRemove(provider) }
+                        onRemove = { onRemove(provider) },
+                        onOptions = { onOptions(provider) }
                     )
                     if (index != providers.lastIndex) {
                         HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = colors.outlineVariant)
@@ -182,7 +222,8 @@ private fun ProviderKeyRow(
     connected: Boolean,
     editing: Boolean,
     onEdit: () -> Unit,
-    onRemove: () -> Unit
+    onRemove: () -> Unit,
+    onOptions: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     var menu by remember(provider) { mutableStateOf(false) }
@@ -212,12 +253,16 @@ private fun ProviderKeyRow(
                     GlyphButton(GlyphShape.MORE, "Manage ${provider.label} key", { menu = true })
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(
-                            text = { Text("Replace key") },
+                            text = { Text("Test or replace key") },
                             onClick = { menu = false; onEdit() }
                         )
                         DropdownMenuItem(
                             text = { Text("Remove key", color = colors.error) },
                             onClick = { menu = false; onRemove() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Request options") },
+                            onClick = { menu = false; onOptions() }
                         )
                     }
                 }
@@ -242,7 +287,7 @@ private fun KeyDialog(
 
     AlertDialog(
         onDismissRequest = { if (!saving) onClose() },
-        title = { Text(if (replacing) "Replace ${provider.label} key" else "Add ${provider.label} API key") },
+        title = { Text(if (replacing) "Manage ${provider.label} key" else "Add ${provider.label} API key") },
         text = {
             Column(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -267,7 +312,7 @@ private fun KeyDialog(
                     },
                     enabled = !saving,
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("API key") },
+                    label = { Text(if (replacing) "New API key (optional)" else "API key") },
                     singleLine = true,
                     isError = viewModel.keyError != null,
                     visualTransformation = PasswordVisualTransformation(),
@@ -275,6 +320,11 @@ private fun KeyDialog(
                 )
                 viewModel.keyError?.let {
                     Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall)
+                }
+                key(input) {
+                    ConnectionTest(enabled = !saving && !loading && (replacing || input.isNotBlank())) {
+                        viewModel.providerSettings.testBuiltIn(provider, input)
+                    }
                 }
                 if (viewModel.keyCanSkipValidation) {
                     TextButton(
@@ -313,7 +363,7 @@ private fun KeyDialog(
 }
 
 @Composable
-fun ProviderMark(provider: Provider) {
+fun ProviderMark(provider: ProviderProfile) {
     val colors = MaterialTheme.colorScheme
     Box(
         Modifier.size(32.dp).background(colors.primaryContainer, RoundedCornerShape(8.dp)),

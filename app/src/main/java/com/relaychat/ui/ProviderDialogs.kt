@@ -1,0 +1,384 @@
+package com.relaychat.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import com.relaychat.ChatViewModel
+import com.relaychat.data.ChatModel
+import com.relaychat.data.ChatProtocol
+import com.relaychat.data.CustomProvider
+import com.relaychat.data.MAX_REQUEST_OPTIONS_BYTES
+import com.relaychat.data.ModelCapability
+import com.relaychat.data.ModelModality
+import com.relaychat.data.ModelSettings
+import com.relaychat.data.Provider
+import com.relaychat.data.credentialScope
+import com.relaychat.network.ChatFailure
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+@Composable
+internal fun CustomProviderDialog(viewModel: ChatViewModel, existing: CustomProvider?, onClose: () -> Unit) {
+    val id = remember(existing) { existing?.name ?: "custom_${UUID.randomUUID()}" }
+    var name by remember { mutableStateOf(existing?.label.orEmpty()) }
+    var baseUrl by remember { mutableStateOf(existing?.baseUrl.orEmpty()) }
+    var protocol by remember { mutableStateOf(existing?.protocol ?: ChatProtocol.CHAT_COMPLETIONS) }
+    var modelsPath by remember { mutableStateOf(existing?.modelsPath ?: "models") }
+    var chatPath by remember { mutableStateOf(existing?.chatPath ?: defaultChatPath(protocol)) }
+    var enabled by remember { mutableStateOf(existing?.enabled ?: true) }
+    var requiresKey by remember { mutableStateOf(existing?.requiresKey ?: true) }
+    var apiKey by remember { mutableStateOf("") }
+    var headers by remember { mutableStateOf("") }
+    var body by remember { mutableStateOf("") }
+    var savedKey by remember { mutableStateOf(false) }
+    var loaded by remember { mutableStateOf(existing == null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var advanced by remember { mutableStateOf(false) }
+    var lastScope by remember { mutableStateOf(existing?.credentialScope()) }
+    val saving = viewModel.savingProviderSettings
+    val canEdit = loaded && !saving
+
+    LaunchedEffect(existing) {
+        if (existing != null) {
+            try {
+                val fields = viewModel.providerSettings.editFields(existing)
+                savedKey = fields.hasKey
+                headers = fields.headers
+                body = fields.body
+                loaded = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                error = "Android couldn’t unlock the saved provider settings."
+            }
+        }
+    }
+
+    fun updateScope(url: String, type: ChatProtocol) {
+        val next = credentialScope(url, type) ?: return
+        if (lastScope != null && lastScope != next) {
+            apiKey = ""
+            headers = ""
+            body = ""
+        }
+        lastScope = next
+    }
+
+    val profile = CustomProvider(id, name, baseUrl, protocol, modelsPath, chatPath, enabled, requiresKey)
+    val canReuseKey = savedKey && credentialScope(baseUrl, protocol) == existing?.credentialScope()
+    AlertDialog(
+        onDismissRequest = { if (!saving) onClose() },
+        title = { Text(if (existing == null) "Add custom provider" else "Edit custom provider") },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SettingField("Provider name", name, { name = it }, canEdit, 80)
+                SettingField("HTTPS base URL", baseUrl, {
+                    updateScope(it, protocol)
+                    baseUrl = it
+                }, canEdit, 512)
+                ProtocolMenu(protocol, canEdit) { next ->
+                    if (chatPath == defaultChatPath(protocol)) chatPath = defaultChatPath(next)
+                    updateScope(baseUrl, next)
+                    protocol = next
+                }
+                SettingField("Model list path", modelsPath, { modelsPath = it }, canEdit, 240)
+                SettingField("Chat path", chatPath, { chatPath = it }, canEdit, 240)
+                Text(
+                    "Paths start at the base URL. Begin a path with / to start at the host.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                ToggleSetting("Provider enabled", enabled, canEdit) { enabled = it }
+                ToggleSetting("Use an API key", requiresKey, canEdit) {
+                    requiresKey = it
+                    if (!it) apiKey = ""
+                }
+                if (requiresKey) {
+                    OutlinedTextField(
+                        apiKey, { if (it.length <= 4096) apiKey = it }, Modifier.fillMaxWidth(),
+                        enabled = canEdit, singleLine = true,
+                        label = { Text(if (canReuseKey) "New API key (optional)" else "API key") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                    )
+                }
+                TextButton(enabled = canEdit, onClick = { advanced = !advanced }) {
+                    Text(if (advanced) "Hide request options" else "Edit request options")
+                }
+                if (advanced) {
+                    RequestOptionsFields(headers, { headers = it }, body, { body = it }, canEdit)
+                }
+                key(profile, apiKey, headers, body) {
+                    ConnectionTest(canEdit) { viewModel.providerSettings.testCustom(profile, apiKey, headers, body) }
+                }
+                error?.let { SettingsError(it) }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = canEdit,
+                onClick = {
+                    error = null
+                    viewModel.saveCustomProvider(profile, apiKey, headers, body, onClose) { error = it }
+                }
+            ) { Text(if (saving) "Saving…" else "Save provider") }
+        },
+        dismissButton = { TextButton(enabled = !saving, onClick = onClose) { Text("Cancel") } }
+    )
+}
+
+@Composable
+internal fun ConnectionTest(enabled: Boolean, test: suspend () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var testing by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var success by remember { mutableStateOf(false) }
+    TextButton(
+        enabled = enabled && !testing,
+        onClick = {
+            testing = true
+            error = null
+            success = false
+            scope.launch {
+                try {
+                    test()
+                    success = true
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: ChatFailure) {
+                    error = failure.message
+                } catch (invalid: IllegalArgumentException) {
+                    error = invalid.message
+                } catch (_: Exception) {
+                    error = "Couldn’t read the provider settings."
+                } finally {
+                    testing = false
+                }
+            }
+        }
+    ) { Text(if (testing) "Testing…" else "Test connection") }
+    if (success) Text("Model list reachable", style = MaterialTheme.typography.bodySmall)
+    error?.let { SettingsError(it) }
+}
+
+@Composable
+internal fun BuiltInOptionsDialog(viewModel: ChatViewModel, provider: Provider, onClose: () -> Unit) {
+    var headers by remember { mutableStateOf("") }
+    var body by remember { mutableStateOf("") }
+    var loaded by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val saving = viewModel.savingProviderSettings
+    LaunchedEffect(provider) {
+        try {
+            val options = viewModel.providerSettings.editBuiltInOptions(provider)
+            headers = options.headers
+            body = options.body
+            loaded = true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            error = "Android couldn’t unlock the saved request options."
+        }
+    }
+    AlertDialog(
+        onDismissRequest = { if (!saving) onClose() },
+        title = { Text("${provider.label} request options") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                RequestOptionsFields(headers, { headers = it }, body, { body = it }, loaded && !saving)
+                error?.let { SettingsError(it) }
+            }
+        },
+        confirmButton = {
+            Button(enabled = loaded && !saving, onClick = {
+                viewModel.saveProviderRequestOptions(provider, headers, body, onClose) { error = it }
+            }) { Text(if (saving) "Saving…" else "Save options") }
+        },
+        dismissButton = { TextButton(enabled = !saving, onClick = onClose) { Text("Cancel") } }
+    )
+}
+
+@Composable
+internal fun ModelSettingsDialog(viewModel: ChatViewModel, model: ChatModel, onClose: () -> Unit) {
+    val original = viewModel.resolveModel(model).settings
+    val hasOverride = viewModel.providerSettings.override(model) != null
+    var input by remember { mutableStateOf(original.inputModalities) }
+    var output by remember { mutableStateOf(original.outputModalities) }
+    var capabilities by remember { mutableStateOf(original.capabilities) }
+    var context by remember { mutableStateOf(original.contextTokens?.toString().orEmpty()) }
+    var limit by remember { mutableStateOf(original.maxOutputTokens?.toString().orEmpty()) }
+    var body by remember { mutableStateOf(original.requestBody) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val saving = viewModel.savingProviderSettings
+    val options = ModelSettings(input, output, capabilities, context.toIntOrNull(), limit.toIntOrNull(), body)
+    AlertDialog(
+        onDismissRequest = { if (!saving) onClose() },
+        title = { Text("Model settings") },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(model.label, style = MaterialTheme.typography.titleMedium)
+                SettingsChips("Inputs", ModelModality.entries, input, !saving) { input = it }
+                SettingsChips("Outputs", ModelModality.entries, output, !saving) { output = it }
+                SettingsChips("Capabilities", ModelCapability.entries, capabilities, !saving) { capabilities = it }
+                SettingField("Context limit (tokens)", context, {
+                    if (it.all { digit -> digit in '0'..'9' }) context = it
+                }, !saving, 8, keyboardType = KeyboardType.Number)
+                SettingField("Maximum output (tokens)", limit, {
+                    if (it.all { digit -> digit in '0'..'9' }) limit = it
+                }, !saving, 8, keyboardType = KeyboardType.Number)
+                SettingField("Model request fields (JSON)", body, { body = it }, !saving, MAX_REQUEST_OPTIONS_BYTES, lines = 3)
+                Text(
+                    "Model fields override provider fields with the same name.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                if (hasOverride) {
+                    TextButton(
+                        enabled = !saving,
+                        onClick = { viewModel.saveModelSettings(model, null, onClose) { error = it } }
+                    ) { Text("Restore defaults") }
+                }
+                error?.let { SettingsError(it) }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !saving,
+                onClick = { viewModel.saveModelSettings(model, options, onClose) { error = it } }
+            ) { Text(if (saving) "Saving…" else "Save settings") }
+        },
+        dismissButton = { TextButton(enabled = !saving, onClick = onClose) { Text("Cancel") } }
+    )
+}
+
+@Composable
+internal fun RequestOptionsFields(
+    headers: String,
+    onHeaders: (String) -> Unit,
+    body: String,
+    onBody: (String) -> Unit,
+    enabled: Boolean
+) {
+    SettingField("Request headers (Name: value)", headers, onHeaders, enabled, MAX_REQUEST_OPTIONS_BYTES, lines = 3)
+    SettingField("Request body fields (JSON)", body, onBody, enabled, MAX_REQUEST_OPTIONS_BYTES, lines = 3)
+}
+
+@Composable
+private fun SettingField(
+    label: String,
+    value: String,
+    onChange: (String) -> Unit,
+    enabled: Boolean,
+    maxLength: Int,
+    lines: Int = 1,
+    keyboardType: KeyboardType = KeyboardType.Text
+) {
+    OutlinedTextField(
+        value, { if (it.length <= maxLength) onChange(it) }, Modifier.fillMaxWidth(),
+        label = { Text(label) }, enabled = enabled, singleLine = lines == 1,
+        minLines = lines, maxLines = if (lines == 1) 1 else 5,
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType)
+    )
+}
+
+@Composable
+private fun ToggleSetting(label: String, checked: Boolean, enabled: Boolean, update: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Switch(checked, update, enabled = enabled)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun <T : Enum<T>> SettingsChips(
+    label: String,
+    values: List<T>,
+    selected: Set<T>,
+    enabled: Boolean,
+    update: (Set<T>) -> Unit
+) {
+    Text(label, style = MaterialTheme.typography.titleSmall)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        values.forEach { value ->
+            FilterChip(
+                selected = value in selected, enabled = enabled,
+                onClick = { update(if (value in selected) selected - value else selected + value) },
+                label = { Text(value.name.lowercase().replaceFirstChar(Char::titlecase)) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProtocolMenu(protocol: ChatProtocol, enabled: Boolean, onChange: (ChatProtocol) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }, enabled = enabled) { Text(protocolLabel(protocol)) }
+        DropdownMenu(open, { open = false }) {
+            ChatProtocol.entries.forEach { value ->
+                DropdownMenuItem(
+                    text = { Text(protocolLabel(value)) },
+                    onClick = {
+                        open = false
+                        onChange(value)
+                    }
+                )
+            }
+        }
+    }
+}
+
+private fun protocolLabel(protocol: ChatProtocol) = when (protocol) {
+    ChatProtocol.CHAT_COMPLETIONS -> "OpenAI Chat Completions"
+    ChatProtocol.RESPONSES -> "OpenAI Responses"
+    ChatProtocol.MESSAGES -> "Anthropic Messages"
+    ChatProtocol.GEMINI -> "Gemini Generate Content"
+}
+
+private fun defaultChatPath(protocol: ChatProtocol) = when (protocol) {
+    ChatProtocol.CHAT_COMPLETIONS -> "chat/completions"
+    ChatProtocol.RESPONSES -> "responses"
+    ChatProtocol.MESSAGES -> "messages"
+    ChatProtocol.GEMINI -> "models/{model}:streamGenerateContent"
+}
+
+@Composable
+private fun SettingsError(message: String) {
+    Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+}
