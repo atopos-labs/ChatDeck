@@ -15,8 +15,11 @@ enum class PromptCadence(val label: String, private val days: Long) {
         val first = Instant.ofEpochMilli(firstAt).atZone(timeZone)
         val now = Instant.ofEpochMilli(after).atZone(timeZone)
         val elapsed = ChronoUnit.DAYS.between(first.toLocalDate(), now.toLocalDate()).coerceAtLeast(0)
-        val candidate = first.plusDays(elapsed / days * days)
-        return (if (candidate.isAfter(now)) candidate else candidate.plusDays(days)).toInstant().toEpochMilli()
+        val occurrenceDays = elapsed / days * days
+        val candidate = first.plusDays(occurrenceDays)
+        // A daylight-saving gap can shift the candidate's local time, so anchor the next run to the first.
+        val next = if (candidate.isAfter(now)) candidate else first.plusDays(occurrenceDays + days)
+        return next.toInstant().toEpochMilli()
     }
 }
 
