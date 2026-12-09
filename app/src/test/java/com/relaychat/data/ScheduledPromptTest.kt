@@ -39,6 +39,29 @@ class ScheduledPromptTest {
     }
 
     @Test
+    fun recurringPromptsStartingInTheSpringGapKeepTheChosenWallTime() {
+        val chosen = "2027-03-14T02:30"
+        val first = time(chosen)
+        assertEquals(time("2027-03-14T03:30"), first)
+        val daily = oneTimePrompt(first).copy(cadence = PromptCadence.DAILY, firstLocalDateTime = chosen)
+        val weekly = daily.copy(cadence = PromptCadence.WEEKLY)
+
+        assertEquals(LocalDateTime.parse(chosen), daily.dateTimeForEditing())
+        assertEquals(first, daily.nextOccurrenceAfter(first - 1))
+        assertEquals(time("2027-03-15T02:30"), daily.nextAfterRun(false, true, first, first))
+        assertEquals(time("2027-03-21T02:30"), weekly.copy(enabled = false).nextOccurrenceAfter(first))
+    }
+
+    @Test
+    fun editingALegacyScheduleKeepsItsAnchorEvenWhenTheNextRunIsShifted() {
+        val first = time("2027-03-13T02:30")
+        val shifted = time("2027-03-14T03:30")
+        val prompt = oneTimePrompt(first).copy(cadence = PromptCadence.DAILY, nextAt = shifted)
+        assertEquals(LocalDateTime.parse("2027-03-14T02:30"), prompt.dateTimeForEditing())
+        assertEquals(time("2027-03-15T02:30"), prompt.nextOccurrenceAfter(shifted))
+    }
+
+    @Test
     fun failedEarlyManualRunKeepsOneTimeOccurrenceEvenIfItFinishesAfterTheDueTime() {
         val due = time("2026-03-07T09:30")
         val prompt = oneTimePrompt(due)

@@ -28,6 +28,7 @@ import com.relaychat.data.Role
 import com.relaychat.data.compactedTextContextCharacters
 import com.relaychat.data.compactionPrefix
 import com.relaychat.data.estimatedTextTokens
+import com.relaychat.data.pendingTextContextCharacters
 import com.relaychat.data.recentMessages
 import com.relaychat.data.textContextCharacters
 import java.text.NumberFormat
@@ -35,6 +36,7 @@ import java.text.NumberFormat
 @Composable
 internal fun ChatContextMeter(
     chatId: String?, limit: Int?, messages: List<Message>, draft: String, attachments: List<ChatAttachment>,
+    systemPrompt: String?,
     compaction: ChatCompaction?, compacting: Boolean, fullContextNextSend: Boolean, enabled: Boolean,
     onCompact: (() -> Unit)?, onToggleFullContext: (() -> Unit)?
 ) {
@@ -49,7 +51,7 @@ internal fun ChatContextMeter(
     val requestHistory = remember(messages, compaction, fullHistory) {
         if (compaction == null) fullHistory else messages.compactedTextContextCharacters(compaction)
     }
-    val draftCharacters = draft.length + attachments.filter { it.isText }.sumOf { it.size }
+    val draftCharacters = pendingTextContextCharacters(draft, attachments, systemPrompt)
     val before = estimatedTextTokens(fullHistory + draftCharacters)
     val after = estimatedTextTokens(requestHistory + draftCharacters)
     val next = if (fullContextNextSend) before else after

@@ -25,4 +25,19 @@ class ChatCodeBlocksTest {
             splitCodeFences("> > ~~~inner\n> > one\n> ~~~outer\n> two\n> ~~~")
         )
     }
+
+    @Test fun stripsOnlyTheOpeningFenceIndentFromEachContentLine() {
+        val input = "  ~~~python\r\n  if True:\r\n      print(42)\r\n x = 1\r\n\tpass\r\n~~~"
+        assertEquals(
+            listOf(MarkdownPart.Code("python", "if True:\n    print(42)\nx = 1\n\tpass")),
+            splitCodeFences(input)
+        )
+    }
+
+    @Test fun removesIndentAfterTheQuoteMarkerWhileStreaming() {
+        assertEquals(
+            listOf(MarkdownPart.Code("python", "print(42)")),
+            splitCodeFences(">   ~~~python\n>   print(42)")
+        )
+    }
 }

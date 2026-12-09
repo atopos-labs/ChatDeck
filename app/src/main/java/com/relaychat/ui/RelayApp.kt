@@ -115,6 +115,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
         else -> chat?.assistantId
     }
     val assistant = assistants.firstOrNull { it.id == assistantId }
+    val generation = viewModel.generationForComposer(chat, assistant)
     val model = when {
         privateSession != null -> viewModel.modelFor(privateSession)
         selectedId == null -> viewModel.draftModel
@@ -350,6 +351,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                 ChatScreen(
                     model = model,
                     contextLimit = model?.let(viewModel::contextLimitFor),
+                    systemPrompt = generation.systemPrompt,
                     appearance = chatAppearance.value,
                     assistantBackground = assistant?.background,
                     assistantControl = {
@@ -414,7 +416,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                     savedPrompts = savedPrompts,
                     onInsertPrompt = { viewModel.insertSavedPrompt(it, privateSession?.id) },
                     onManagePrompts = openSavedPrompts,
-                    webSearchEnabled = viewModel.webSearchFor(chat),
+                    webSearchEnabled = generation.webSearch == true,
                     webSearchMode = model?.searchMode(viewModel.tavilyConfigured, privateChat = privateSession != null),
                     onConfigureSearch = openWebSearch.takeIf { privateSession == null },
                     onWebSearchChange = viewModel::updateWebSearch,

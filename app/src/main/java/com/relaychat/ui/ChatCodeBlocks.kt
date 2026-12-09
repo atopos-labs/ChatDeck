@@ -31,6 +31,7 @@ internal fun splitCodeFences(text: String): List<MarkdownPart> {
     val code = StringBuilder()
     var fenceChar: Char? = null
     var fenceLength = 0
+    var fenceIndent = 0
     var language = ""
     var quoteDepth = 0
     fun unquote(line: String, maximum: Int = Int.MAX_VALUE): Pair<String, Int> {
@@ -65,6 +66,7 @@ internal fun splitCodeFences(text: String): List<MarkdownPart> {
                 flushProse()
                 fenceChar = marker[0]
                 fenceLength = marker.length
+                fenceIndent = opening.groupValues[1].length
                 language = info.substringBefore(' ').substringBefore('\t')
                 quoteDepth = depth
             } else prose.append(line)
@@ -75,7 +77,7 @@ internal fun splitCodeFences(text: String): List<MarkdownPart> {
             if (indent <= 3 && count >= fenceLength && trimmed.drop(count).isBlank()) {
                 finishCode()
             } else {
-                code.append(candidate)
+                code.append(candidate, minOf(indent, fenceIndent), candidate.length)
                 if (line.endsWith('\n')) code.append('\n')
             }
         }

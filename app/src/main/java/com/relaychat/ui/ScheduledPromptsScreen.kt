@@ -80,7 +80,8 @@ internal fun ScheduledPromptsScreen(
     var title by rememberSaveable { mutableStateOf("") }
     var prompt by rememberSaveable { mutableStateOf("") }
     var modelRef by rememberSaveable { mutableStateOf<List<String>?>(null) }
-    var time by rememberSaveable { mutableStateOf(0L) }
+    var dateTime by rememberSaveable { mutableStateOf(LocalDateTime.now()) }
+    var defaultFirstAt by rememberSaveable { mutableStateOf<Long?>(null) }
     var zone by rememberSaveable { mutableStateOf(ZoneId.systemDefault().id) }
     var cadence by rememberSaveable { mutableStateOf(PromptCadence.ONCE) }
     var picker by rememberSaveable { mutableStateOf(false) }
@@ -88,7 +89,7 @@ internal fun ScheduledPromptsScreen(
     var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmDiscard by rememberSaveable { mutableStateOf(false) }
     var originalDraft by rememberSaveable { mutableStateOf<List<String>?>(null) }
-    var originalTime by rememberSaveable { mutableStateOf(0L) }
+    var originalDateTime by rememberSaveable { mutableStateOf(dateTime) }
     var originalCadence by rememberSaveable { mutableStateOf(PromptCadence.ONCE) }
     var error by remember { mutableStateOf<String?>(null) }
     var updating by remember { mutableStateOf(false) }
@@ -107,7 +108,7 @@ internal fun ScheduledPromptsScreen(
     fun draftSnapshot() = arrayListOf(title, prompt).apply {
         addAll(modelRef.orEmpty())
     }
-    val timingChanged = time != originalTime || cadence != originalCadence
+    val timingChanged = dateTime != originalDateTime || cadence != originalCadence
     fun closeForm() {
         formId = null
         originalDraft = null
@@ -123,14 +124,13 @@ internal fun ScheduledPromptsScreen(
         prompt = task?.prompt.orEmpty()
         modelRef = if (task != null) arrayListOf(task.providerId, task.modelId, task.modelLabel)
         else defaultModel?.takeIf { it.provider in viewModel.configured }?.let { arrayListOf(it.provider.name, it.id, it.label) }
-        time = when {
-            task == null || enable -> now + 3_600_000
-            else -> task.nextAt ?: task.firstAt
-        }
         zone = task?.zone ?: ZoneId.systemDefault().id
+        defaultFirstAt = if (task == null || enable) now + 3_600_000 else null
+        dateTime = defaultFirstAt?.let { LocalDateTime.ofInstant(Instant.ofEpochMilli(it), ZoneId.of(zone)) }
+            ?: requireNotNull(task).dateTimeForEditing()
         cadence = task?.cadence ?: PromptCadence.ONCE
         originalDraft = draftSnapshot()
-        originalTime = time
+        originalDateTime = dateTime
         originalCadence = cadence
         error = null
     }
@@ -167,8 +167,8 @@ internal fun ScheduledPromptsScreen(
     Column(Modifier.fillMaxSize().imePadding()) {
         PageHeader(if (formId == null) "Scheduled prompts" else if (newSchedule) "New scheduled prompt" else "Edit schedule", back)
         if (formId != null) {
-            val current = Instant.ofEpochMilli(time).atZone(ZoneId.of(zone))
-            fun applyDateTime(value: LocalDateTime) { time = value.atZone(current.zone).toInstant().toEpochMilli() }
+            val resolvedDateTime = dateTime.atZone(ZoneId.of(zone))
+            val restartTiming = newSchedule || autoEnable || timingChanged
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(title, { title = it.take(120) }, Modifier.fillMaxWidth(), enabled = !updating,
@@ -189,14 +189,18 @@ internal fun ScheduledPromptsScreen(
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(enabled = !updating, onClick = {
                         DatePickerDialog(context, { _, year, month, day ->
-                            applyDateTime(current.toLocalTime().atDate(java.time.LocalDate.of(year, month + 1, day)))
-                        }, current.year, current.monthValue - 1, current.dayOfMonth).show()
-                    }) { Text(current.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))) }
+                            dateTime = dateTime.toLocalTime().atDate(java.time.LocalDate.of(year, month + 1, day))
+                        }, dateTime.year, dateTime.monthValue - 1, dateTime.dayOfMonth).show()
+                    }) { Text(dateTime.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))) }
                     TextButton(enabled = !updating, onClick = {
                         TimePickerDialog(context, { _, hour, minute ->
-                            applyDateTime(current.toLocalDate().atTime(hour, minute))
-                        }, current.hour, current.minute, DateFormat.is24HourFormat(context)).show()
-                    }) { Text(current.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT))) }
+                            dateTime = dateTime.toLocalDate().atTime(hour, minute)
+                        }, dateTime.hour, dateTime.minute, DateFormat.is24HourFormat(context)).show()
+                    }) { Text(dateTime.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT))) }
+                }
+                if (resolvedDateTime.toLocalDateTime() != dateTime) {
+                    val adjusted = resolvedDateTime.format(scheduledDateTime)
+                    Text("A clock change moves this occurrence to $adjusted.", style = MaterialTheme.typography.bodySmall)
                 }
                 SettingChoice("Repeat", cadence.label, PromptCadence.entries.map { it.label to it }) {
                     if (!updating) cadence = it
@@ -208,7 +212,8 @@ internal fun ScheduledPromptsScreen(
                     prompt.isNotBlank() && selected?.provider in viewModel.configured, onClick = {
                         val id = formId ?: return@Button
                         val model = selected ?: return@Button
-                        val restartTiming = newSchedule || autoEnable || timingChanged
+                        val time = defaultFirstAt?.takeIf { dateTime == originalDateTime }
+                            ?: resolvedDateTime.toInstant().toEpochMilli()
                         if (restartTiming && time <= System.currentTimeMillis()) {
                             error = "Choose a time in the future."
                             return@Button
@@ -216,7 +221,8 @@ internal fun ScheduledPromptsScreen(
                         val draft = ScheduledPrompt(id, title.trim(), prompt.trim(), model.provider.name, model.id,
                             model.label, if (restartTiming) time else editing?.firstAt ?: time, zone, cadence,
                             if (restartTiming) time else editing?.nextAt,
-                            enabled = newSchedule || autoEnable || editing?.enabled == true)
+                            enabled = newSchedule || autoEnable || editing?.enabled == true,
+                            firstLocalDateTime = if (restartTiming) dateTime.toString() else editing?.firstLocalDateTime)
                         change {
                             scheduler.save(draft)
                             closeForm()
@@ -267,7 +273,7 @@ internal fun ScheduledPromptsScreen(
                             TextButton(enabled = !queued && !updating, onClick = { startForm(task) }) { Text("Edit") }
                             TextButton(enabled = !queued && !updating, onClick = {
                                 val now = System.currentTimeMillis()
-                                val next = task.nextAt?.takeIf { it > now } ?: task.cadence.next(task.firstAt, task.zone, now)
+                                val next = task.nextAt?.takeIf { it > now } ?: task.nextOccurrenceAfter(now)
                                 if (!task.enabled && next == null) startForm(task, enable = true)
                                 else change { scheduler.save(task.copy(enabled = !task.enabled, nextAt = if (task.enabled) task.nextAt else next)) }
                             }) { Text(if (task.enabled) "Pause" else if (task.cadence == PromptCadence.ONCE && task.nextAt == null) "Reschedule" else "Resume") }

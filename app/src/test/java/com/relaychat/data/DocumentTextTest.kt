@@ -47,6 +47,105 @@ class DocumentTextTest {
         }
     }
 
+    @Test fun strictDocxReadsWordParagraphsAndRuns() {
+        val entries = mapOf(
+            "[Content_Types].xml" to """
+                <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                    <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                    <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+                </Types>
+            """.trimIndent(),
+            "_rels/.rels" to """
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                    <Relationship Id="rId1" Type="http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument" Target="word/document.xml"/>
+                </Relationships>
+            """.trimIndent(),
+            "word/document.xml" to """
+                <w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main">
+                    <w:body>
+                        <w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr>
+                            <w:r><w:t>North</w:t></w:r><w:r><w:t>bound</w:t><w:tab/><w:t>9:15</w:t></w:r>
+                        </w:p>
+                        <w:p><w:r><w:t>Gate 4</w:t><w:br/><w:t>Track B</w:t></w:r></w:p>
+                    </w:body>
+                </w:document>
+            """.trimIndent()
+        )
+        archive("docx", entries) { file ->
+            assertEquals("Northbound\t9:15\nGate 4\nTrack B", DocumentText.extract(file, null))
+        }
+    }
+
+    @Test fun powerpointPreservesFormattedRunsParagraphsAndLineBreaks() {
+        assertPowerPointText(
+            "http://schemas.openxmlformats.org/presentationml/2006/main",
+            "http://schemas.openxmlformats.org/drawingml/2006/main",
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        )
+    }
+
+    @Test fun strictPowerpointReadsStrictPresentationRelationshipsAndDrawingText() {
+        assertPowerPointText(
+            "http://purl.oclc.org/ooxml/presentationml/main",
+            "http://purl.oclc.org/ooxml/drawingml/main",
+            "http://purl.oclc.org/ooxml/officeDocument/relationships"
+        )
+    }
+
+    private fun assertPowerPointText(presentationNamespace: String, drawingNamespace: String, relationshipNamespace: String) {
+        val entries = mapOf(
+            "[Content_Types].xml" to """
+                <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+                    <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+                    <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
+                    <Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
+                </Types>
+            """.trimIndent(),
+            "_rels/.rels" to """
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                    <Relationship Id="rId1" Type="$relationshipNamespace/officeDocument" Target="ppt/presentation.xml"/>
+                </Relationships>
+            """.trimIndent(),
+            "ppt/presentation.xml" to """
+                <p:presentation xmlns:p="$presentationNamespace" xmlns:r="$relationshipNamespace">
+                    <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+                    <p:sldSz cx="9144000" cy="6858000"/><p:notesSz cx="6858000" cy="9144000"/>
+                </p:presentation>
+            """.trimIndent(),
+            "ppt/_rels/presentation.xml.rels" to """
+                <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                    <Relationship Id="rId1" Type="$relationshipNamespace/slide" Target="slides/slide1.xml"/>
+                </Relationships>
+            """.trimIndent(),
+            "ppt/slides/slide1.xml" to """
+                <p:sld xmlns:p="$presentationNamespace" xmlns:a="$drawingNamespace">
+                    <p:cSld><p:spTree>
+                        <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
+                        <p:grpSpPr/>
+                        <p:sp>
+                            <p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+                            <p:spPr/>
+                            <p:txBody>
+                                <a:bodyPr/><a:lstStyle/>
+                                <a:p>
+                                    <a:r><a:t>Pipe</a:t></a:r><a:r><a:rPr b="1"/><a:t>line</a:t></a:r>
+                                    <a:r><a:t xml:space="preserve"> review </a:t></a:r>
+                                    <a:fld id="{A1B2C3D4-0000-4000-8000-000000000001}" type="slidenum"><a:t>1</a:t></a:fld>
+                                    <a:br/><a:r><a:t>Today</a:t></a:r>
+                                </a:p>
+                                <a:p/>
+                                <a:p><a:r><a:t>Next steps</a:t></a:r></a:p>
+                            </p:txBody>
+                        </p:sp>
+                    </p:spTree></p:cSld>
+                </p:sld>
+            """.trimIndent()
+        )
+        archive("pptx", entries) { file ->
+            assertEquals("Slide 1:\nPipeline review 1\nToday\n\nNext steps", DocumentText.extract(file, null))
+        }
+    }
+
     @Test fun epubRespectsSpineAndAllowsDoctype() {
         val chapter = """<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Second &amp; last</p></body></html>"""
         archive("epub", epub(chapter)) { assertEquals("First\n\n\nSecond & last", DocumentText.extract(it, null)) }

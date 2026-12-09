@@ -132,7 +132,7 @@ class ChatApi(
         }
         val call = request(provider, key, endpoint, options).apply {
             if (target.route == ImageRoute.GEMINI) header("Api-Revision", "2026-05-20")
-        }.post(imageRequestBody(target, image, options?.body.orEmpty())).build()
+        }.post(imageRequestBody(target, image, options?.body.orEmpty()).singleAttempt()).build()
         val json = readJson(provider, call, imageClient, MAX_IMAGE_JSON_BYTES, "image response")
         return imageFromResponse(target.route, json)
     }

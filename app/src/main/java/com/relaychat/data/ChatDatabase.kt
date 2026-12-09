@@ -287,7 +287,7 @@ interface ChatDao {
 @Database(
     entities = [Conversation::class, Message::class, MessageSearchIndex::class, ReplyAlternative::class, AssistantProfile::class,
         SavedPrompt::class, ScheduledPrompt::class, ImageCreation::class, ChatCompaction::class],
-    version = 14,
+    version = 15,
     exportSchema = false
 )
 abstract class ChatDatabase : RoomDatabase() {
@@ -395,6 +395,11 @@ abstract class ChatDatabase : RoomDatabase() {
                 )""".trimIndent())
             }
         }
+        private val migration14To15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE ScheduledPrompt ADD COLUMN firstLocalDateTime TEXT")
+            }
+        }
 
         fun get(context: Context): ChatDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
@@ -402,7 +407,8 @@ abstract class ChatDatabase : RoomDatabase() {
                 ChatDatabase::class.java,
                 "relay-chat.db"
             ).addMigrations(migration1To2, migration2To3, migration3To4, migration4To5, migration5To6, migration6To7,
-                migration7To8, migration8To9, migration9To10, migration10To11, migration11To12, migration12To13, migration13To14)
+                migration7To8, migration8To9, migration9To10, migration10To11, migration11To12, migration12To13,
+                migration13To14, migration14To15)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) { installMessageSearchIndex(db) }
                 }).build().also { instance = it }

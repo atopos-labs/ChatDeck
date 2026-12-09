@@ -122,6 +122,7 @@ import io.noties.markwon.ext.tables.TablePlugin
 internal fun ChatScreen(
     model: ChatModel?,
     contextLimit: Int?,
+    systemPrompt: String?,
     appearance: ChatAppearance,
     assistantBackground: AssistantBackground?,
     assistantControl: @Composable () -> Unit,
@@ -241,7 +242,7 @@ internal fun ChatScreen(
                 assistantControl()
             }
             ChatContextMeter(privateSession?.id ?: chatId, contextLimit,
-                messages, draft, attachments, compaction, compacting, fullContextNextSend, !busy && !loadingChat && !importingAttachment,
+                messages, draft, attachments, systemPrompt, compaction, compacting, fullContextNextSend, !busy && !loadingChat && !importingAttachment,
                 onCompactChat, onToggleFullContext)
             if (needsKey && model != null) {
                 Surface(
@@ -374,6 +375,7 @@ internal fun ChatScreen(
 @Composable
 private fun EditPromptDialog(message: Message, busy: Boolean, onDismiss: () -> Unit, onSubmit: (String) -> Unit) {
     var input by rememberSaveable(message.id) { mutableStateOf(message.text) }
+    var overLimit by rememberSaveable(message.id) { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Edit prompt") },
@@ -382,9 +384,14 @@ private fun EditPromptDialog(message: Message, busy: Boolean, onDismiss: () -> U
                 Text("A successful reply replaces the messages after this prompt. The current conversation stays intact if generation fails or you stop it.")
                 OutlinedTextField(
                     value = input,
-                    onValueChange = { if (it.length <= ChatViewModel.MAX_PROMPT_CHARS) input = it },
+                    onValueChange = {
+                        overLimit = it.length > ChatViewModel.MAX_PROMPT_CHARS
+                        if (!overLimit) input = it
+                    },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Prompt") },
+                    isError = overLimit,
+                    supportingText = if (overLimit) ({ Text(ChatViewModel.PROMPT_LENGTH_ERROR) }) else null,
                     maxLines = 8
                 )
             }

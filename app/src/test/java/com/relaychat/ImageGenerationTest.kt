@@ -60,6 +60,47 @@ class ImageGenerationTest {
     }
 
     @Test
+    fun customStudioHonorsReportedInputsAndOutputs() {
+        val provider = CustomProvider("custom_11111111-1111-4111-8111-111111111111", "Fixture",
+            "https://example.org/v1/", ChatProtocol.CHAT_COMPLETIONS, "models", "chat/completions")
+        val report = ModelCatalogInfo(false, listOf("image"), listOf("image"), emptySet(), null, null, null)
+        val model = ChatModel(provider, "editor", "Editor", catalogInfo = report)
+        assertNull(model.withModelSettings(null).toStudioModel())
+        assertTrue(model.withModelSettings(imageSettings("")).toStudioModel()!!.edits)
+
+        val otherInput = model.copy(catalogInfo = report.copy(inputs = listOf("coordinates")))
+        assertNull(otherInput.withModelSettings(null).toStudioModel())
+
+        val noInputReport = model.copy(catalogInfo = report.copy(inputs = emptyList())).withModelSettings(null)
+        assertTrue(noInputReport.toStudioModel()!!.canGenerate)
+        assertFalse(noInputReport.toStudioModel()!!.edits)
+        val textInput = model.copy(catalogInfo = report.copy(inputs = listOf("text")))
+        val cases = listOf(
+            textInput.withModelSettings(null) to """["image"]""",
+            textInput.copy(catalogInfo = report.copy(inputs = listOf("text"), outputs = listOf("image", "text")))
+                .withModelSettings(null) to """["image","text"]"""
+        )
+        for ((candidate, expected) in cases) {
+            val body = Buffer()
+            imageRequestBody(candidate.toStudioModel()!!, prompt, "").writeTo(body)
+            assertEquals(expected, JSONObject(body.readUtf8()).getJSONArray("modalities").toString())
+        }
+    }
+
+    @Test
+    fun billableImagePostIsNotReplayedAfterServiceUnavailable() = runBlocking {
+        MockWebServer().use { server ->
+            val api = ChatApi(endpoints = mapOf(Provider.OPENAI to server.url("/v1/")))
+            val target = ChatModel(Provider.OPENAI, "gpt-image-fixture", "Image").toStudioModel()!!
+            server.enqueue(MockResponse().setResponseCode(503).setHeader("Retry-After", "0"))
+            server.enqueue(base64Reply())
+            val failure = runCatching { api.generateImage(target, "fixture", prompt, null) }.exceptionOrNull()
+            assertEquals(1, server.requestCount)
+            assertEquals(503, (failure as ChatFailure).statusCode)
+        }
+    }
+
+    @Test
     fun presetsAndRouterCatalogUseManualImageOverrides() = runBlocking {
         MockWebServer().use { server ->
             val api = ChatApi(endpoints = mapOf(

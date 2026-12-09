@@ -50,7 +50,6 @@ internal object UsageBudgetNotifications {
             .setContentIntent(openSpend)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
-            .setOnlyAlertOnce(true)
             .build()
         return runCatching { manager.notify(NOTIFICATION_ID, notification) }.isSuccess
     }

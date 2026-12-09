@@ -122,6 +122,17 @@ class ChatCompactionTest {
     }
 
     @Test
+    fun pendingTextEstimateCountsTrimmedPromptDocumentsAndSystemPrompt() {
+        val attachments = listOf(
+            ChatAttachment("note", "note.txt", "text/plain", 120),
+            ChatAttachment("photo", "photo.png", "image/png", 10_000)
+        )
+
+        assertEquals(132L, pendingTextContextCharacters("  hello  ", attachments, "system!"))
+        assertEquals(125L, pendingTextContextCharacters("  hello  ", attachments, null))
+    }
+
+    @Test
     fun pendingPromptCountsAsOneOfTheFourRecentTurns() {
         val savedTurns = history.take(8)
 

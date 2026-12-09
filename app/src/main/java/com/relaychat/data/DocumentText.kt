@@ -24,7 +24,22 @@ object DocumentText {
     private const val MAX_TOTAL_XML_BYTES = 32 * 1024 * 1024
     private const val MAX_ENTRIES = 2000
     private const val MAX_PARTS = 500
-    private const val WORD_NAMESPACE = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    private val wordNamespaces = setOf(
+        "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+        "http://purl.oclc.org/ooxml/wordprocessingml/main"
+    )
+    private val presentationNamespaces = setOf(
+        "http://schemas.openxmlformats.org/presentationml/2006/main",
+        "http://purl.oclc.org/ooxml/presentationml/main"
+    )
+    private val drawingNamespaces = setOf(
+        "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "http://purl.oclc.org/ooxml/drawingml/main"
+    )
+    private val relationshipNamespaces = listOf(
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        "http://purl.oclc.org/ooxml/officeDocument/relationships"
+    )
 
     fun extract(file: File, mimeType: String?, name: String = file.name): String {
         if (!file.isFile || !file.canRead()) throw DocumentTextException("Cannot read this document. Please attach it again.")
@@ -148,10 +163,12 @@ object DocumentText {
 
     private fun docx(zip: Archive): String {
         val doc = zip.xml("word/document.xml")
-        val paragraphs = doc.getElementsByTagNameNS(WORD_NAMESPACE, "p")
+        val paragraphs = doc.getElementsByTagNameNS("*", "p")
         val result = StringBuilder()
         for (i in 0 until paragraphs.length) {
-            val children = paragraphs.item(i).childNodes
+            val paragraph = paragraphs.item(i)
+            if (paragraph.namespaceURI !in wordNamespaces) continue
+            val children = paragraph.childNodes
             for (j in 0 until children.length) appendWordText(result, children.item(j))
             appendBounded(result, "\n")
             if (result.length >= MAX_TEXT_CHARS) break
@@ -161,7 +178,7 @@ object DocumentText {
 
     private fun appendWordText(out: StringBuilder, node: Node) {
         if (out.length >= MAX_TEXT_CHARS || node !is Element) return
-        if (node.namespaceURI == WORD_NAMESPACE) {
+        if (node.namespaceURI in wordNamespaces) {
             when (node.localName) {
                 "p", "pPr", "rPr" -> return
                 "t" -> return appendBounded(out, node.textContent)
@@ -176,19 +193,47 @@ object DocumentText {
     private fun pptx(zip: Archive): String {
         val presentation = zip.xml("ppt/presentation.xml")
         val relationships = relationships(zip.xml("ppt/_rels/presentation.xml.rels"))
-        val slides = presentation.getElementsByTagNameNS("http://schemas.openxmlformats.org/presentationml/2006/main", "sldId")
-        if (slides.length > MAX_PARTS) throw DocumentTextException("This presentation has too many slides to read safely.")
+        val slideIds = presentation.getElementsByTagNameNS("*", "sldId")
+        val slides = (0 until slideIds.length).mapNotNull { index ->
+            (slideIds.item(index) as Element).takeIf { it.namespaceURI in presentationNamespaces }
+        }
+        if (slides.size > MAX_PARTS) throw DocumentTextException("This presentation has too many slides to read safely.")
         val result = StringBuilder()
-        for (i in 0 until slides.length) {
-            val id = (slides.item(i) as Element).getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id")
+        for ((index, slideId) in slides.withIndex()) {
+            val id = relationshipNamespaces.firstNotNullOfOrNull { namespace ->
+                slideId.getAttributeNS(namespace, "id").takeIf(String::isNotEmpty)
+            }
             val target = relationships[id] ?: throw DocumentTextException("This presentation has a missing slide.")
             val slide = zip.xml(resolve("ppt/presentation.xml", target))
-            val texts = slide.getElementsByTagNameNS("http://schemas.openxmlformats.org/drawingml/2006/main", "t")
-            if (texts.length > 0) appendBounded(result, "Slide ${i + 1}:\n")
-            for (j in 0 until texts.length) appendBounded(result, texts.item(j).textContent + "\n")
+            val slideText = StringBuilder()
+            appendDrawingText(slideText, slide.documentElement)
+            if (slideText.isNotBlank()) {
+                appendBounded(result, "Slide ${index + 1}:\n")
+                appendBounded(result, slideText.toString())
+            }
             if (result.length >= MAX_TEXT_CHARS) break
         }
         return result.toString()
+    }
+
+    private fun appendDrawingText(out: StringBuilder, node: Node, inParagraph: Boolean = false) {
+        if (out.length >= MAX_TEXT_CHARS || node !is Element) return
+        val drawingElement = node.namespaceURI in drawingNamespaces
+        if (drawingElement) {
+            when (node.localName) {
+                "pPr", "rPr", "endParaRPr" -> return
+                "t" -> {
+                    appendBounded(out, node.textContent)
+                    if (!inParagraph) appendBounded(out, "\n")
+                    return
+                }
+                "br" -> return appendBounded(out, "\n")
+            }
+        }
+        val paragraph = drawingElement && node.localName == "p"
+        val children = node.childNodes
+        for (i in 0 until children.length) appendDrawingText(out, children.item(i), inParagraph || paragraph)
+        if (paragraph) appendBounded(out, "\n")
     }
 
     private fun epub(zip: Archive): String {

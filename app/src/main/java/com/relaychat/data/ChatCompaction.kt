@@ -84,6 +84,9 @@ internal fun List<Message>.textContextCharacters(): Long = requestMessages().sum
 
 internal fun estimatedTextTokens(characters: Long): Long = (characters + 3) / 4
 
+internal fun pendingTextContextCharacters(prompt: String, attachments: List<ChatAttachment>, systemPrompt: String?): Long =
+    prompt.trim().length.toLong() + attachments.filter { it.isText }.sumOf { it.size } + systemPrompt.orEmpty().length
+
 internal fun List<Message>.compactedTextContextCharacters(active: ChatCompaction?): Long =
     recentMessages(active).textContextCharacters() + (active?.asTurn()?.text?.length ?: 0)
 

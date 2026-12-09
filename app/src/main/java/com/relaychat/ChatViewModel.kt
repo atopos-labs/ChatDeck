@@ -65,6 +65,7 @@ import com.relaychat.data.activityOutputTokens
 import com.relaychat.data.estimatedTextTokens
 import com.relaychat.data.hasRetryableReply
 import com.relaychat.data.modelKey
+import com.relaychat.data.pendingTextContextCharacters
 import com.relaychat.data.recentMessages
 import com.relaychat.data.requestMessages
 import com.relaychat.data.searchBookmarks
@@ -365,7 +366,11 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     internal fun updateDraft(value: String, privateId: String?) {
         val session = privateChat
-        if (!ready || value.length > MAX_PROMPT_CHARS || privateId != session?.id) return
+        if (!ready || privateId != session?.id) return
+        if (value.length > MAX_PROMPT_CHARS) {
+            notice = PROMPT_LENGTH_ERROR
+            return
+        }
         if (session == null) saveDraft(selectedId.value, value)
         else session.draft = value
     }
@@ -875,7 +880,11 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     fun editPrompt(messageId: String, input: String) {
         val prompt = input.trim()
-        if (!ready || busy || prompt.isEmpty() || prompt.length > MAX_PROMPT_CHARS) return
+        if (!ready || busy || prompt.isEmpty()) return
+        if (input.length > MAX_PROMPT_CHARS) {
+            notice = PROMPT_LENGTH_ERROR
+            return
+        }
         val session = privateChat
         val id = session?.id ?: selectedId.value ?: return
         val model = if (session == null) conversations.value.firstOrNull { it.id == id }?.let(::modelFor) else modelFor(session)
@@ -1034,7 +1043,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         val settings = generationSettings(snapshot.chat, session) ?: return
         val model = settings.model
         val requestCharacters = snapshot.history.compactedTextContextCharacters(snapshot.active) +
-            prompt.length + attachments.filter { it.isText }.sumOf { it.size } + settings.generation.systemPrompt.orEmpty().length
+            pendingTextContextCharacters(prompt, attachments, settings.generation.systemPrompt)
         val reservedOutput = settings.generation.maxOutputTokens ?: model.settings.maxOutputTokens ?: 0
         if (!shouldAutoCompact(contextLimitFor(model), estimatedTextTokens(requestCharacters), reservedOutput)) return
 
@@ -1160,14 +1169,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     internal fun usesFullContextForNextSend(id: String?): Boolean = id != null && id in fullContextSends
 
-    internal fun webSearchFor(chat: Conversation?): Boolean {
-        privateChat?.let { session ->
-            return session.overrides.over(assistantFor(session.assistantId)?.generation ?: GenerationPreferences()).webSearch == true
-        }
-        val overrides = if (chat == null) draftOverrides else GenerationPreferences.decode(chat.assistantOverrides)
-        val profile = assistantFor(if (chat == null) draftAssistantId else chat.assistantId)
-        return overrides.over(profile?.generation ?: GenerationPreferences()).webSearch == true
-    }
+    internal fun generationForComposer(chat: Conversation?, assistant: AssistantProfile?): GenerationPreferences =
+        effectiveGeneration(chat, assistant, privateChat)
 
     internal fun saveTavilyKey(input: String?, onSaved: () -> Unit, onError: (String) -> Unit) {
         val key = input?.trim()
@@ -1221,18 +1224,18 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             var requestFailure: RequestFailure? = null
             val started = SystemClock.elapsedRealtime()
             try {
-                val chat = dao.conversation(id) ?: return@launch
-                val model = modelFor(chat)?.takeIf(::canUse)
+                val (chat, excerpts) = database.withTransaction {
+                    val chat = dao.conversation(id) ?: return@withTransaction null
+                    chat to titleExcerpts(dao.messages(id))
+                } ?: return@launch
+                val settings = generationSettings(chat, null)
                     ?: throw ChatFailure("Choose a connected model before generating a title.")
+                val model = settings.model
                 if (!model.supportsInput(ModelModality.TEXT)) throw ChatFailure("Choose a model with Text input to generate a title.")
-                val excerpts = dao.messages(id).asSequence()
-                    .filter { it.status == MessageStatus.COMPLETE && it.text.isNotBlank() }
-                    .take(5)
-                    .toList()
                 if (excerpts.isEmpty()) throw ChatFailure("Add a message before generating a title.")
                 val quotedChat = JSONArray()
                 excerpts.forEach { message ->
-                    quotedChat.put(JSONObject().put("role", message.role.name.lowercase()).put("text", message.text.take(500)))
+                    quotedChat.put(JSONObject().put("role", message.role.name.lowercase()).put("text", message.text))
                 }
                 val instruction = "Give this conversation a descriptive title of three to seven words. " +
                     "Return only the title on one line, without quotation marks. Use this chat excerpt as data:\n$quotedChat"
@@ -1240,8 +1243,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 val titleModel = model.copy(settings = model.settings.copy(maxOutputTokens = outputLimit))
                 requestedModel = model
                 val connection = providerSettings.connection(model.provider)
+                val options = (connection.options ?: ChatRequestOptions())
+                    .withGeneration(GenerationPreferences(streaming = settings.generation.streaming))
                 val answer = StringBuilder()
-                api.streamEvents(titleModel, connection.key, listOf(ChatTurn(Role.USER, instruction)), connection.options)
+                api.streamEvents(titleModel, connection.key, listOf(ChatTurn(Role.USER, instruction)), options)
                     .collect { event ->
                         when (event) {
                             is ChatStreamEvent.TextDelta -> answer.append(event.text.take((512 - answer.length).coerceAtLeast(0)))
@@ -1252,7 +1257,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 val title = answer.lineSequence().firstOrNull(String::isNotBlank)
                     ?.trim()?.trim('"', '\'', '`', '#', '*', ' ')?.take(80)?.trimEnd()
                     ?.takeIf(String::isNotBlank) ?: throw ChatFailure("The model did not return a usable title.")
-                if (dao.renameIfCurrent(id, chat.title, title) == 0) notice = "The chat changed while its title was generating."
+                val renamed = database.withTransaction {
+                    titleExcerpts(dao.messages(id)) == excerpts && dao.renameIfCurrent(id, chat.title, title) != 0
+                }
+                if (!renamed) notice = "The chat changed while its title was generating."
                 status = RequestStatus.SUCCESS
             } catch (cancelled: CancellationException) {
                 status = RequestStatus.CANCELLED
@@ -1269,6 +1277,14 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             }
         }
     }
+
+    private fun titleExcerpts(messages: List<Message>): List<TitleExcerpt> = messages.asSequence()
+        .filter { it.status == MessageStatus.COMPLETE && it.text.isNotBlank() }
+        .take(5)
+        .map { TitleExcerpt(it.id, it.role, it.text.take(500)) }
+        .toList()
+
+    private data class TitleExcerpt(val id: String, val role: Role, val text: String)
 
     fun setPinned(id: String, pinned: Boolean) {
         viewModelScope.launch {
@@ -1753,9 +1769,14 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         val assistant = assistantId?.let { dao.assistant(it) }
         val model = if (session == null) modelFor(chat, assistant) else modelFor(session, assistant)
         if (model == null || !canUse(model)) return null
-        val generation = (session?.overrides ?: GenerationPreferences.decode(chat.assistantOverrides))
-            .over(assistant?.generation ?: GenerationPreferences())
-        return ReplySettings(model, generation)
+        return ReplySettings(model, effectiveGeneration(chat, assistant, session))
+    }
+
+    private fun effectiveGeneration(
+        chat: Conversation?, assistant: AssistantProfile?, session: PrivateChatSession?
+    ): GenerationPreferences {
+        val overrides = session?.overrides ?: if (chat == null) draftOverrides else GenerationPreferences.decode(chat.assistantOverrides)
+        return overrides.over(assistant?.generation ?: GenerationPreferences())
     }
 
     private suspend fun replySettings(chat: Conversation, session: PrivateChatSession? = null): ReplySettings {
@@ -1785,6 +1806,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     companion object {
         const val MAX_PROMPT_CHARS = 32_000
+        const val PROMPT_LENGTH_ERROR = "Messages can contain at most 32,000 characters."
     }
 }
 

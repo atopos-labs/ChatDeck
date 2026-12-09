@@ -31,8 +31,14 @@ internal data class StudioModel(
 ) {
     val key: String get() = "${model.provider.name}:${model.id}"
     val edits: Boolean get() = if (model.hasSettingsOverride) model.supportsInput(ModelModality.IMAGE) else advertisedEdits
-    val canGenerate: Boolean get() = !model.hasSettingsOverride ||
-        (ModelModality.IMAGE in model.settings.outputModalities && model.supportsInput(ModelModality.TEXT))
+    val canGenerate: Boolean get() = when {
+        model.hasSettingsOverride ->
+            ModelModality.IMAGE in model.settings.outputModalities && model.supportsInput(ModelModality.TEXT)
+        route == ImageRoute.CUSTOM_CHAT -> model.catalogInfo?.inputs.orEmpty().let { inputs ->
+            inputs.isEmpty() || inputs.any { it.equals("text", ignoreCase = true) }
+        }
+        else -> true
+    }
 }
 
 internal data class ImageInput(val mimeType: String, val bytes: ByteArray) {
@@ -120,7 +126,8 @@ internal fun imageRequestBody(target: StudioModel, image: StudioRequest, provide
             val config = payload.optJSONObject("image_config") ?: JSONObject()
             aspect.ratio?.let { config.put("aspect_ratio", it) }
             val modalities = JSONArray().put("image")
-            if (!target.model.hasSettingsOverride || ModelModality.TEXT in target.model.settings.outputModalities) {
+            val outputUnknown = !target.model.hasSettingsOverride && target.model.catalogInfo?.outputs.isNullOrEmpty()
+            if (outputUnknown || ModelModality.TEXT in target.model.settings.outputModalities) {
                 modalities.put("text")
             }
             payload.put("model", modelId).put("stream", false).put("modalities", modalities)
