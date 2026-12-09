@@ -181,6 +181,29 @@ internal fun defaultModelSettings(provider: ProviderProfile, id: String): ModelS
     return ModelSettings(inputModalities = if (image) setOf(ModelModality.TEXT, ModelModality.IMAGE) else setOf(ModelModality.TEXT))
 }
 
+internal fun ChatModel.automaticSettings(): ModelSettings {
+    val defaults = defaultModelSettings(provider, id)
+    val report = catalogInfo ?: return defaults
+    fun modalities(labels: List<String>): Set<ModelModality> = labels.mapNotNullTo(linkedSetOf()) { label ->
+        when (label.lowercase(Locale.ROOT)) {
+            "text" -> ModelModality.TEXT
+            "image" -> ModelModality.IMAGE
+            "audio" -> ModelModality.AUDIO
+            "video" -> ModelModality.VIDEO
+            "file", "pdf", "document" -> ModelModality.FILE
+            else -> null
+        }
+    }
+    return defaults.copy(
+        inputModalities = modalities(report.inputs).ifEmpty { defaults.inputModalities },
+        outputModalities = modalities(report.outputs).ifEmpty { defaults.outputModalities },
+        capabilities = report.capabilities
+    )
+}
+
+internal fun ChatModel.withModelSettings(manual: ModelSettings?): ChatModel =
+    copy(settings = manual ?: automaticSettings(), hasSettingsOverride = manual != null)
+
 internal const val MAX_REQUEST_OPTIONS_BYTES = 8192
 private val ownedFields = setOf(
     "model", "input", "messages", "contents", "stream", "store", "max_tokens", "max_output_tokens",

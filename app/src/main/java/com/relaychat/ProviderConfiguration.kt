@@ -17,7 +17,7 @@ import com.relaychat.data.RequestActivityStore
 import com.relaychat.data.RequestSource
 import com.relaychat.data.RequestStatus
 import com.relaychat.data.StoredRequestOptions
-import com.relaychat.data.defaultModelSettings
+import com.relaychat.data.withModelSettings
 import com.relaychat.data.parseHeaders
 import com.relaychat.data.requestFields
 import com.relaychat.network.ChatApi
@@ -74,7 +74,7 @@ internal class ProviderConfiguration(
 
     fun resolveModel(model: ChatModel): ChatModel {
         val provider = provider(model.provider.name) ?: model.provider
-        return model.copy(provider = provider, settings = override(model) ?: defaultModelSettings(provider, model.id))
+        return model.copy(provider = provider).withModelSettings(override(model))
     }
 
     suspend fun editFields(provider: CustomProvider): ProviderEditFields = withContext(Dispatchers.IO) {

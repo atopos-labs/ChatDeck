@@ -45,6 +45,8 @@ ChatDeck includes native presets for **OpenAI**, **Anthropic**, and **Google Gem
 
 The **Images** workspace supports **OpenAI Images**, **Gemini Interactions**, **OpenRouter Images**, and compatible custom Chat Completions models that return image data inline. Editing and aspect-ratio controls follow the selected model’s capabilities.
 
+In **Settings → Models**, select a provider and a model to see its reported capabilities. Choose **Edit model settings → Customize this model** to override the defaults for that provider and model. For AnonRouter, ChatDeck supplements missing capabilities from its public catalog without sending your key.
+
 ## Architecture
 
 ![ChatDeck architecture showing the Compose UI, chat and image workflows, WorkManager, local storage, and direct provider requests](docs/architecture.svg)

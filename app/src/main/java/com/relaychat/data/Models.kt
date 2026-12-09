@@ -168,7 +168,8 @@ data class ChatModel(
     val id: String,
     val label: String,
     val settings: ModelSettings = defaultModelSettings(provider, id),
-    val catalogInfo: ModelCatalogInfo? = null
+    val catalogInfo: ModelCatalogInfo? = null,
+    val hasSettingsOverride: Boolean = false
 ) {
     val isUncensoredVariant: Boolean
         get() = uncensoredName.containsMatchIn("$id $label")

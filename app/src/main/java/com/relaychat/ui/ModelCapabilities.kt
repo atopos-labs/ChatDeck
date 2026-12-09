@@ -76,6 +76,7 @@ internal fun ChatModel.pickerFeatureBadges(): List<String> = ModelListFilter.ent
 
 private fun ChatModel.capabilitySource(capability: ModelCapability?): String? = when {
     capability == null -> null
+    hasSettingsOverride && capability !in settings.capabilities -> null
     capability in catalogInfo?.capabilities.orEmpty() -> "Reported"
     capability in settings.capabilities -> "Configured"
     else -> null

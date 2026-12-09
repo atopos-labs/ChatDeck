@@ -116,6 +116,13 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
         selectedId == null -> viewModel.draftModel
         else -> chat?.let(viewModel::modelFor)
     }
+    val activeProvider = model?.provider
+    val providerConnected = activeProvider in viewModel.configured
+    LaunchedEffect(activeProvider, providerConnected) {
+        if (activeProvider != null && providerConnected && activeProvider !in viewModel.models) {
+            viewModel.refreshModels(activeProvider)
+        }
+    }
     val activeChatId = privateSession?.id ?: selectedId
     var screen by rememberSaveable { mutableStateOf(Screen.CHAT) }
     var usageSpendLaunch by rememberSaveable { mutableIntStateOf(0) }

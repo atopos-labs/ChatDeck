@@ -9,6 +9,7 @@ import com.relaychat.data.ModelCapability
 import com.relaychat.data.ModelModality
 import com.relaychat.data.Provider
 import com.relaychat.data.Role
+import com.relaychat.network.ChatRequestOptions
 import com.relaychat.network.ChatApi
 import com.relaychat.network.ChatFailure
 import com.relaychat.ui.catalogDetails
@@ -394,7 +395,7 @@ class ChatApiTest {
         assertEquals("vendor/chat", model.id)
         assertEquals("Chat", model.label)
         assertEquals(listOf("text", "image"), requireNotNull(model.catalogInfo).inputs)
-        assertFalse(model.supportsInput(ModelModality.IMAGE))
+        assertTrue(model.supportsInput(ModelModality.IMAGE))
     }
 
     @Test
@@ -421,8 +422,53 @@ class ChatApiTest {
         assertEquals(setOf(ModelCapability.TOOLS, ModelCapability.REASONING), catalog.capabilities)
         assertEquals(setOf(CatalogFeature.WEB_ACCESS, CatalogFeature.STREAMING), catalog.features)
         assertTrue(model.catalogDetails(reportedOnly = true).containsAll(listOf("Reasoning", "Tools", "Streaming", "Provider web access", "Outputs text")))
-        assertFalse(model.supportsInput(ModelModality.IMAGE))
+        assertTrue(model.supportsInput(ModelModality.IMAGE))
         assertEquals("/v1/models", server.takeRequest().path)
+    }
+
+    @Test
+    fun anonRouterFillsMissingInputsByExactIdWithoutSendingSecretsOrAddingPublicModels() = runBlocking {
+        val api = ChatApi(endpoints = mapOf(Provider.ANONROUTER to server.url("/v1/")),
+            anonRouterCatalogUrl = server.url("/public/models"))
+        val keyed = """{"data":[
+            {"id":"vision","model_type":"text"},
+            {"id":"explicit-text","input_modalities":["text"]},
+            {"id":"no-vision","capabilities":{"vision":false,"tools":false,"reasoning":{"supported":false}}},
+            {"id":"unknown","model_type":"text"}
+        ]}"""
+        server.enqueue(MockResponse().setBody(keyed))
+        server.enqueue(MockResponse().setBody("""{"models":[
+            {"id":"vision","primaryModality":"text","modalities":["text","image"],"features":["vision","tool-calling","reasoning"]},
+            {"id":"explicit-text","primaryModality":"text","modalities":["text","image"],"features":["vision"]},
+            {"id":"no-vision","primaryModality":"text","modalities":["text","image"],"features":["vision","tool-calling","reasoning"]},
+            {"id":"public-only","primaryModality":"text","modalities":["text","image"]}
+        ]}"""))
+        val first = api.listModels(Provider.ANONROUTER, "fixture", ChatRequestOptions(headers = mapOf("X-Private" to "secret")))
+        assertEquals(listOf("vision"), first.filter { it.supportsInput(ModelModality.IMAGE) }.map { it.id })
+        assertEquals(setOf(ModelCapability.TOOLS, ModelCapability.REASONING), first.single { it.id == "vision" }.settings.capabilities)
+        assertTrue(first.single { it.id == "no-vision" }.settings.capabilities.isEmpty())
+        assertFalse(first.any { it.id == "public-only" })
+        assertTrue(first.single { it.id == "unknown" }.catalogInfo!!.inputs.isEmpty())
+        assertEquals("Bearer fixture", server.takeRequest().getHeader("Authorization"))
+        val publicRequest = server.takeRequest()
+        assertEquals("/public/models", publicRequest.path)
+        assertNull(publicRequest.getHeader("Authorization"))
+        assertNull(publicRequest.getHeader("X-Private"))
+        server.enqueue(MockResponse().setBody(keyed))
+        assertEquals(first, api.listModels(Provider.ANONROUTER, "fixture"))
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun anonRouterStillListsAuthorizedModelsWhenSupplementIsUnavailable() = runBlocking {
+        val api = ChatApi(endpoints = mapOf(Provider.ANONROUTER to server.url("/v1/")),
+            anonRouterCatalogUrl = server.url("/public/models"))
+        server.enqueue(MockResponse().setBody("""{"data":[{"id":"unknown","model_type":"text"}]}"""))
+        server.enqueue(MockResponse().setResponseCode(503))
+        val model = api.listModels(Provider.ANONROUTER, "fixture").single()
+        assertEquals("unknown", model.id)
+        assertTrue(model.catalogInfo!!.inputs.isEmpty())
+        assertFalse(model.supportsInput(ModelModality.IMAGE))
     }
 
     @Test

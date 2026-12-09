@@ -1,5 +1,6 @@
 package com.relaychat
 
+import com.relaychat.data.withModelSettings
 import com.relaychat.data.ChatModel
 import com.relaychat.data.CustomProvider
 import com.relaychat.data.ModelCatalogInfo
@@ -68,7 +69,7 @@ class ModelPickerTest {
         assertEquals(listOf(custom), sections.recent)
         assertEquals(emptyList<ChatModel>(), sections.catalog)
         assertEquals("Text · Images", vision.inputSummary())
-        assertEquals("Text only", model("audio", "Audio flag", ModelModality.AUDIO).inputSummary())
+        assertEquals("Text enabled · Input capabilities unreported", model("audio", "Audio flag", ModelModality.AUDIO).inputSummary())
     }
 
     @Test
@@ -111,14 +112,32 @@ class ModelPickerTest {
 
         assertTrue(advertisedVision.reportedCapabilities(ModelCatalogState.LOADED).contains("Inputs text, image"))
         assertTrue(advertisedVision.modelSummaryBadges().contains("Input · Text, Image"))
-        assertEquals("Text only", advertisedVision.inputSummary())
-        assertFalse(advertisedVision.isImageReady(providerConfigured = true, catalogOnly = false))
-        assertTrue(advertisedVision.matchesModelFilters(
+        val detected = advertisedVision.withModelSettings(null)
+        assertEquals("Text · Images", detected.inputSummary())
+        assertTrue(detected.isImageReady(providerConfigured = true, catalogOnly = false))
+        val manual = detected.withModelSettings(ModelSettings())
+        assertEquals("Text enabled manually", manual.inputSummary())
+        assertTrue(manual.pickerFeatureBadges().isEmpty())
+        assertFalse(manual.isImageReady(providerConfigured = true, catalogOnly = false))
+        assertEquals(detected, manual.withModelSettings(null))
+
+        assertTrue(manual.matchesModelFilters(
             ModelListFilter.IMAGES.mask, favorite = false, providerConfigured = true, catalogOnly = false, managing = true
         ))
-        assertFalse(advertisedVision.matchesModelFilters(
+        assertFalse(manual.matchesModelFilters(
             ModelListFilter.IMAGES.mask, favorite = false, providerConfigured = true, catalogOnly = false, managing = false
         ))
+    }
+
+    @Test
+    fun manualImageInputSurvivesACatalogRefreshAndCanReturnToAutomatic() {
+        val route = ChatModel(Provider.ANONROUTER, "vendor/chat", "Chat")
+        val manual = ModelSettings(inputModalities = setOf(ModelModality.TEXT, ModelModality.IMAGE))
+        assertTrue(route.withModelSettings(manual).isImageReady(true, false))
+        val refreshed = route.copy(catalogInfo = ModelCatalogInfo(true, listOf("text"), listOf("text"),
+            emptySet(), null, null, null))
+        assertTrue(refreshed.withModelSettings(manual).isImageReady(true, false))
+        assertFalse(refreshed.withModelSettings(null).isImageReady(true, false))
     }
 
     @Test

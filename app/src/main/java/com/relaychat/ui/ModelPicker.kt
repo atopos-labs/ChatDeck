@@ -522,7 +522,8 @@ fun ModelPicker(
 
     viewingModel?.let { viewing ->
         val model = latestModel(viewing)
-        ModelSettingsDialog(viewModel, model, catalogState(model.provider), readOnly = true, catalogOnly = catalogOnly(model)) {
+        ModelSettingsDialog(viewModel, model, catalogState(model.provider), readOnly = true, catalogOnly = catalogOnly(model),
+            onEdit = if (catalogOnly(model)) null else ({ viewingModel = null; editingModel = model })) {
             viewingModel = null
         }
     }
@@ -658,6 +659,7 @@ private fun ModelRow(
         imageReady && showDetails -> "Images ready in ChatDeck"
         catalogOnly || imageReady -> null
         model.supportsAttachmentInput(ModelModality.IMAGE) -> "Images need provider setup"
+        model.hasSettingsOverride && model.reportsImageInput() -> "Images disabled in model settings"
         model.reportsImageInput() -> "Images need model setup"
         else -> null
     }
@@ -809,7 +811,11 @@ private val ModelModality.inputLabel: String
 internal fun ChatModel.inputSummary(showImageReadiness: Boolean = false): String {
     val media = listOf(ModelModality.IMAGE, ModelModality.AUDIO, ModelModality.VIDEO)
         .filter(::supportsAttachmentInput)
-    if (media.isEmpty() && supportsInput(ModelModality.TEXT)) return "Text only"
+    if (media.isEmpty() && supportsInput(ModelModality.TEXT)) return when {
+        hasSettingsOverride -> "Text enabled manually"
+        catalogInfo?.inputs.isNullOrEmpty() -> "Text enabled · Input capabilities unreported"
+        else -> "Text enabled"
+    }
     val inputs = if (supportsInput(ModelModality.TEXT)) listOf(ModelModality.TEXT) + media else media
     return inputs.joinToString(" · ") {
         if (it == ModelModality.IMAGE && showImageReadiness) "Images ready in ChatDeck" else it.inputLabel

@@ -48,7 +48,7 @@ import com.relaychat.data.MAX_REQUEST_OPTIONS_BYTES
 import com.relaychat.data.ModelCapability
 import com.relaychat.data.ModelModality
 import com.relaychat.data.ModelSettings
-import com.relaychat.data.defaultModelSettings
+import com.relaychat.data.automaticSettings
 import com.relaychat.data.Provider
 import com.relaychat.data.credentialScope
 import com.relaychat.network.ChatFailure
@@ -261,12 +261,14 @@ internal fun ModelSettingsDialog(
     catalogState: ModelCatalogState,
     readOnly: Boolean,
     catalogOnly: Boolean = readOnly,
+    onEdit: (() -> Unit)? = null,
     onClose: () -> Unit
 ) {
     val resolved = viewModel.resolveModel(model)
     val original = resolved.settings
-    val defaults = defaultModelSettings(resolved.provider, resolved.id)
-    val hasOverride = viewModel.providerSettings.override(model) != null
+    val defaults = resolved.automaticSettings()
+    val hasOverride = resolved.hasSettingsOverride
+    var manual by remember { mutableStateOf(hasOverride) }
     var input by remember { mutableStateOf(original.inputModalities) }
     var output by remember { mutableStateOf(original.outputModalities) }
     var capabilities by remember { mutableStateOf(original.capabilities) }
@@ -276,8 +278,9 @@ internal fun ModelSettingsDialog(
     var error by remember { mutableStateOf<String?>(null) }
     val saving = viewModel.savingProviderSettings
     val options = ModelSettings(input, output, capabilities, context.toIntOrNull(), limit.toIntOrNull(), body)
-    val save = { viewModel.saveModelSettings(model, options.takeUnless { it == defaults }, onClose) { error = it } }
-    val leave = rememberSettingsExit(!readOnly && options != original, saving, onClose, save)
+    val save = { viewModel.saveModelSettings(model, options.takeIf { manual }, onClose) { error = it } }
+    val changed = manual != hasOverride || manual && options != original
+    val leave = rememberSettingsExit(!readOnly && changed, saving, onClose, save)
     AlertDialog(
         onDismissRequest = leave,
         title = { Text(if (readOnly) "Model details" else "Model settings") },
@@ -303,30 +306,37 @@ internal fun ModelSettingsDialog(
                 }
                 if (!readOnly) {
                     Text("ChatDeck settings", style = MaterialTheme.typography.titleSmall)
-                    SettingsChips("Inputs", ModelModality.entries, input, !saving) { input = it }
-                    SettingsChips("Outputs", ModelModality.entries, output, !saving) { output = it }
-                    SettingsChips("Capabilities", ModelCapability.entries, capabilities, !saving) { capabilities = it }
-                    SettingField("Context limit (tokens)", context, {
-                        if (it.all { digit -> digit in '0'..'9' }) context = it
-                    }, !saving, 8, keyboardType = KeyboardType.Number)
-                    SettingField("Maximum output (tokens)", limit, {
-                        if (it.all { digit -> digit in '0'..'9' }) limit = it
-                    }, !saving, 8, keyboardType = KeyboardType.Number)
-                    SettingField("Model request fields (JSON)", body, { body = it }, !saving, MAX_REQUEST_OPTIONS_BYTES, lines = 3)
-                    Text("Model fields override provider fields with the same name.", style = MaterialTheme.typography.bodySmall)
-                    if (hasOverride || options != defaults) {
-                        TextButton(
-                            enabled = !saving,
-                            onClick = {
-                                input = defaults.inputModalities
-                                output = defaults.outputModalities
-                                capabilities = defaults.capabilities
-                                context = defaults.contextTokens?.toString().orEmpty()
-                                limit = defaults.maxOutputTokens?.toString().orEmpty()
-                                body = defaults.requestBody
-                                error = null
-                            }
-                        ) { Text("Restore defaults") }
+                    ToggleSetting("Customize this model", manual, !saving) { enable ->
+                        if (enable && !hasOverride && options == original) {
+                            input = defaults.inputModalities
+                            output = defaults.outputModalities
+                            capabilities = defaults.capabilities
+                        }
+                        manual = enable
+                        error = null
+                    }
+                    if (!manual) {
+                        Text("Automatic settings follow the model catalog when available.", style = MaterialTheme.typography.bodySmall)
+                        ModelFact("Chat inputs", resolved.copy(settings = defaults, hasSettingsOverride = false).inputSummary())
+                    } else {
+                        if (resolved.provider.protocol != ChatProtocol.GEMINI) {
+                            Text("Chat accepts text and image attachments on this connection. Documents are sent as extracted text.",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        val chatInputs = if (resolved.provider.protocol == ChatProtocol.GEMINI) {
+                            listOf(ModelModality.TEXT, ModelModality.IMAGE, ModelModality.AUDIO, ModelModality.VIDEO)
+                        } else listOf(ModelModality.TEXT, ModelModality.IMAGE)
+                        SettingsChips("Chat inputs", chatInputs, input, !saving) { input = it }
+                        SettingsChips("Outputs", ModelModality.entries, output, !saving) { output = it }
+                        SettingsChips("Capabilities", ModelCapability.entries, capabilities, !saving) { capabilities = it }
+                        SettingField("Context limit (tokens)", context, {
+                            if (it.all { digit -> digit in '0'..'9' }) context = it
+                        }, !saving, 8, keyboardType = KeyboardType.Number)
+                        SettingField("Maximum output (tokens)", limit, {
+                            if (it.all { digit -> digit in '0'..'9' }) limit = it
+                        }, !saving, 8, keyboardType = KeyboardType.Number)
+                        SettingField("Model request fields (JSON)", body, { body = it }, !saving, MAX_REQUEST_OPTIONS_BYTES, lines = 3)
+                        Text("Model fields override provider fields with the same name.", style = MaterialTheme.typography.bodySmall)
                     }
                     error?.let { SettingsError(it) }
                 }
@@ -336,7 +346,10 @@ internal fun ModelSettingsDialog(
             if (readOnly) TextButton(onClick = onClose) { Text("Done") }
             else Button(enabled = !saving, onClick = save) { Text(if (saving) "Saving…" else "Save settings") }
         },
-        dismissButton = { if (!readOnly) TextButton(enabled = !saving, onClick = leave) { Text("Cancel") } }
+        dismissButton = {
+            if (!readOnly) TextButton(enabled = !saving, onClick = leave) { Text("Cancel") }
+            else if (onEdit != null) TextButton(onClick = onEdit) { Text("Edit model settings") }
+        }
     )
 }
 

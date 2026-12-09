@@ -14,6 +14,7 @@ import com.relaychat.data.Role
 import com.relaychat.data.RequestFailure
 import com.relaychat.data.normalizeModelId
 import com.relaychat.data.objects
+import com.relaychat.data.withModelSettings
 import com.relaychat.data.requestFields
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.trySendBlocking
@@ -21,6 +22,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.ConnectionPool
@@ -62,9 +65,48 @@ class ChatApi(
         .build(),
     private val endpoints: Map<Provider, HttpUrl> = Provider.entries.mapNotNull { provider ->
         provider.baseUrl?.let { provider to it.toHttpUrl() }
-    }.toMap()
+    }.toMap(),
+    private val anonRouterCatalogUrl: HttpUrl = "https://control.anonrouter.ai/v1/catalog/models".toHttpUrl()
 ) {
     private val client = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+    private val catalogLock = Mutex()
+    private data class RouteHints(val inputs: List<String>, val features: Set<String>)
+    private var anonRoutes = emptyMap<String, RouteHints>()
+    private var nextAnonRefresh = 0L
+    private val catalogClient by lazy { this.client.newBuilder().callTimeout(5, TimeUnit.SECONDS).build() }
+
+    // The public catalog supplements metadata only. The keyed endpoint controls which models appear.
+    private suspend fun anonRouterRoutes(): Map<String, RouteHints> = catalogLock.withLock {
+        val now = System.nanoTime()
+        if (nextAnonRefresh != 0L && now - nextAnonRefresh < 0) return@withLock anonRoutes
+        try {
+            val request = Request.Builder().url(anonRouterCatalogUrl).build()
+            val rows = readJson(Provider.ANONROUTER, request, catalogClient, 8L * 1024 * 1024,
+                "public model catalog").optJSONArray("models") ?: throw ChatFailure("Missing model catalog.")
+            anonRoutes = buildMap {
+                for (row in rows.objects()) {
+                    if (row.optString("primaryModality") != "text") continue
+                    val id = row.optString("id")
+                    val modalities = catalogLabels(row.optJSONArray("modalities"))
+                    if (id.isNotBlank() && "text" in modalities) {
+                        val features = catalogLabels(row.optJSONArray("features")).toSet()
+                        val inputs = buildList {
+                            add("text")
+                            if ("vision" in features) add("image")
+                            if ("audio-input" in features) add("audio")
+                            if ("video-input" in features) add("video")
+                        }
+                        put(id, RouteHints(inputs, features))
+                    }
+                }
+            }
+            nextAnonRefresh = now + TimeUnit.HOURS.toNanos(1)
+        } catch (_: IOException) {
+            nextAnonRefresh = now + TimeUnit.MINUTES.toNanos(1)
+        }
+        anonRoutes
+    }
+
     private val imageClient by lazy {
         // Use a fresh connection for each billable image request.
         this.client.newBuilder().connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
@@ -146,6 +188,10 @@ class ChatApi(
         var nextPage: String? = null
         do {
             val (page, items) = readModelPage(provider, key, options, nextPage, includeAll)
+            val anonCatalog = if (provider == Provider.ANONROUTER && items.objects().any {
+                    supportsChat(provider, it, it.optString("id")) &&
+                        (it.needsAnonInputReport() || it.missingTools() || it.missingReasoning())
+                }) anonRouterRoutes() else emptyMap()
             for (index in 0 until items.length()) {
                 val item = items.optJSONObject(index) ?: continue
                 val gemini = provider.protocol == ChatProtocol.GEMINI
@@ -161,7 +207,10 @@ class ChatApi(
                 val label = labelFields.firstNotNullOfOrNull { field ->
                     (item.opt(field) as? String)?.takeIf(String::isNotBlank)
                 } ?: id
-                models.add(ChatModel(provider, id, label, catalogInfo = catalogInfo(item, chat)))
+                val hints = anonCatalog[id] ?: anonCatalog[item.optString("canonical_slug")]
+                val extraInputs = hints?.inputs?.takeIf { item.needsAnonInputReport() }.orEmpty()
+                val info = catalogInfo(item, chat, extraInputs, hints?.features.orEmpty())
+                models.add(ChatModel(provider, id, label, catalogInfo = info).withModelSettings(null))
             }
             nextPage = when {
                 provider == Provider.COHERE -> page.optString("next_page_token")
@@ -386,12 +435,9 @@ class ChatApi(
         val type = item.optString("model_type").ifBlank { item.optString("type") }.lowercase()
         if (type in nonChatTypes || type.split('-', '_').any { it in nonChatIdParts }) return false
 
-        val architecture = item.optJSONObject("architecture")
         if (!allowsText(item.catalogModalities("input"))) return false
         if (!allowsText(item.catalogModalities("output"))) return false
 
-        val modality = architecture?.optString("modality").orEmpty()
-        if ("->" in modality && "text" !in modality.substringAfter("->").split('+')) return false
         return id.lowercase().split('/', '-', '_', '.', ':').none { it in nonChatIdParts }
     }
 
@@ -417,7 +463,25 @@ class ChatApi(
     }
 }
 
-private fun catalogInfo(item: JSONObject, chatCompatible: Boolean): ModelCatalogInfo {
+private fun JSONObject.needsAnonInputReport(): Boolean {
+    val flags = optJSONObject("capabilities")
+    return (catalogModalities("input")?.length() ?: 0) == 0 &&
+        flags?.has("vision") != true && flags?.has("image_input") != true
+}
+
+private fun JSONObject.missingTools(): Boolean {
+    val flags = optJSONObject("capabilities")
+    return !has("supported_parameters") && listOf("tools", "function_calling", "server_tools").none { flags?.has(it) == true }
+}
+
+private fun JSONObject.missingReasoning(): Boolean {
+    val flags = optJSONObject("capabilities")
+    return !has("supported_parameters") && !has("thinking") && flags?.has("reasoning") != true && flags?.has("thinking") != true
+}
+
+private fun catalogInfo(
+    item: JSONObject, chatCompatible: Boolean, supplementalInputs: List<String>, supplementalFeatures: Set<String>
+): ModelCatalogInfo {
     val topProvider = item.optJSONObject("top_provider")
     val capabilities = item.optJSONObject("capabilities")
     val serverTools = capabilities?.optJSONObject("server_tools")
@@ -431,10 +495,12 @@ private fun catalogInfo(item: JSONObject, chatCompatible: Boolean): ModelCatalog
         chatCompatible = chatCompatible,
         inputs = inputs.ifEmpty {
             buildList {
-                if (type == "text" || chatCompatible && (vision || pdf)) add("text")
+                addAll(supplementalInputs)
+                val visionReported = capabilities?.has("vision") == true || capabilities?.has("image_input") == true
+                if (chatCompatible && (visionReported || pdf)) add("text")
                 if (vision) add("image")
                 if (pdf) add("pdf")
-            }
+            }.distinct()
         },
         outputs = outputs.ifEmpty {
             when {
@@ -447,9 +513,11 @@ private fun catalogInfo(item: JSONObject, chatCompatible: Boolean): ModelCatalog
         },
         capabilities = buildSet {
             if ("tools" in flags || "tool_choice" in flags || capabilities.reportsSupport("tools") ||
-                capabilities.reportsSupport("function_calling") || capabilities.reportsSupport("server_tools")) add(ModelCapability.TOOLS)
+                capabilities.reportsSupport("function_calling") || capabilities.reportsSupport("server_tools") ||
+                "tool-calling" in supplementalFeatures && item.missingTools()) add(ModelCapability.TOOLS)
             if ("reasoning" in flags || "reasoning_effort" in flags || capabilities.reportsSupport("reasoning") ||
-                capabilities.reportsSupport("thinking") || item.opt("thinking") == true) add(ModelCapability.REASONING)
+                capabilities.reportsSupport("thinking") || item.opt("thinking") == true ||
+                "reasoning" in supplementalFeatures && item.missingReasoning()) add(ModelCapability.REASONING)
         },
         contextTokens = item.tokenLimit("context_length") ?: item.tokenLimit("context_window") ?: topProvider?.tokenLimit("context_length"),
         inputTokens = item.tokenLimit("inputTokenLimit") ?: item.tokenLimit("max_input_tokens"),
@@ -469,7 +537,12 @@ private fun JSONObject?.reportsSupport(key: String): Boolean =
 
 private fun JSONObject.catalogModalities(direction: String): JSONArray? {
     val field = "${direction}_modalities"
-    return optJSONObject("architecture")?.optJSONArray(field) ?: optJSONArray(field) ?: optJSONObject("modalities")?.optJSONArray(direction)
+    val architecture = optJSONObject("architecture")
+    val listed = architecture?.optJSONArray(field) ?: optJSONArray(field) ?: optJSONObject("modalities")?.optJSONArray(direction)
+    if (listed != null && listed.length() > 0) return listed
+    val parts = architecture?.optString("modality")?.split("->") ?: return null
+    if (parts.size != 2) return null
+    return JSONArray(parts[if (direction == "input") 0 else 1].split('+').map(String::trim))
 }
 
 private fun JSONObject.tokenLimit(key: String): Int? = opt(key)?.toString()?.toIntOrNull()?.takeIf { it > 0 }

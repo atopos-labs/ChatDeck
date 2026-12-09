@@ -196,7 +196,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     val draftModel: ChatModel?
         get() {
             val assistant = assistantFor(draftAssistantId)
-            if (assistant == null) return rememberedModel?.let(::resolveModel)
+            if (assistant == null) return rememberedModel?.let(::resolveChatChoice)
             val reference = draftModelReference ?: return modelFor(assistant)
             return storedModel(reference[0], reference[1], reference[2])
         }
@@ -563,7 +563,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     private fun modelFor(session: PrivateChatSession, assistant: AssistantProfile?): ChatModel? =
         if (assistant != null && !session.modelOverride) modelFor(assistant)
-        else session.modelChoice?.let(::resolveModel)
+        else session.modelChoice?.let(::resolveChatChoice)
 
     fun selectAssistant(id: String?) {
         if (!ready || busy || (id != null && assistantFor(id)?.archived != false)) return
@@ -652,7 +652,14 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         savedState["draftAssistantModel"] = draftModelReference?.let { ArrayList(it) }
     }
 
-    fun resolveModel(model: ChatModel): ChatModel = providerSettings.resolveModel(model)
+    fun resolveModel(model: ChatModel): ChatModel {
+        return if (model.catalogInfo != null) providerSettings.resolveModel(model) else resolveChatChoice(model)
+    }
+
+    private fun resolveChatChoice(model: ChatModel): ChatModel {
+        val listed = models[model.provider]?.firstOrNull { it.id == model.id }
+        return providerSettings.resolveModel(listed ?: model)
+    }
 
     internal fun contextLimitFor(model: ChatModel): Int? = model.settings.contextTokens ?: model.catalogInfo?.contextTokens
         ?: models[model.provider]?.firstOrNull { it.id == model.id }?.catalogInfo?.contextTokens
