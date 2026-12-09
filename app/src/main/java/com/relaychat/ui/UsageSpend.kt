@@ -318,7 +318,7 @@ private fun SpendField(label: String, value: String, onChange: (String) -> Unit,
 
 private val smallestDisplayedAmount = BigDecimal("0.000001")
 
-private fun BigDecimal.usd(): String {
+internal fun BigDecimal.usd(): String {
     val formatter = NumberFormat.getCurrencyInstance().apply {
         currency = Currency.getInstance("USD")
         maximumFractionDigits = 6

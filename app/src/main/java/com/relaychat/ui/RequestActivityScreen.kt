@@ -61,7 +61,6 @@ import com.relaychat.data.UsageWindow
 import com.relaychat.data.hasTextSpend
 import com.relaychat.data.localTime
 import com.relaychat.data.modelKey
-import com.relaychat.data.usageModelKey
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
@@ -133,7 +132,7 @@ fun RequestActivityScreen(
     val scope = rememberCoroutineScope()
     LaunchedEffect(tab) { if (tab == UsageTab.SPEND) spendStore.refreshPrices() }
     val spendModels = remember(availableModels, entries, modelLabels) {
-        availableModels.associate { usageModelKey(it.provider.name, it.id) to "${it.id} · ${it.provider.label}" } +
+        availableModels.associate { it.modelKey to "${it.id} · ${it.provider.label}" } +
             entries.asSequence().filter { it.hasTextSpend && it.provider != "Unknown" && it.model != "Unknown" }
                 .associate { it.modelKey to modelLabels.getValue(it.modelKey) }
     }

@@ -6,7 +6,9 @@ import com.relaychat.data.ModelCatalogInfo
 import com.relaychat.data.ModelCapability
 import com.relaychat.data.ModelModality
 import com.relaychat.data.ModelSettings
+import com.relaychat.data.ModelTokenRates
 import com.relaychat.data.Provider
+import com.relaychat.data.modelKey
 import com.relaychat.ui.catalogDetails
 import com.relaychat.ui.modelSummaryBadges
 import com.relaychat.ui.inputSummary
@@ -18,10 +20,12 @@ import com.relaychat.ui.modelHeaderLabel
 import com.relaychat.ui.pickerFeatureBadges
 import com.relaychat.ui.pickerSections
 import com.relaychat.ui.reportedCapabilities
+import com.relaychat.ui.sortedByLowestPrice
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.math.BigDecimal
 
 class ModelPickerTest {
     private val text = model("text", "Everyday Text")
@@ -37,6 +41,22 @@ class ModelPickerTest {
         assertEquals(listOf(vision), sections.favorites)
         assertEquals(listOf(custom), sections.recent)
         assertEquals(listOf(text), sections.catalog)
+    }
+
+    @Test
+    fun lowestPriceUsesInputThenOutputAndPlacesUnknownPricesLast() {
+        val sameModelOtherProvider = text.copy(provider = Provider.OPENAI)
+        val free = model("free", "Free")
+        val rates = mapOf(
+            free.modelKey to ModelTokenRates(BigDecimal.ZERO, BigDecimal.ZERO),
+            text.modelKey to ModelTokenRates(BigDecimal.ONE, BigDecimal("10")),
+            vision.modelKey to ModelTokenRates(BigDecimal.ONE, BigDecimal("2")),
+            sameModelOtherProvider.modelKey to ModelTokenRates(BigDecimal("2"), BigDecimal.ONE)
+        )
+        val visible = listOf(custom, sameModelOtherProvider, text, vision, free)
+
+        assertEquals(listOf(free, vision, text, sameModelOtherProvider, custom), visible.sortedByLowestPrice(rates))
+        assertEquals(visible, visible.sortedByLowestPrice(emptyMap()))
     }
 
     @Test

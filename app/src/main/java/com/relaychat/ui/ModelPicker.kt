@@ -58,6 +58,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.relaychat.ChatViewModel
 import com.relaychat.R
 import com.relaychat.data.CatalogFeature
@@ -66,7 +67,10 @@ import com.relaychat.data.Provider
 import com.relaychat.data.ModelCapability
 import com.relaychat.data.ModelFavorites
 import com.relaychat.data.ModelModality
+import com.relaychat.data.ModelTokenRates
 import com.relaychat.data.ProviderProfile
+import com.relaychat.data.UsageSpendStore
+import com.relaychat.data.modelKey
 import com.relaychat.data.normalizeModelId
 import com.relaychat.data.supportsAttachmentInput
 import com.relaychat.network.ChatFailure
@@ -103,6 +107,7 @@ fun ModelPicker(
     val provider = catalogProvider ?: providers.firstOrNull { it.name == providerName } ?: Provider.OPENAI
     var search by rememberSaveable(providerName) { mutableStateOf("") }
     var modelFilters by rememberSaveable { mutableIntStateOf(0) }
+    var lowestPrice by rememberSaveable { mutableStateOf(false) }
     var custom by rememberSaveable(providerName) { mutableStateOf(false) }
     var choiceId by rememberSaveable(providerName) { mutableStateOf<String?>(null) }
     var manualModelId by rememberSaveable(providerName) { mutableStateOf<String?>(null) }
@@ -116,6 +121,11 @@ fun ModelPicker(
     val providerListState = rememberLazyListState()
     val allFavoritesListState = rememberLazyListState()
     val context = LocalContext.current
+    val spendStore = remember(context) { UsageSpendStore.get(context) }
+    val spend by spendStore.preferences.collectAsStateWithLifecycle()
+    val pricingRefresh by spendStore.refresh.collectAsStateWithLifecycle()
+    val rates = spend.rates
+    LaunchedEffect(spendStore) { spendStore.refreshPrices() }
     val favoritesStore = remember { ModelFavorites(context) }
     val scope = rememberCoroutineScope()
     var pendingFavorites by rememberSaveable(stateSaver = favoriteEditsSaver) { mutableStateOf(emptyMap()) }
@@ -187,6 +197,8 @@ fun ModelPicker(
         },
         resolve = viewModel::resolveModel
     )
+    val availableModels = if (lowestPrice) (sections.favorites + sections.recent + sections.catalog).sortedByLowestPrice(rates)
+    else sections.catalog
     val allFavoriteModels = if (allFavorites) providers.flatMap { candidate ->
         val ids = favoritesFor(candidate)
         if (ids.isEmpty()) emptyList() else {
@@ -196,7 +208,7 @@ fun ModelPicker(
         }
     } else emptyList()
     val allFavoriteTerms = allFavoritesSearch.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-    val visibleFavorites = allFavoriteModels.filter { model ->
+    val matchingFavorites = allFavoriteModels.filter { model ->
         val isCatalogOnly = catalogOnly(model)
         (managing || !isCatalogOnly) && requiredInputs.all(model::supportsAttachmentInput) &&
             model.matchesModelFilters(allFavoritesFilters, true, model.provider in configuredProviders, isCatalogOnly, managing) &&
@@ -205,6 +217,7 @@ fun ModelPicker(
                     model.provider.label.contains(term, ignoreCase = true)
             }
     }
+    val visibleFavorites = if (lowestPrice) matchingFavorites.sortedByLowestPrice(rates) else matchingFavorites
     val selectedChoice = when {
         allFavorites -> visibleFavorites.firstOrNull { it.favoriteKey() == allFavoritesChoice }
         !connected -> null
@@ -263,6 +276,8 @@ fun ModelPicker(
         val favorite = model.id in ids
         ModelRow(
             model = model,
+            price = rates[model.modelKey],
+            loadingPrice = pricingRefresh.running,
             isSelected = model.favoriteKey() == choice?.favoriteKey(),
             favorite = favorite,
             fitsAttachments = requiredInputs.isNotEmpty(),
@@ -315,7 +330,9 @@ fun ModelPicker(
                     )
                 }
                 item("favorites-filters") {
-                    ModelFilterChips(allFavoritesFilters, showFavorites = false) { allFavoritesFilters = it }
+                    ModelFilterChips(allFavoritesFilters, lowestPrice, { lowestPrice = it }, showFavorites = false) {
+                        allFavoritesFilters = it
+                    }
                 }
                 items(visibleFavorites, key = { it.favoriteKey() }) { renderModel(it) }
                 if (visibleFavorites.isEmpty()) item("favorites-empty") {
@@ -333,7 +350,7 @@ fun ModelPicker(
                 return@LazyColumn
             }
             if (!managing && current != null) {
-                item("current") { CurrentModel(current) }
+                item("current") { CurrentModel(current, rates[current.modelKey], pricingRefresh.running) }
             }
             if (!managing && (branching || requiredInputs.isNotEmpty())) {
                 item("intro") {
@@ -366,6 +383,7 @@ fun ModelPicker(
                         item("selectedModel") {
                             Text("Selected model", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                             Text(choice.label, style = MaterialTheme.typography.titleMedium)
+                            ModelPriceLabel(rates[choice.modelKey], pricingRefresh.running)
                         }
                     }
                     item("search") {
@@ -380,16 +398,17 @@ fun ModelPicker(
                         }
                     }
                     item("model-filters") {
-                        ModelFilterChips(modelFilters) { modelFilters = it }
+                        ModelFilterChips(modelFilters, lowestPrice, { lowestPrice = it }) { modelFilters = it }
                     }
                     if (favoriteIds.isNotEmpty()) item("favorites") {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Favorites", style = MaterialTheme.typography.titleMedium)
+                            if (!lowestPrice) Text("Favorites", style = MaterialTheme.typography.titleMedium)
+                            else Spacer(Modifier.weight(1f))
                             TextButton(onClick = { manageFavorites = true }, enabled = !savingFavorites) { Text("Manage favorites") }
                         }
                     }
-                    items(sections.favorites, key = { "model:" + it.id }) { renderModel(it) }
-                    if (sections.recent.isNotEmpty()) {
+                    if (!lowestPrice) items(sections.favorites, key = { "model:" + it.id }) { renderModel(it) }
+                    if (!lowestPrice && sections.recent.isNotEmpty()) {
                         item("recent") { Text("Recent models", style = MaterialTheme.typography.titleMedium) }
                         items(sections.recent, key = { "model:" + it.id }) { renderModel(it) }
                     }
@@ -424,9 +443,9 @@ fun ModelPicker(
                             )
                         }
                     }
-                    if (sections.catalog.isNotEmpty()) {
+                    if (availableModels.isNotEmpty()) {
                         item("available") { Text("Available models", style = MaterialTheme.typography.titleMedium) }
-                        items(sections.catalog, key = { "model:" + it.id }) { renderModel(it) }
+                        items(availableModels, key = { "model:" + it.id }) { renderModel(it) }
                     }
                     item("custom") {
                         TextButton(onClick = { custom = true }, modifier = Modifier.heightIn(min = 48.dp)) {
@@ -539,15 +558,25 @@ fun ModelPicker(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ModelFilterChips(filters: Int, showFavorites: Boolean = true, onChange: (Int) -> Unit) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (filter in ModelListFilter.entries) {
-            if (filter == ModelListFilter.FAVORITES && !showFavorites) continue
-            FilterChip(
-                selected = filter.isActive(filters),
-                onClick = { onChange(filters xor filter.mask) },
-                label = { Text(filter.label) }
-            )
+private fun ModelFilterChips(
+    filters: Int, lowestPrice: Boolean, onPriceSort: (Boolean) -> Unit, showFavorites: Boolean = true,
+    onChange: (Int) -> Unit
+) {
+    Column {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (filter in ModelListFilter.entries) {
+                if (filter == ModelListFilter.FAVORITES && !showFavorites) continue
+                FilterChip(
+                    selected = filter.isActive(filters),
+                    onClick = { onChange(filters xor filter.mask) },
+                    label = { Text(filter.label) }
+                )
+            }
+            FilterChip(selected = lowestPrice, onClick = { onPriceSort(!lowestPrice) }, label = { Text("Lowest price") })
+        }
+        if (lowestPrice) {
+            Text("Input price first, then output price. Unpriced models appear last.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -622,7 +651,7 @@ private fun ProviderMenu(
 
 @Composable
 private fun ModelRow(
-    model: ChatModel, isSelected: Boolean, favorite: Boolean, fitsAttachments: Boolean,
+    model: ChatModel, price: ModelTokenRates?, loadingPrice: Boolean, isSelected: Boolean, favorite: Boolean, fitsAttachments: Boolean,
     canEditFavorites: Boolean, showDetails: Boolean, showProvider: Boolean, providerConfigured: Boolean,
     catalogOnly: Boolean, catalogState: ModelCatalogState,
     onDetails: () -> Unit, onFavorite: () -> Unit, onClick: () -> Unit
@@ -669,6 +698,7 @@ private fun ModelRow(
                             maxLines = 1, overflow = TextOverflow.Ellipsis
                         )
                     }
+                    ModelPriceLabel(price, loadingPrice)
                     if (!showDetails) {
                         Text(
                             model.inputSummary(showImageReadiness = imageReady),
@@ -731,7 +761,7 @@ private fun ModelRow(
 private fun ChatModel.favoriteKey(): String = "${provider.name}\n$id"
 
 @Composable
-private fun CurrentModel(model: ChatModel) {
+private fun CurrentModel(model: ChatModel, price: ModelTokenRates?, loadingPrice: Boolean) {
     val colors = MaterialTheme.colorScheme
     Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = colors.surfaceVariant) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -739,8 +769,19 @@ private fun CurrentModel(model: ChatModel) {
             Text(model.label, style = MaterialTheme.typography.titleMedium)
             Text("${model.provider.label} · ${model.inputSummary()}", style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant)
+            ModelPriceLabel(price, loadingPrice)
         }
     }
+}
+
+@Composable
+private fun ModelPriceLabel(price: ModelTokenRates?, loading: Boolean) {
+    val label = when {
+        price != null -> "${price.input.usd()} input · ${price.output.usd()} output per 1M tokens"
+        loading -> "Looking up price…"
+        else -> "Price unavailable"
+    }
+    Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
@@ -846,6 +887,11 @@ internal fun modelHeaderLabel(name: String, fits: (String) -> Boolean): String {
 internal data class ModelPickerSections(val favorites: List<ChatModel>, val recent: List<ChatModel>, val catalog: List<ChatModel>) {
     fun contains(id: String) = favorites.any { it.id == id } || recent.any { it.id == id } || catalog.any { it.id == id }
     fun isEmpty() = favorites.isEmpty() && recent.isEmpty() && catalog.isEmpty()
+}
+
+internal fun List<ChatModel>.sortedByLowestPrice(rates: Map<String, ModelTokenRates>): List<ChatModel> {
+    val priceOrder = compareBy<ModelTokenRates> { it.input }.thenBy { it.output }
+    return sortedWith(compareBy<ChatModel, ModelTokenRates?>(nullsLast(priceOrder)) { rates[it.modelKey] })
 }
 
 internal fun pickerSections(

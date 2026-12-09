@@ -29,6 +29,7 @@ internal data class ModelTokenRates(val input: BigDecimal, val output: BigDecima
 }
 
 internal fun usageModelKey(provider: String, model: String): String = "$provider / $model"
+internal val ChatModel.modelKey: String get() = usageModelKey(provider.name, id)
 internal val RequestActivity.modelKey: String get() = usageModelKey(provider, model)
 internal val RequestActivity.hasTextSpend: Boolean
     get() = source == RequestSource.CHAT || source == RequestSource.TITLE || source == RequestSource.SCHEDULED_PROMPT
