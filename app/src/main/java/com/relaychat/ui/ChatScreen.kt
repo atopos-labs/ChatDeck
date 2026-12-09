@@ -119,6 +119,7 @@ import io.noties.markwon.ext.tables.TablePlugin
 @Composable
 internal fun ChatScreen(
     model: ChatModel?,
+    contextLimit: Int?,
     appearance: ChatAppearance,
     assistantBackground: AssistantBackground?,
     assistantControl: @Composable () -> Unit,
@@ -236,7 +237,7 @@ internal fun ChatScreen(
                 }
                 assistantControl()
             }
-            ChatContextMeter(privateSession?.id ?: chatId, model?.settings?.contextTokens ?: model?.catalogInfo?.contextTokens,
+            ChatContextMeter(privateSession?.id ?: chatId, contextLimit,
                 messages, draft, attachments, compaction, compacting, !busy && !loadingChat && !importingAttachment,
                 onCompactChat, onRestoreContext)
             if (needsKey && model != null) {

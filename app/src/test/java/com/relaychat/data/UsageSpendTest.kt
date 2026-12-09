@@ -1,10 +1,11 @@
 package com.relaychat.data
 
 import com.relaychat.network.PricingSource
-import com.relaychat.network.parseModelPricing
+import com.relaychat.network.parseModelCatalog
 import com.relaychat.network.parseReferenceRate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.json.JSONObject
 import java.math.BigDecimal
@@ -67,12 +68,12 @@ class UsageSpendTest {
 
     @Test
     fun fetchedReferenceRatesMatchTheProviderAndExactModel() {
-        val rates = parseModelPricing(PricingSource.MODELS_DEV, JSONObject("""{
+        val rates = parseModelCatalog(PricingSource.MODELS_DEV, JSONObject("""{
             "openai":{"models":{"example":{"cost":{"input":2.5,"output":10}}}},
             "groq":{"models":{"openai/example":{"cost":{"input":0.1,"output":0.2}}}},
             "google":{"models":{"models/gemini-sample":{"cost":{"input":0.3,"output":2.5}}}},
             "openrouter":{"models":{"openai/example":{"cost":{"input":9,"output":9}}}}
-        }"""))
+        }""")).rates
 
         assertEquals(BigDecimal("0.0075"), estimateSpend(listOf(request), rates).amount?.stripTrailingZeros())
         assertEquals(BigDecimal("0.2"), rates.getValue(usageModelKey("GROQ", "openai/example")).output)
@@ -84,18 +85,39 @@ class UsageSpendTest {
 
     @Test
     fun convertsOpenRouterPerTokenPricesAndRecognizesFreeModels() {
-        val rates = parseModelPricing(PricingSource.OPENROUTER, JSONObject("""{
+        val rates = parseModelCatalog(PricingSource.OPENROUTER, JSONObject("""{
             "data":[
                 {"id":"openai/example","pricing":{"prompt":"0.0000025","completion":"0.00001"}},
                 {"id":"lab/example:free","pricing":{"prompt":"0","completion":"0"}},
                 {"id":"openrouter/auto","pricing":{"prompt":"-1","completion":"-1"}},
                 {"id":"lab/unpriced","pricing":{"prompt":"0.000001"}}
             ]
-        }"""))
+        }""")).rates
 
         assertEquals(BigDecimal("2.5"), rates.getValue(usageModelKey("OPENROUTER", "openai/example")).input)
         assertEquals(BigDecimal.ZERO, rates.getValue(usageModelKey("OPENROUTER", "lab/example:free")).output)
         assertEquals(2, rates.size)
+    }
+
+    @Test
+    fun cachesProviderSpecificContextLimitsEvenForModelsWithoutPrices() {
+        val modelsDev = parseModelCatalog(PricingSource.MODELS_DEV, JSONObject("""{
+            "openai":{"models":{"example":{"limit":{"context":128000}},"broken":{"limit":{"context":0}}}},
+            "google":{"models":{"models/example":{"limit":{"context":32000}}}}
+        }"""))
+        val openRouter = parseModelCatalog(PricingSource.OPENROUTER, JSONObject("""{
+            "data":[{"id":"lab/example","context_length":64000},{"id":"lab/broken","context_length":-1}]
+        }"""))
+        val catalogs = mapOf(
+            PricingSource.MODELS_DEV to CatalogPrices(modelsDev.rates, 1, modelsDev.contextLimits),
+            PricingSource.OPENROUTER to CatalogPrices(openRouter.rates, 1, openRouter.contextLimits)
+        )
+        val limits = UsageSpendPreferences(catalogs = catalogs).contextLimits
+
+        assertEquals(mapOf("OPENAI / example" to 128_000, "GEMINI / example" to 32_000, "OPENROUTER / lab/example" to 64_000), limits)
+        assertEquals(limits, decodeContextLimits(JSONObject(limits).toString()))
+        assertEquals(emptyMap<String, Int>(), decodeContextLimits(null))
+        assertTrue(modelsDev.rates.isEmpty())
     }
 
     @Test

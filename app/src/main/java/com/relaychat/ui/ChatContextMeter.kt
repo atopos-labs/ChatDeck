@@ -23,6 +23,7 @@ import com.relaychat.data.ChatCompaction
 import com.relaychat.data.COMPACTION_RECENT_TURNS
 import com.relaychat.data.Message
 import com.relaychat.data.Role
+import com.relaychat.data.compactedTextContextCharacters
 import com.relaychat.data.compactionPrefix
 import com.relaychat.data.estimatedTextTokens
 import com.relaychat.data.recentMessages
@@ -44,8 +45,7 @@ internal fun ChatContextMeter(
     var showOptions by remember(chatId) { mutableStateOf(false) }
     val fullHistory = remember(messages) { messages.textContextCharacters() }
     val requestHistory = remember(messages, compaction, fullHistory) {
-        if (compaction == null) fullHistory else
-            messages.recentMessages(compaction).textContextCharacters() + compaction.asTurn().text.length
+        if (compaction == null) fullHistory else messages.compactedTextContextCharacters(compaction)
     }
     val draftCharacters = draft.length + attachments.filter { it.isText }.sumOf { it.size }
     val before = estimatedTextTokens(fullHistory + draftCharacters)
@@ -81,9 +81,10 @@ internal fun ChatContextMeter(
                     if (canCompact) {
                         Text("Your selected model summarizes older text using API tokens. The latest $COMPACTION_RECENT_TURNS user turns and replies stay verbatim. Older media is represented by filenames.")
                     }
+                    if (limit != null) Text("ChatDeck can also compact automatically when you send near this model’s context limit.")
                     Text("The full transcript stays available to read and search.")
                     if (compaction != null && onRestore != null) {
-                        TextButton(onClick = { close(); onRestore() }, enabled = enabled) { Text("Use full context") }
+                        TextButton(onClick = { close(); onRestore() }, enabled = enabled) { Text("Use full context for next send") }
                     }
                 }
             },

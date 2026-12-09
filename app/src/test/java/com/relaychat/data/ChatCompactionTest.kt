@@ -1,6 +1,7 @@
 package com.relaychat.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -55,6 +56,24 @@ class ChatCompactionTest {
         assertEquals(excerpts.joinToString(""), chunks.joinToString(""))
         assertEquals("abc", chunks.first())
         assertTrue(chunks.all { it.length in 1..4 && !it.first().isLowSurrogate() && !it.last().isHighSurrogate() })
+    }
+
+    @Test
+    fun triggersAtEightyFivePercentOrWhenMoreReplySpaceIsReserved() {
+        assertFalse(shouldAutoCompact(10_000, 8_499, 0))
+        assertTrue(shouldAutoCompact(10_000, 8_500, 0))
+        assertFalse(shouldAutoCompact(10_000, 6_999, 3_000))
+        assertTrue(shouldAutoCompact(10_000, 7_000, 3_000))
+        assertFalse(shouldAutoCompact(null, 100_000, 0))
+    }
+
+    @Test
+    fun pendingPromptCountsAsOneOfTheFourRecentTurns() {
+        val savedTurns = history.take(8)
+
+        assertTrue(savedTurns.compactionPrefix().isEmpty())
+        assertEquals(savedTurns.take(2), savedTurns.compactionPrefix(COMPACTION_RECENT_TURNS - 1))
+        assertTrue(savedTurns.take(6).compactionPrefix(COMPACTION_RECENT_TURNS - 1).isEmpty())
     }
 
     private fun changing(index: Int, change: (Message) -> Message) =

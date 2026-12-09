@@ -26,6 +26,7 @@ import com.relaychat.data.ChatDao
 import com.relaychat.data.ChatModel
 import com.relaychat.data.ChatProtocol
 import com.relaychat.data.ChatTurn
+import com.relaychat.data.COMPACTION_RECENT_TURNS
 import com.relaychat.data.Conversation
 import com.relaychat.data.CustomProvider
 import com.relaychat.data.GenerationPreferences
@@ -52,13 +53,15 @@ import com.relaychat.data.Role
 import com.relaychat.data.compactionChunks
 import com.relaychat.data.compactionFingerprint
 import com.relaychat.data.compactionPrefix
+import com.relaychat.data.compactedTextContextCharacters
 import com.relaychat.data.decodeAttachments
 import com.relaychat.data.encodeAttachments
 import com.relaychat.data.estimatedTextTokens
+import com.relaychat.data.modelKey
 import com.relaychat.data.recentMessages
 import com.relaychat.data.requestMessages
 import com.relaychat.data.searchMessages
-import com.relaychat.data.textContextCharacters
+import com.relaychat.data.shouldAutoCompact
 import com.relaychat.data.toAlternative
 import com.relaychat.data.validCompaction
 import com.relaychat.data.encode
@@ -96,6 +99,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -239,6 +243,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         private set
 
     private var replyJob: Job? = null
+    private var referenceContextLimits by mutableStateOf(emptyMap<String, Int>())
+    private val fullContextSends = mutableSetOf<String>()
     private val drafts = mutableMapOf<String, String>()
     private val attachmentDrafts = mutableMapOf<String, List<ChatAttachment>>()
     private val sharedInputs = Channel<IncomingShare>(capacity = 4)
@@ -247,7 +253,11 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     private val modelJobs = mutableMapOf<ProviderProfile, Job>()
 
     init {
-        viewModelScope.launch(Dispatchers.IO) { UsageSpendStore.get(application).refreshPrices() }
+        viewModelScope.launch {
+            val spend = withContext(Dispatchers.IO) { UsageSpendStore.get(application) }
+            launch { spend.refreshPrices() }
+            spend.preferences.map { it.contextLimits }.flowOn(Dispatchers.Default).collect { referenceContextLimits = it }
+        }
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { PrivateChatSession.removeAbandonedFiles(application) }
@@ -514,6 +524,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     internal fun endPrivateChat() {
         val session = privateChat ?: return
+        fullContextSends.remove(session.id)
         privateChat = null
         liveReply = null
         notice = null
@@ -643,6 +654,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     fun resolveModel(model: ChatModel): ChatModel = providerSettings.resolveModel(model)
 
+    internal fun contextLimitFor(model: ChatModel): Int? = model.settings.contextTokens ?: model.catalogInfo?.contextTokens
+        ?: models[model.provider]?.firstOrNull { it.id == model.id }?.catalogInfo?.contextTokens
+        ?: referenceContextLimits[model.modelKey]
+
     fun selectModel(model: ChatModel) {
         if (busy || !ready || !canUse(model)) return
         privateChat?.let { session ->
@@ -694,9 +709,14 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         val assistantId = if (session == null) draftAssistantId else session.assistantId
         val modelOverride = session?.modelOverride ?: hasDraftModelOverride
         val overrides = (session?.overrides ?: draftOverrides).encode()
-        startReply(session, onFailedBeforeReply = { reply, reason ->
+        startReply(session, beforePrepare = { target ->
+            if (chatId != null && chatId !in fullContextSends && contextLimitFor(model) != null) {
+                autoCompactBeforeSend(target, chatId, session, prompt, attachments)
+            }
+        }, onFailedBeforeReply = { reply, reason ->
             returnFailedSendToDraft(reply, originalDraft, attachments, session, reason)
         }, onPrepared = {
+            if (chatId != null) fullContextSends.remove(chatId)
             if (session != null) {
                 if (session.draft == originalDraft) session.draft = ""
                 session.draftAttachments = emptyList()
@@ -917,68 +937,16 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         val session = privateChat
         if (!ready || busy || importingAttachment || id != (session?.id ?: selectedId.value)) return
         val target = session?.database ?: database
-        val chatDao = target.chatDao()
-        val store = session?.attachmentStore ?: attachmentStore
         busy = true
         compactingChatId = id
         replyJob = (session?.scope ?: viewModelScope).launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 canStop = true
-                val (chat, history, saved) = target.withTransaction {
-                    Triple(chatDao.conversation(id) ?: throw ChatFailure("This chat is unavailable."),
-                        chatDao.messages(id), chatDao.compaction(id))
-                }
-                val model = (if (session == null) modelFor(chat) else modelFor(session))?.takeIf(::canUse)
+                val snapshot = compactionSnapshot(target, id) ?: throw ChatFailure("This chat is unavailable.")
+                val settings = generationSettings(snapshot.chat, session)
                     ?: throw ChatFailure("Choose a connected model to compact this chat.")
-                val prefix = history.compactionPrefix()
-                val active = history.validCompaction(saved)
-                val newMessages = prefix.recentMessages(active).requestMessages()
-                if (newMessages.isEmpty()) throw ChatFailure("There are no additional older turns to compact.")
-                val contextLimit = model.settings.contextTokens ?: model.catalogInfo?.contextTokens ?: 8192
-                val outputLimit = minOf(model.settings.maxOutputTokens ?: 2048, 2048, (contextLimit / 8).coerceAtLeast(1))
-                val summaryLimit = minOf(outputLimit * 4, 4096)
-                val chunkLimit = minOf(24_000L, (contextLimit - outputLimit) * 2L - summaryLimit - 768).toInt()
-                if (chunkLimit < 256) throw ChatFailure("This model’s context is too small to compact a chat.")
-                val connection = providerSettings.connection(model.provider)
-                val assistantId = if (session == null) chat.assistantId else session.assistantId
-                val overrides = session?.overrides ?: GenerationPreferences.decode(chat.assistantOverrides)
-                val streaming = overrides.streaming ?: assistantId?.let { dao.assistant(it)?.generation?.streaming }
-                val options = (connection.options ?: ChatRequestOptions())
-                    .withGeneration(GenerationPreferences(maxOutputTokens = outputLimit, streaming = streaming, webSearch = false))
-                val result = withContext(Dispatchers.IO) {
-                    // Carry a bounded summary forward so this also works when the history exceeds the model's context.
-                    val earlierSummary = active?.summary.orEmpty()
-                    var summary = earlierSummary.takeIf { it.length <= summaryLimit }.orEmpty()
-                    val excerpts = newMessages.asSequence().map { message ->
-                        val files = decodeAttachments(message.attachmentData)
-                        buildString {
-                            append(if (message.role == Role.USER) "User:\n" else "Assistant:\n")
-                            append(messageText(message, files, store))
-                            for (file in files.filterNot { it.isText }) append("\nMedia attachment: ").append(file.name)
-                            append("\n\n")
-                        }
-                    }
-                    val transcript = if (earlierSummary.length > summaryLimit) {
-                        sequenceOf("Earlier conversation summary:\n$earlierSummary\n\n") + excerpts
-                    } else excerpts
-                    for (chunk in compactionChunks(transcript, chunkLimit)) {
-                        summary = summarizeChatChunk(model, connection.key, options, summary, chunk, summaryLimit,
-                            id.takeIf { session == null })
-                    }
-                    ChatCompaction(id, prefix.last().position, prefix.compactionFingerprint(), summary)
-                }
-                val before = history.recentMessages(active).textContextCharacters() + (active?.asTurn()?.text?.length ?: 0)
-                val after = history.recentMessages(result).textContextCharacters() + result.asTurn().text.length
-                if (estimatedTextTokens(after) >= estimatedTextTokens(before)) {
-                    throw ChatFailure("The summary didn’t reduce the estimated text context.")
-                }
-                target.withTransaction {
-                    val currentPrefix = chatDao.messages(id).takeWhile { it.position <= result.throughPosition }
-                    if (chatDao.compaction(id) != saved || !result.matches(currentPrefix)) {
-                        throw ChatFailure("The chat changed while compacting. Try again.")
-                    }
-                    chatDao.saveCompaction(result)
-                }
+                compactHistory(target, snapshot, settings, session)
+                fullContextSends.remove(id)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: ChatFailure) {
@@ -990,6 +958,92 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 compactingChatId = null
                 busy = false
             }
+        }
+    }
+
+    private suspend fun autoCompactBeforeSend(
+        target: ChatDatabase, id: String, session: PrivateChatSession?, prompt: String, attachments: List<ChatAttachment>
+    ) {
+        val snapshot = compactionSnapshot(target, id, COMPACTION_RECENT_TURNS - 1) ?: return
+        if (snapshot.newMessages.isEmpty()) return
+        val settings = generationSettings(snapshot.chat, session) ?: return
+        val model = settings.model
+        val requestCharacters = snapshot.history.compactedTextContextCharacters(snapshot.active) +
+            prompt.length + attachments.filter { it.isText }.sumOf { it.size } + settings.generation.systemPrompt.orEmpty().length
+        val reservedOutput = settings.generation.maxOutputTokens ?: model.settings.maxOutputTokens ?: 0
+        if (!shouldAutoCompact(contextLimitFor(model), estimatedTextTokens(requestCharacters), reservedOutput)) return
+
+        compactingChatId = id
+        canStop = true
+        try {
+            compactHistory(target, snapshot, settings, session)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            notice = "Automatic compaction couldn’t finish. Sending with the current context."
+        } finally {
+            canStop = false
+            compactingChatId = null
+        }
+    }
+
+    private suspend fun compactionSnapshot(
+        target: ChatDatabase, id: String, recentTurns: Int = COMPACTION_RECENT_TURNS
+    ): CompactionSnapshot? = target.withTransaction {
+        val chatDao = target.chatDao()
+        val chat = chatDao.conversation(id) ?: return@withTransaction null
+        CompactionSnapshot(chat, chatDao.messages(id), chatDao.compaction(id), recentTurns)
+    }
+
+    private suspend fun compactHistory(
+        target: ChatDatabase, snapshot: CompactionSnapshot, settings: ReplySettings, session: PrivateChatSession?
+    ) {
+        if (snapshot.newMessages.isEmpty()) throw ChatFailure("There are no additional older turns to compact.")
+        val model = settings.model
+        val contextLimit = contextLimitFor(model) ?: 8192
+        val outputLimit = minOf(model.settings.maxOutputTokens ?: 2048, 2048, (contextLimit / 8).coerceAtLeast(1))
+        val summaryLimit = minOf(outputLimit * 4, 4096)
+        val chunkLimit = minOf(24_000L, (contextLimit - outputLimit) * 2L - summaryLimit - 768).toInt()
+        if (chunkLimit < 256) throw ChatFailure("This model’s context is too small to compact a chat.")
+        val connection = providerSettings.connection(model.provider)
+        val options = (connection.options ?: ChatRequestOptions()).withGeneration(
+            GenerationPreferences(maxOutputTokens = outputLimit, streaming = settings.generation.streaming, webSearch = false)
+        )
+        val store = session?.attachmentStore ?: attachmentStore
+        val id = snapshot.chat.id
+        val result = withContext(Dispatchers.IO) {
+            // Carry a bounded summary forward so this also works when the history exceeds the model's context.
+            val earlierSummary = snapshot.active?.summary.orEmpty()
+            var summary = earlierSummary.takeIf { it.length <= summaryLimit }.orEmpty()
+            val excerpts = snapshot.newMessages.asSequence().map { message ->
+                val files = decodeAttachments(message.attachmentData)
+                buildString {
+                    append(if (message.role == Role.USER) "User:\n" else "Assistant:\n")
+                    append(messageText(message, files, store))
+                    for (file in files.filterNot { it.isText }) append("\nMedia attachment: ").append(file.name)
+                    append("\n\n")
+                }
+            }
+            val transcript = if (earlierSummary.length > summaryLimit) {
+                sequenceOf("Earlier conversation summary:\n$earlierSummary\n\n") + excerpts
+            } else excerpts
+            for (chunk in compactionChunks(transcript, chunkLimit)) {
+                summary = summarizeChatChunk(model, connection.key, options, summary, chunk, summaryLimit,
+                    id.takeIf { session == null })
+            }
+            ChatCompaction(id, snapshot.prefix.last().position, snapshot.prefix.compactionFingerprint(), summary)
+        }
+        val before = estimatedTextTokens(snapshot.history.compactedTextContextCharacters(snapshot.active))
+        val after = estimatedTextTokens(snapshot.history.compactedTextContextCharacters(result))
+        if (after >= before) throw ChatFailure("The summary didn’t reduce the estimated text context.")
+
+        target.withTransaction {
+            val chatDao = target.chatDao()
+            val currentPrefix = chatDao.messages(id).takeWhile { it.position <= result.throughPosition }
+            if (chatDao.compaction(id) != snapshot.saved || !result.matches(currentPrefix)) {
+                throw ChatFailure("The chat changed while compacting. Try again.")
+            }
+            chatDao.saveCompaction(result)
         }
     }
 
@@ -1039,6 +1093,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         (session?.scope ?: viewModelScope).launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 (session?.database ?: database).chatDao().clearCompaction(id)
+                fullContextSends.add(id)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -1193,6 +1248,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 database.withTransaction {
                     ids.chunked(200).forEach { dao.deleteConversations(it) }
                 }
+                fullContextSends.removeAll(ids.toSet())
                 val attachments = ids.flatMap { id ->
                     saveDraft(id, "")
                     attachmentDrafts[attachmentDraftName(id)].orEmpty().also { saveAttachmentDraft(id, emptyList()) }
@@ -1351,6 +1407,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     private fun startReply(
         session: PrivateChatSession? = null,
+        beforePrepare: suspend (ChatDatabase) -> Unit = {},
         onPrepared: () -> Unit = {},
         onFailedBeforeReply: (suspend (PendingReply, String) -> Boolean)? = null,
         prepare: suspend (ChatDao) -> PendingReply
@@ -1362,6 +1419,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         replyJob = (session?.scope ?: viewModelScope).launch {
             var notifying = false
             try {
+                beforePrepare(targetDatabase)
+                currentCoroutineContext().ensureActive()
                 val reply = targetDatabase.withTransaction { prepare(targetDatabase.chatDao()) }
                 if (session != null && session !== privateChat) return@launch
                 if (reply.replacedPrompt != null) {
@@ -1618,19 +1677,32 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     private fun uuid() = UUID.randomUUID().toString()
 
-    private suspend fun replySettings(chat: Conversation, session: PrivateChatSession? = null): ReplySettings {
+    private suspend fun generationSettings(chat: Conversation, session: PrivateChatSession?): ReplySettings? {
         val assistantId = if (session == null) chat.assistantId else session.assistantId
         val assistant = assistantId?.let { dao.assistant(it) }
         val model = if (session == null) modelFor(chat, assistant) else modelFor(session, assistant)
-        check(model != null && canUse(model))
+        if (model == null || !canUse(model)) return null
         val generation = (session?.overrides ?: GenerationPreferences.decode(chat.assistantOverrides))
             .over(assistant?.generation ?: GenerationPreferences())
-        val contextLimit = model.settings.contextTokens
-        val outputLimit = generation.maxOutputTokens
+        return ReplySettings(model, generation)
+    }
+
+    private suspend fun replySettings(chat: Conversation, session: PrivateChatSession? = null): ReplySettings {
+        val settings = checkNotNull(generationSettings(chat, session))
+        val contextLimit = settings.model.settings.contextTokens
+        val outputLimit = settings.generation.maxOutputTokens
         if (contextLimit != null && outputLimit != null && outputLimit > contextLimit) {
             throw ChatFailure("The output limit exceeds this model’s context limit of $contextLimit tokens.")
         }
-        return ReplySettings(model, generation)
+        return settings
+    }
+
+    private data class CompactionSnapshot(
+        val chat: Conversation, val history: List<Message>, val saved: ChatCompaction?, private val recentTurns: Int
+    ) {
+        val active = history.validCompaction(saved)
+        val prefix = history.compactionPrefix(recentTurns)
+        val newMessages = prefix.recentMessages(active).requestMessages()
     }
 
     private data class ReplySettings(val model: ChatModel, val generation: GenerationPreferences)

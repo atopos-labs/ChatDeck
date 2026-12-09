@@ -6,6 +6,7 @@ import com.relaychat.UsageBudgetNotifications
 import com.relaychat.network.ModelPricing
 import com.relaychat.network.PricingSource
 import com.relaychat.network.parseReferenceRate
+import com.relaychat.network.parseContextLimit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -74,11 +75,15 @@ internal data class UsageSpendPreferences(
             putAll(overrides)
         }
     }
+    val contextLimits: Map<String, Int> by lazy {
+        buildMap { catalogs.values.forEach { putAll(it.contextLimits) } }
+    }
 
     fun sourceFor(modelKey: String): PricingSource? = catalogs.entries.firstOrNull { modelKey in it.value.rates }?.key
 }
 
-internal data class CatalogPrices(val rates: Map<String, ModelTokenRates>, val fetchedAt: Long)
+internal data class CatalogPrices(val rates: Map<String, ModelTokenRates>, val fetchedAt: Long,
+    val contextLimits: Map<String, Int> = emptyMap())
 internal data class PricingRefresh(val running: Boolean = false, val failed: Set<PricingSource> = emptySet())
 
 internal class UsageSpendStore private constructor(context: Context) {
@@ -89,7 +94,11 @@ internal class UsageSpendStore private constructor(context: Context) {
             dailyBudget = prefs.getString("dailyBudget", null)?.let(::parseSpendDecimal)?.takeIf { it.signum() > 0 },
             catalogs = PricingSource.entries.mapNotNull { source ->
                 val rates = decodeModelRates(prefs.getString("catalog_${source.name}", null)) { parseReferenceRate(it) }
-                if (rates.isEmpty()) null else source to CatalogPrices(rates, prefs.getLong("fetched_${source.name}", 0))
+                val cachedLimits = prefs.getString("context_${source.name}", null)
+                val limits = decodeContextLimits(cachedLimits)
+                // Refresh older cache entries once to populate context limits while keeping their prices available.
+                val fetchedAt = if (cachedLimits == null) 0 else prefs.getLong("fetched_${source.name}", 0)
+                if (rates.isEmpty() && limits.isEmpty()) null else source to CatalogPrices(rates, fetchedAt, limits)
             }.toMap()
         )
     )
@@ -117,22 +126,26 @@ internal class UsageSpendStore private constructor(context: Context) {
             val results = coroutineScope {
                 sources.map { source ->
                     async {
-                        val rates = try {
+                        val catalog = try {
                             ModelPricing.fetch(source)
                         } catch (_: IOException) {
                             null
                         } catch (_: JSONException) {
                             null
                         }
-                        source to rates
+                        source to catalog
                     }
                 }.awaitAll()
             }
             val fetchedAt = System.currentTimeMillis()
             val attemptedAt = SystemClock.elapsedRealtime()
-            for ((source, rates) in results) {
+            for ((source, catalog) in results) {
                 lastAttempt[source] = attemptedAt
-                if (rates != null) saveCatalog(source, CatalogPrices(rates, fetchedAt))
+                if (catalog != null) {
+                    val rates = catalog.rates.ifEmpty { cached[source]?.rates.orEmpty() }
+                    val limits = catalog.contextLimits.ifEmpty { cached[source]?.contextLimits.orEmpty() }
+                    saveCatalog(source, CatalogPrices(rates, fetchedAt, limits))
+                }
             }
             val failed = results.filter { it.second == null }.map { it.first }
             mutableRefresh.value = PricingRefresh(failed = mutableRefresh.value.failed - sources.toSet() + failed)
@@ -144,6 +157,7 @@ internal class UsageSpendStore private constructor(context: Context) {
     @Synchronized
     private fun saveCatalog(source: PricingSource, prices: CatalogPrices) {
         prefs.edit().putString("catalog_${source.name}", encodeModelRates(prices.rates))
+            .putString("context_${source.name}", JSONObject(prices.contextLimits).toString())
             .putLong("fetched_${source.name}", prices.fetchedAt).apply()
         val current = mutablePreferences.value
         mutablePreferences.value = current.copy(catalogs = current.catalogs + (source to prices))
@@ -184,6 +198,13 @@ internal class UsageSpendStore private constructor(context: Context) {
         fun get(context: Context): UsageSpendStore = instance ?: synchronized(this) {
             instance ?: UsageSpendStore(context).also { instance = it }
         }
+    }
+}
+
+internal fun decodeContextLimits(json: String?): Map<String, Int> {
+    val entries = json?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return emptyMap()
+    return buildMap {
+        for (key in entries.keys()) parseContextLimit(entries.opt(key))?.let { put(key, it) }
     }
 }
 

@@ -333,6 +333,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
             Screen.CHAT -> ChatPageState(pageState, Screen.CHAT.name, privateSession?.id) {
                 ChatScreen(
                     model = model,
+                    contextLimit = model?.let(viewModel::contextLimitFor),
                     appearance = chatAppearance.value,
                     assistantBackground = assistant?.background,
                     assistantControl = {

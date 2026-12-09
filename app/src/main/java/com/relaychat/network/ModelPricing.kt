@@ -1,6 +1,7 @@
 package com.relaychat.network
 
 import com.relaychat.data.ModelTokenRates
+import com.relaychat.data.ModelSettings
 import com.relaychat.data.Provider
 import com.relaychat.data.normalizeModelId
 import com.relaychat.data.objects
@@ -20,11 +21,13 @@ internal enum class PricingSource(val label: String, val url: String) {
     OPENROUTER("OpenRouter", "https://openrouter.ai/api/v1/models")
 }
 
+internal data class ReferenceModelCatalog(val rates: Map<String, ModelTokenRates>, val contextLimits: Map<String, Int>)
+
 internal object ModelPricing {
     private const val MAX_BYTES = 12L * 1024 * 1024
     private val client = OkHttpClient.Builder().callTimeout(12, TimeUnit.SECONDS).build()
 
-    suspend fun fetch(source: PricingSource): Map<String, ModelTokenRates> = withContext(Dispatchers.IO) {
+    suspend fun fetch(source: PricingSource): ReferenceModelCatalog = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(source.url).header("Accept", "application/json").build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("${source.label} returned HTTP ${response.code}")
@@ -33,8 +36,8 @@ internal object ModelPricing {
             if (body.contentLength() > MAX_BYTES || stream.request(MAX_BYTES + 1)) {
                 throw IOException("Model pricing response is too large")
             }
-            parseModelPricing(source, JSONObject(stream.readUtf8())).takeUnless { it.isEmpty() }
-                ?: throw IOException("No model prices in the catalog")
+            parseModelCatalog(source, JSONObject(stream.readUtf8())).takeUnless { it.rates.isEmpty() && it.contextLimits.isEmpty() }
+                ?: throw IOException("No model prices or context limits in the catalog")
         }
     }
 }
@@ -73,24 +76,34 @@ private val catalogProviders = mapOf(
     Provider.AIML to "aimlapi"
 )
 
-internal fun parseModelPricing(source: PricingSource, json: JSONObject): Map<String, ModelTokenRates> = buildMap {
+internal fun parseModelCatalog(source: PricingSource, json: JSONObject): ReferenceModelCatalog {
+    val rates = mutableMapOf<String, ModelTokenRates>()
+    val limits = mutableMapOf<String, Int>()
     when (source) {
         PricingSource.MODELS_DEV -> for ((provider, catalog) in catalogProviders) {
             val models = json.optJSONObject(catalog)?.optJSONObject("models") ?: continue
             for (id in models.keys()) {
                 val model = provider.normalizeModelId(id) ?: continue
-                val cost = models.optJSONObject(id)?.optJSONObject("cost") ?: continue
-                val rates = cost.rates("input", "output") ?: continue
-                put(usageModelKey(provider.name, model), rates)
+                val entry = models.optJSONObject(id) ?: continue
+                val key = usageModelKey(provider.name, model)
+                entry.optJSONObject("cost")?.rates("input", "output")?.let { rates[key] = it }
+                entry.optJSONObject("limit")?.contextLimit("context")?.let { limits[key] = it }
             }
         }
         PricingSource.OPENROUTER -> for (item in json.optJSONArray("data").objects()) {
             val model = item.string("id")?.let(Provider.OPENROUTER::normalizeModelId) ?: continue
-            val price = item.optJSONObject("pricing")?.rates("prompt", "completion", scaleToMillion = 6) ?: continue
-            put(usageModelKey(Provider.OPENROUTER.name, model), price)
+            val key = usageModelKey(Provider.OPENROUTER.name, model)
+            item.optJSONObject("pricing")?.rates("prompt", "completion", scaleToMillion = 6)?.let { rates[key] = it }
+            item.contextLimit("context_length")?.let { limits[key] = it }
         }
     }
+    return ReferenceModelCatalog(rates, limits)
 }
+
+internal fun parseContextLimit(value: Any?): Int? = value?.toString()?.toIntOrNull()
+    ?.takeIf { it in 1..ModelSettings.MAX_CONTEXT_TOKENS }
+
+private fun JSONObject.contextLimit(key: String): Int? = parseContextLimit(opt(key))
 
 private fun JSONObject.rates(inputKey: String, outputKey: String, scaleToMillion: Int = 0): ModelTokenRates? {
     val input = parseReferenceRate(opt(inputKey), scaleToMillion) ?: return null

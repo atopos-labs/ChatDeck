@@ -28,9 +28,9 @@ data class ChatCompaction(
         "Summary of earlier conversation for reference:\n$summary\n\nEnd of earlier conversation summary.")
 }
 
-internal fun List<Message>.compactionPrefix(): List<Message> {
+internal fun List<Message>.compactionPrefix(recentTurns: Int = COMPACTION_RECENT_TURNS): List<Message> {
     val firstRecent = asReversed().asSequence().filter { it.role == Role.USER }
-        .drop(COMPACTION_RECENT_TURNS - 1).firstOrNull() ?: return emptyList()
+        .drop(recentTurns - 1).firstOrNull() ?: return emptyList()
     return takeWhile { it.position < firstRecent.position }.takeIf { prefix -> prefix.any { it.role == Role.USER } }.orEmpty()
 }
 
@@ -63,6 +63,16 @@ internal fun List<Message>.textContextCharacters(): Long = requestMessages().sum
 }
 
 internal fun estimatedTextTokens(characters: Long): Long = (characters + 3) / 4
+
+internal fun List<Message>.compactedTextContextCharacters(active: ChatCompaction?): Long =
+    recentMessages(active).textContextCharacters() + (active?.asTurn()?.text?.length ?: 0)
+
+internal fun shouldAutoCompact(contextLimit: Int?, inputTokens: Long, reservedOutputTokens: Int): Boolean {
+    if (contextLimit == null || contextLimit <= 0) return false
+    val threshold = (contextLimit * 85L + 99) / 100
+    val remainingInput = (contextLimit.toLong() - reservedOutputTokens).coerceAtLeast(1)
+    return inputTokens >= minOf(threshold, remainingInput)
+}
 
 internal fun compactionChunks(excerpts: Sequence<String>, maxChars: Int): Sequence<String> = sequence {
     require(maxChars >= 2)
