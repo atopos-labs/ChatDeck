@@ -38,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -61,6 +62,7 @@ import com.relaychat.data.hasTextSpend
 import com.relaychat.data.localTime
 import com.relaychat.data.modelKey
 import com.relaychat.data.usageModelKey
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -127,6 +129,9 @@ fun RequestActivityScreen(
     }
     val spendStore = remember(context) { UsageSpendStore.get(context) }
     val spendPreferences by spendStore.preferences.collectAsStateWithLifecycle()
+    val priceRefresh by spendStore.refresh.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(tab) { if (tab == UsageTab.SPEND) spendStore.refreshPrices() }
     val spendModels = remember(availableModels, entries, modelLabels) {
         availableModels.associate { usageModelKey(it.provider.name, it.id) to "${it.id} · ${it.provider.label}" } +
             entries.asSequence().filter { it.hasTextSpend && it.provider != "Unknown" && it.model != "Unknown" }
@@ -195,7 +200,8 @@ fun RequestActivityScreen(
             }
             if (tab == UsageTab.SPEND) {
                 item("estimate") {
-                    UsageSpendSummary(filtered, todayEntries, spendModels, spendPreferences, spendStore)
+                    UsageSpendSummary(filtered, todayEntries, spendModels, spendPreferences, priceRefresh, spendStore,
+                        onRefresh = { scope.launch { spendStore.refreshPrices(force = true) } })
                 }
                 spendBreakdown(
                     filtered, spendGroup, if (spendGroup == SpendGroup.CHAT) conversationTitles else scheduleTitles,

@@ -41,6 +41,7 @@ import com.relaychat.data.RequestSource
 import com.relaychat.data.RequestStatus
 import com.relaychat.data.Role
 import com.relaychat.data.ScheduledPrompt
+import com.relaychat.data.UsageSpendStore
 import com.relaychat.data.encode
 import com.relaychat.network.ChatApi
 import com.relaychat.network.ChatFailure
@@ -198,6 +199,8 @@ class ScheduledPromptWorker(context: Context, parameters: WorkerParameters) : Co
                             inputTokens = usage?.inputTokens, outputTokens = usage?.outputTokens,
                             failure = failure, scheduleId = prompt.id
                         )
+                        val spend = UsageSpendStore.get(applicationContext)
+                        if (spend.preferences.value.dailyBudget != null) runCatching { spend.refreshPrices() }
                         RequestActivityStore.get(applicationContext).record(activity, notificationContext = applicationContext)
                     }
                 }

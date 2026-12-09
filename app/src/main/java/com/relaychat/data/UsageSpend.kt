@@ -1,13 +1,27 @@
 package com.relaychat.data
 
 import android.content.Context
+import android.os.SystemClock
 import com.relaychat.UsageBudgetNotifications
+import com.relaychat.network.ModelPricing
+import com.relaychat.network.PricingSource
+import com.relaychat.network.parseReferenceRate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONException
 import org.json.JSONObject
+import java.io.IOException
 import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.concurrent.TimeUnit
 
 internal data class ModelTokenRates(val input: BigDecimal, val output: BigDecimal) {
     fun estimate(inputTokens: Long, outputTokens: Long): BigDecimal =
@@ -48,26 +62,97 @@ internal fun parseSpendDecimal(text: String): BigDecimal? =
     text.trim().takeIf(spendDecimal::matches)?.replace(',', '.')?.toBigDecimalOrNull()
 
 internal data class UsageSpendPreferences(
-    val rates: Map<String, ModelTokenRates> = emptyMap(),
-    val dailyBudget: BigDecimal? = null
-)
+    val overrides: Map<String, ModelTokenRates> = emptyMap(),
+    val dailyBudget: BigDecimal? = null,
+    val catalogs: Map<PricingSource, CatalogPrices> = emptyMap()
+) {
+    val rates: Map<String, ModelTokenRates> by lazy {
+        buildMap {
+            catalogs.values.forEach { putAll(it.rates) }
+            putAll(overrides)
+        }
+    }
+
+    fun sourceFor(modelKey: String): PricingSource? = catalogs.entries.firstOrNull { modelKey in it.value.rates }?.key
+}
+
+internal data class CatalogPrices(val rates: Map<String, ModelTokenRates>, val fetchedAt: Long)
+internal data class PricingRefresh(val running: Boolean = false, val failed: Set<PricingSource> = emptySet())
 
 internal class UsageSpendStore private constructor(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("usage_spend", Context.MODE_PRIVATE)
     private val mutablePreferences = MutableStateFlow(
         UsageSpendPreferences(
-            rates = decodeModelRates(prefs.getString("rates", null)),
-            dailyBudget = prefs.getString("dailyBudget", null)?.let(::parseSpendDecimal)?.takeIf { it.signum() > 0 }
+            overrides = decodeModelRates(prefs.getString("rates", null)),
+            dailyBudget = prefs.getString("dailyBudget", null)?.let(::parseSpendDecimal)?.takeIf { it.signum() > 0 },
+            catalogs = PricingSource.entries.mapNotNull { source ->
+                val rates = decodeModelRates(prefs.getString("catalog_${source.name}", null)) { parseReferenceRate(it) }
+                if (rates.isEmpty()) null else source to CatalogPrices(rates, prefs.getLong("fetched_${source.name}", 0))
+            }.toMap()
         )
     )
     val preferences = mutablePreferences.asStateFlow()
+    private val mutableRefresh = MutableStateFlow(PricingRefresh())
+    val refresh = mutableRefresh.asStateFlow()
+    private val refreshLock = Mutex()
+    private val lastAttempt = mutableMapOf<PricingSource, Long>()
+
+    suspend fun refreshPrices(force: Boolean = false) = withContext(Dispatchers.IO) {
+        refreshLock.withLock { refreshCatalogs(force) }
+    }
+
+    private suspend fun refreshCatalogs(force: Boolean) {
+        val now = System.currentTimeMillis()
+        val elapsed = SystemClock.elapsedRealtime()
+        val cached = mutablePreferences.value.catalogs
+        val sources = PricingSource.entries.filter { source ->
+            force || (cached[source]?.fetchedAt?.let { now - it in 0 until REFRESH_INTERVAL } != true &&
+                lastAttempt[source]?.let { elapsed - it < RETRY_INTERVAL } != true)
+        }
+        if (sources.isEmpty()) return
+        mutableRefresh.value = mutableRefresh.value.copy(running = true)
+        try {
+            val results = coroutineScope {
+                sources.map { source ->
+                    async {
+                        val rates = try {
+                            ModelPricing.fetch(source)
+                        } catch (_: IOException) {
+                            null
+                        } catch (_: JSONException) {
+                            null
+                        }
+                        source to rates
+                    }
+                }.awaitAll()
+            }
+            val fetchedAt = System.currentTimeMillis()
+            val attemptedAt = SystemClock.elapsedRealtime()
+            for ((source, rates) in results) {
+                lastAttempt[source] = attemptedAt
+                if (rates != null) saveCatalog(source, CatalogPrices(rates, fetchedAt))
+            }
+            val failed = results.filter { it.second == null }.map { it.first }
+            mutableRefresh.value = PricingRefresh(failed = mutableRefresh.value.failed - sources.toSet() + failed)
+        } finally {
+            mutableRefresh.value = mutableRefresh.value.copy(running = false)
+        }
+    }
+
+    @Synchronized
+    private fun saveCatalog(source: PricingSource, prices: CatalogPrices) {
+        prefs.edit().putString("catalog_${source.name}", encodeModelRates(prices.rates))
+            .putLong("fetched_${source.name}", prices.fetchedAt).apply()
+        val current = mutablePreferences.value
+        mutablePreferences.value = current.copy(catalogs = current.catalogs + (source to prices))
+    }
 
     @Synchronized
     fun setRates(modelKey: String, price: ModelTokenRates?) {
         val current = mutablePreferences.value
-        val rates = if (price == null) current.rates - modelKey else current.rates + (modelKey to price)
+        val rates = if (price == null) current.overrides - modelKey else current.overrides + (modelKey to price)
         prefs.edit().putString("rates", encodeModelRates(rates)).apply()
-        mutablePreferences.value = current.copy(rates = rates)
+        mutablePreferences.value = current.copy(overrides = rates)
     }
 
     @Synchronized
@@ -91,6 +176,8 @@ internal class UsageSpendStore private constructor(context: Context) {
     }
 
     companion object {
+        private val REFRESH_INTERVAL = TimeUnit.DAYS.toMillis(1)
+        private val RETRY_INTERVAL = TimeUnit.MINUTES.toMillis(15)
         @Volatile private var instance: UsageSpendStore? = null
         fun get(context: Context): UsageSpendStore = instance ?: synchronized(this) {
             instance ?: UsageSpendStore(context).also { instance = it }
@@ -104,13 +191,13 @@ internal fun encodeModelRates(rates: Map<String, ModelTokenRates>): String = JSO
     }
 }.toString()
 
-internal fun decodeModelRates(json: String?): Map<String, ModelTokenRates> {
+internal fun decodeModelRates(json: String?, parse: (String) -> BigDecimal? = ::parseSpendDecimal): Map<String, ModelTokenRates> {
     val objectValue = json?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return emptyMap()
     return buildMap {
         for (key in objectValue.keys()) {
             val item = objectValue.optJSONObject(key) ?: continue
-            val input = item.string("input")?.let(::parseSpendDecimal) ?: continue
-            val output = item.string("output")?.let(::parseSpendDecimal) ?: continue
+            val input = item.string("input")?.let(parse) ?: continue
+            val output = item.string("output")?.let(parse) ?: continue
             put(key, ModelTokenRates(input, output))
         }
     }

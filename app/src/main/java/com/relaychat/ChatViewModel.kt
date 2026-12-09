@@ -43,6 +43,7 @@ import com.relaychat.data.RecentModels
 import com.relaychat.data.SavedPrompt
 import com.relaychat.data.RequestActivity
 import com.relaychat.data.RequestActivityStore
+import com.relaychat.data.UsageSpendStore
 import com.relaychat.data.RequestFailure
 import com.relaychat.data.RequestSource
 import com.relaychat.data.RequestStatus
@@ -229,6 +230,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     private val modelJobs = mutableMapOf<ProviderProfile, Job>()
 
     init {
+        viewModelScope.launch(Dispatchers.IO) { UsageSpendStore.get(application).refreshPrices() }
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { PrivateChatSession.removeAbandonedFiles(application) }

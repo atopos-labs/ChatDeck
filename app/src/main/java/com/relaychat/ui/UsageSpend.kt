@@ -32,6 +32,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.relaychat.UsageBudgetNotifications
 import com.relaychat.data.ModelTokenRates
+import com.relaychat.data.PricingRefresh
 import com.relaychat.data.RequestActivity
 import com.relaychat.data.RequestSource
 import com.relaychat.data.SpendEstimate
@@ -41,8 +42,10 @@ import com.relaychat.data.estimateSpend
 import com.relaychat.data.hasTextSpend
 import com.relaychat.data.parseSpendDecimal
 import java.math.BigDecimal
+import java.text.DateFormat
 import java.text.NumberFormat
 import java.util.Currency
+import java.util.Date
 
 internal enum class SpendGroup(val label: String, val singular: String) {
     CHAT("Chats", "Chat"), SCHEDULE("Schedules", "Schedule");
@@ -63,7 +66,9 @@ internal fun UsageSpendSummary(
     todayEntries: List<RequestActivity>,
     models: Map<String, String>,
     preferences: UsageSpendPreferences,
-    store: UsageSpendStore
+    refresh: PricingRefresh,
+    store: UsageSpendStore,
+    onRefresh: () -> Unit
 ) {
     val context = LocalContext.current
     val estimate = remember(entries, preferences.rates) { estimateSpend(entries, preferences.rates) }
@@ -76,13 +81,21 @@ internal fun UsageSpendSummary(
 
     UsagePanel {
         Text("Estimated API spend", style = MaterialTheme.typography.titleMedium)
-        Text(estimate.amount?.usd() ?: if (entries.any { it.hasTextSpend }) "Unavailable" else "No text requests",
-            style = MaterialTheme.typography.headlineSmall)
-        Text("USD estimates use current rates for retained chat replies, titles, and scheduled prompts.",
+        val total = estimate.amount?.usd() ?: when {
+            !entries.any { it.hasTextSpend } -> "No text requests"
+            refresh.running -> "Looking up prices…"
+            else -> "Unavailable"
+        }
+        Text(total, style = MaterialTheme.typography.headlineSmall)
+        Text("USD estimates use base token rates for retained chat replies, titles, and scheduled prompts.",
             style = MaterialTheme.typography.bodySmall)
+        if (!refresh.running && refresh.failed.isNotEmpty()) {
+            val names = refresh.failed.joinToString { it.label }
+            Text("Couldn’t update $names. Using saved prices where available.", style = MaterialTheme.typography.bodySmall)
+        }
         SpendCoverage(estimate)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { choosingRate = true }) { Text("Model rates") }
+            TextButton(onClick = { choosingRate = true }) { Text("Model prices") }
             TextButton(onClick = { editingBudget = true }) { Text("Daily budget") }
         }
         preferences.dailyBudget?.let { budget ->
@@ -103,13 +116,15 @@ internal fun UsageSpendSummary(
     }
 
     if (choosingRate) {
-        ModelRatesPicker(models, preferences.rates, onDismiss = { choosingRate = false }) {
+        ModelRatesPicker(models, preferences, refresh.running, onRefresh,
+            onDismiss = { choosingRate = false }) {
             choosingRate = false
             editingModel = it
         }
     }
     editingModel?.let { key ->
-        ModelRatesEditor(models[key] ?: key, preferences.rates[key], onDismiss = { editingModel = null }) { rate ->
+        val automatic = preferences.sourceFor(key)?.let { preferences.catalogs[it]?.rates?.get(key) }
+        ModelRatesEditor(models[key] ?: key, preferences.overrides[key], automatic, onDismiss = { editingModel = null }) { rate ->
             store.setRates(key, rate)
             editingModel = null
         }
@@ -179,19 +194,26 @@ private fun SpendCoverage(estimate: SpendEstimate) {
 @Composable
 private fun ModelRatesPicker(
     models: Map<String, String>,
-    rates: Map<String, ModelTokenRates>,
+    preferences: UsageSpendPreferences,
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
     onDismiss: () -> Unit,
     onSelect: (String) -> Unit
 ) {
     var search by rememberSaveable { mutableStateOf("") }
-    val choices = remember(models, rates, search) {
-        (rates.keys.associateWith { it } + models).entries
+    val choices = remember(models, preferences, search) {
+        val keys = if (search.isBlank()) preferences.overrides.keys else preferences.rates.keys
+        (keys.associateWith { it } + models).entries
             .filter { it.value.contains(search.trim(), ignoreCase = true) }
-            .sortedWith(compareByDescending<Map.Entry<String, String>> { it.key in rates }.thenBy { it.value.lowercase() })
+            .sortedWith(compareByDescending<Map.Entry<String, String>> { it.key in preferences.rates }.thenBy { it.value.lowercase() })
+    }
+    val fetchedDates = remember(preferences.catalogs) {
+        val format = DateFormat.getDateInstance(DateFormat.MEDIUM)
+        preferences.catalogs.mapValues { format.format(Date(it.value.fetchedAt)) }
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Model rates") },
+        title = { Text("Model prices") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(), singleLine = true,
@@ -201,45 +223,58 @@ private fun ModelRatesPicker(
                         TextButton({ onSelect(key) }, Modifier.fillMaxWidth()) {
                             Column(Modifier.fillMaxWidth()) {
                                 Text(label)
-                                rates[key]?.let {
-                                    Text("${it.input.usd()} input · ${it.output.usd()} output per million tokens",
+                                val rates = preferences.rates[key]
+                                if (rates == null) {
+                                    Text(if (refreshing) "Looking up price…" else "Automatic price unavailable",
                                         style = MaterialTheme.typography.bodySmall)
+                                } else {
+                                    Text("${rates.input.usd()} input · ${rates.output.usd()} output per million tokens",
+                                        style = MaterialTheme.typography.bodySmall)
+                                    val source = if (key in preferences.overrides) "Manual override"
+                                        else preferences.sourceFor(key)?.let { "${it.label} · ${fetchedDates[it]}" }
+                                    source?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
                                 }
                             }
                         }
                     }
                 }
                 if (choices.isEmpty()) {
-                    Text(if (models.isEmpty() && rates.isEmpty()) "Choose a model in chat or load a provider’s catalog."
-                        else "No matching models.")
+                    Text(if (search.isBlank()) "Search catalog prices or choose a model in chat." else "No matching models.")
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } }
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+        dismissButton = {
+            TextButton(onClick = onRefresh, enabled = !refreshing) { Text(if (refreshing) "Refreshing…" else "Refresh prices") }
+        }
     )
 }
 
 @Composable
 private fun ModelRatesEditor(
     label: String,
-    existing: ModelTokenRates?,
+    manual: ModelTokenRates?,
+    automatic: ModelTokenRates?,
     onDismiss: () -> Unit,
     onSave: (ModelTokenRates?) -> Unit
 ) {
-    var input by rememberSaveable { mutableStateOf(existing?.input?.toPlainString().orEmpty()) }
-    var output by rememberSaveable { mutableStateOf(existing?.output?.toPlainString().orEmpty()) }
+    val current = manual ?: automatic
+    var input by rememberSaveable { mutableStateOf(current?.input?.toPlainString().orEmpty()) }
+    var output by rememberSaveable { mutableStateOf(current?.output?.toPlainString().orEmpty()) }
     val inputRate = parseSpendDecimal(input)
     val outputRate = parseSpendDecimal(output)
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Edit model rates") },
+        title = { Text("Override model price") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(label)
                 Text("USD per million tokens. Enter 0 for a free rate.")
                 SpendField("Input tokens", input, { input = it })
                 SpendField("Output tokens", output, { output = it })
-                if (existing != null) TextButton(onClick = { onSave(null) }) { Text("Remove rates") }
+                if (manual != null) TextButton(onClick = { onSave(null) }) {
+                    Text(if (automatic != null) "Use automatic price" else "Remove override")
+                }
             }
         },
         confirmButton = {
