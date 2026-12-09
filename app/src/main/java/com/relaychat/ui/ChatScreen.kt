@@ -101,6 +101,7 @@ import com.relaychat.data.decodeReplyMetadata
 import com.relaychat.network.WebSearchMode
 import com.relaychat.R
 import com.relaychat.data.ChatAttachment
+import com.relaychat.data.ChatCompaction
 import com.relaychat.data.ChatModel
 import com.relaychat.data.Message
 import com.relaychat.data.MessageStatus
@@ -126,6 +127,10 @@ internal fun ChatScreen(
     privateSession: PrivateChatSession?,
     loadingChat: Boolean,
     messages: List<Message>,
+    compaction: ChatCompaction?,
+    compacting: Boolean,
+    onCompactChat: (() -> Unit)?,
+    onRestoreContext: (() -> Unit)?,
     alternatives: Map<String, Int>,
     searchTargetMessageId: String?,
     searchJump: Int,
@@ -231,9 +236,9 @@ internal fun ChatScreen(
                 }
                 assistantControl()
             }
-            model?.settings?.contextTokens?.takeIf { it > 0 }?.let { limit ->
-                ChatContextMeter(limit, messages, draft, attachments)
-            }
+            ChatContextMeter(privateSession?.id ?: chatId, model?.settings?.contextTokens ?: model?.catalogInfo?.contextTokens,
+                messages, draft, attachments, compaction, compacting, !busy && !loadingChat && !importingAttachment,
+                onCompactChat, onRestoreContext)
             if (needsKey && model != null) {
                 Surface(
                     Modifier.padding(start = 18.dp, end = 18.dp, top = 8.dp),

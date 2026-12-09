@@ -2,6 +2,7 @@ package com.relaychat
 
 import com.relaychat.data.ChatModel
 import com.relaychat.data.AttachmentInput
+import com.relaychat.data.ChatCompaction
 import com.relaychat.data.ChatTurn
 import com.relaychat.data.CatalogFeature
 import com.relaychat.data.ModelCapability
@@ -84,6 +85,24 @@ class ChatApiTest {
         val messages = JSONObject(request.body.readUtf8()).getJSONArray("messages")
         assertEquals(1, messages.length())
         assertEquals("Hello\n\nAgain", messages.getJSONObject(0).getString("content"))
+    }
+
+    @Test
+    fun includesCompactedContextWithoutRewritingRecentTurns() = runBlocking {
+        events(
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n\n",
+            "data: {\"type\":\"response.completed\"}\n\n"
+        )
+        val summary = ChatCompaction("chat", 5, "fingerprint", "Earlier preferences").asTurn()
+        val recent = ChatTurn(Role.USER, "  Keep these spaces.\nAnd this line.")
+        val turns = listOf(summary, recent, ChatTurn(Role.ASSISTANT, "Earlier reply"), ChatTurn(Role.USER, "Follow up"))
+        assertEquals(listOf("OK"), api.stream(ChatModel(Provider.OPENAI, "gpt-4.1-mini", "GPT"), "test-key", turns).toList())
+
+        val input = JSONObject(server.takeRequest().body.readUtf8()).getJSONArray("input")
+        assertEquals(3, input.length())
+        assertEquals("${summary.text}\n\n${recent.text}", input.getJSONObject(0).getString("content"))
+        assertEquals("Earlier reply", input.getJSONObject(1).getString("content"))
+        assertEquals("Follow up", input.getJSONObject(2).getString("content"))
     }
 
     @Test

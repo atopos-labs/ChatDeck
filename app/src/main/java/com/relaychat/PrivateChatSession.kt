@@ -17,7 +17,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -39,9 +38,7 @@ internal class PrivateChatSession(context: Context, initialModel: ChatModel?) {
     val attachmentStore = AttachmentStore(context.applicationContext, attachmentDirectory)
 
     private val dao = database.chatDao()
-    val transcript = combine(dao.observeMessages(id), dao.observeReplyAlternatives(id)) { messages, alternatives ->
-        Transcript(id, messages, alternatives.associate { it.messageId to it.total })
-    }.stateIn(scope, SharingStarted.Lazily, Transcript(id, emptyList()))
+    val transcript = dao.observeTranscript(id).stateIn(scope, SharingStarted.Lazily, Transcript(id, emptyList()))
 
     var draft by mutableStateOf("")
     var draftAttachments by mutableStateOf(emptyList<ChatAttachment>())

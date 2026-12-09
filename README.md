@@ -28,7 +28,7 @@ ChatDeck uses the quota and billing of your selected API account. Model capabili
 
 | Where to look | What you can do |
 | --- | --- |
-| **Chat** | Stream replies, dictate or read messages aloud, and attach several files with a combined size preview. Edit a prompt, switch reply versions, or branch into another model. Open **Find in chat** to step through matches or browse the prompt outline. |
+| **Chat** | Stream replies, dictate or read messages aloud, and attach several files with a combined size preview. Edit a prompt, switch reply versions, or branch into another model. Open **Find in chat** to step through matches or browse the prompt outline. Use **Compact chat** to summarize older turns for future requests, keep the latest four turns verbatim, and see the estimated token savings. |
 | **Chat drawer** | Organize conversations with folders, pins, and archives. Search chat titles or indexed message text and jump to a matching turn. |
 | **Scheduled prompts** | Set a one-time, daily, or weekly prompt for a selected model. Run it immediately, pause it, or view its saved reply as a chat. Completion notifications use Android notification permission. |
 | **Images** | Generate from text or edit with up to three reference images. Choose supported aspect ratios and quality settings. Preview, save, share, reuse, or delete creations from the local history. |

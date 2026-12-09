@@ -1,43 +1,98 @@
 package com.relaychat.ui
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.relaychat.data.ChatAttachment
+import com.relaychat.data.ChatCompaction
+import com.relaychat.data.COMPACTION_RECENT_TURNS
 import com.relaychat.data.Message
-import com.relaychat.data.MessageStatus
 import com.relaychat.data.Role
-import com.relaychat.data.decodeAttachments
+import com.relaychat.data.compactionPrefix
+import com.relaychat.data.estimatedTextTokens
+import com.relaychat.data.recentMessages
+import com.relaychat.data.textContextCharacters
 import java.text.NumberFormat
 
 @Composable
-internal fun ChatContextMeter(limit: Int, messages: List<Message>, draft: String, attachments: List<ChatAttachment>) {
-    val historyCharacters = remember(messages) {
-        messages.asSequence().filter { it.role == Role.USER || it.status == MessageStatus.COMPLETE }.sumOf { message ->
-            val textFiles = runCatching { decodeAttachments(message.attachmentData) }.getOrDefault(emptyList()).filter { it.isText }
-            message.text.length.toLong() + textFiles.sumOf { it.size }
+internal fun ChatContextMeter(
+    chatId: String?, limit: Int?, messages: List<Message>, draft: String, attachments: List<ChatAttachment>,
+    compaction: ChatCompaction?, compacting: Boolean, enabled: Boolean,
+    onCompact: (() -> Unit)?, onRestore: (() -> Unit)?
+) {
+    val olderTurns = remember(messages, compaction) {
+        messages.compactionPrefix().recentMessages(compaction).any { it.role == Role.USER }
+    }
+    val canCompact = onCompact != null && olderTurns
+    if (limit == null && compaction == null && !canCompact && !compacting) return
+
+    var showOptions by remember(chatId) { mutableStateOf(false) }
+    val fullHistory = remember(messages) { messages.textContextCharacters() }
+    val requestHistory = remember(messages, compaction, fullHistory) {
+        if (compaction == null) fullHistory else
+            messages.recentMessages(compaction).textContextCharacters() + compaction.asTurn().text.length
+    }
+    val draftCharacters = draft.length + attachments.filter { it.isText }.sumOf { it.size }
+    val before = estimatedTextTokens(fullHistory + draftCharacters)
+    val after = estimatedTextTokens(requestHistory + draftCharacters)
+    val numbers = remember { NumberFormat.getIntegerInstance() }
+    val count = if (compaction == null) numbers.format(after) else "${numbers.format(before)} → ${numbers.format(after)}"
+    val capacity = limit?.let { " / ${numbers.format(it)}" }.orEmpty()
+    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 6.dp)) {
+        Text("Estimated text context $count$capacity tokens", style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (limit != null && limit > 0) {
+            Spacer(Modifier.height(4.dp))
+            LinearProgressIndicator(progress = { (after.toFloat() / limit).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+        }
+        if (compaction != null || canCompact || compacting) {
+            TextButton(onClick = { showOptions = true }, enabled = enabled && !compacting) {
+                Text(if (compacting) "Compacting chat…" else if (canCompact) "Compact chat" else "Chat context")
+            }
         }
     }
-    // The active provider remains the authority for tokenization. Use an estimate for this prospective request.
-    val characters = historyCharacters + draft.length + attachments.filter { it.isText }.sumOf { it.size }
-    val estimate = (characters + 3) / 4
-    val numbers = remember { NumberFormat.getIntegerInstance() }
-    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 6.dp)) {
-        Text(
-            "Estimated text context ${numbers.format(estimate)} / ${numbers.format(limit)} tokens",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+
+    if (showOptions) {
+        val close = { showOptions = false }
+        AlertDialog(
+            onDismissRequest = close,
+            title = { Text(if (canCompact) "Compact chat" else "Chat context") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (compaction != null) {
+                        Text("Estimated text tokens before compaction ${numbers.format(before)}")
+                        Text("Estimated text tokens after compaction ${numbers.format(after)}")
+                    }
+                    if (canCompact) {
+                        Text("Your selected model summarizes older text using API tokens. The latest $COMPACTION_RECENT_TURNS user turns and replies stay verbatim. Older media is represented by filenames.")
+                    }
+                    Text("The full transcript stays available to read and search.")
+                    if (compaction != null && onRestore != null) {
+                        TextButton(onClick = { close(); onRestore() }, enabled = enabled) { Text("Use full context") }
+                    }
+                }
+            },
+            confirmButton = {
+                if (canCompact) {
+                    TextButton(onClick = { close(); onCompact?.invoke() }, enabled = enabled) { Text("Compact") }
+                } else TextButton(onClick = close) { Text("Done") }
+            },
+            dismissButton = if (canCompact) ({ TextButton(onClick = close) { Text("Cancel") } }) else null
         )
-        Spacer(Modifier.height(4.dp))
-        LinearProgressIndicator(progress = { (estimate.toFloat() / limit).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
     }
 }

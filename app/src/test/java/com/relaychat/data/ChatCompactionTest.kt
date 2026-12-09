@@ -1,0 +1,62 @@
+package com.relaychat.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ChatCompactionTest {
+    private val history = (0..11).map { index ->
+        val role = if (index % 2 == 0) Role.USER else Role.ASSISTANT
+        Message("message-$index", "chat", index, role, "Original message $index")
+    }
+    private val prefix = history.compactionPrefix()
+    private val compaction = ChatCompaction("chat", prefix.last().position, prefix.compactionFingerprint(), "Summary")
+
+    @Test
+    fun summarizesOnlyOlderTurnsAndRetainsTheRecentTranscriptVerbatim() {
+        assertEquals(history.take(4), prefix)
+        assertTrue(history.take(8).compactionPrefix().isEmpty())
+        val active = history.validCompaction(compaction)
+        assertEquals(compaction, active)
+        assertEquals(history.drop(4), history.recentMessages(active).requestMessages())
+        assertEquals(12, history.size)
+        assertEquals(history, history.recentMessages(null))
+    }
+
+    @Test
+    fun rerunningCompactionUsesOnlyNewOlderTurnsAndKeepsThePreviousSummary() {
+        val later = history + history.take(2).map { it.copy(id = "later-${it.id}", position = it.position + 12) }
+
+        assertEquals(compaction, later.validCompaction(compaction))
+        assertEquals(later.subList(4, 6), later.compactionPrefix().recentMessages(compaction))
+        assertEquals("Summary", compaction.summary)
+    }
+
+    @Test
+    fun invalidatesStaleSummariesAfterAnOlderEditDeletionOrAttachmentChange() {
+        assertNull(history.drop(1).validCompaction(compaction))
+        assertNull(history.take(3).validCompaction(compaction))
+        assertNull(changing(0) { it.copy(text = "Edited prompt") }.validCompaction(compaction))
+        assertNull(changing(1) { it.copy(status = MessageStatus.STOPPED) }.validCompaction(compaction))
+        assertNull(changing(2) { it.copy(attachmentData = "[{}]") }.validCompaction(compaction))
+
+        val recentEdit = changing(4) { it.copy(text = "Edited recent prompt") }
+        assertEquals(compaction, recentEdit.validCompaction(compaction))
+        assertEquals("Edited recent prompt", recentEdit.recentMessages(compaction).first().text)
+        assertEquals(compaction, changing(1) { it.copy(bookmarkedAt = 100) }.validCompaction(compaction))
+    }
+
+    @Test
+    fun chunksLongTranscriptsWithoutDroppingTextOrSplittingSurrogatePairs() {
+        val excerpts = listOf("abc", "🙂 more text", "\n", "final")
+        val chunks = compactionChunks(excerpts.asSequence(), maxChars = 4).toList()
+
+        assertEquals(excerpts.joinToString(""), chunks.joinToString(""))
+        assertEquals("abc", chunks.first())
+        assertTrue(chunks.all { it.length in 1..4 && !it.first().isLowSurrogate() && !it.last().isHighSurrogate() })
+    }
+
+    private fun changing(index: Int, change: (Message) -> Message) =
+        history.mapIndexed { position, message -> if (position == index) change(message) else message }
+}

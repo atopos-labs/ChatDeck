@@ -42,7 +42,8 @@ fun ActiveTasksPanel(
     titleChatTitle: String? = null,
     titleModelLabel: String? = null,
     onOpenReply: (() -> Unit)? = null,
-    onOpenTitle: (() -> Unit)? = null
+    onOpenTitle: (() -> Unit)? = null,
+    compacting: Boolean = false
 ) {
     val context = LocalContext.current
     var notificationsAllowed by remember(context) {
@@ -56,14 +57,14 @@ fun ActiveTasksPanel(
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             if (isActive) {
-                TaskCard("Generating reply", replyChatTitle, replyModelLabel, onOpenReply) {
-                    Button(onClick = onStop, enabled = canStop) { Text("Stop reply") }
+                TaskCard(if (compacting) "Compacting chat" else "Generating reply", replyChatTitle, replyModelLabel, onOpenReply) {
+                    Button(onClick = onStop, enabled = canStop) { Text(if (compacting) "Stop compaction" else "Stop reply") }
                 }
             }
             if (generatingTitle) TaskCard("Generating a chat title", titleChatTitle, titleModelLabel, onOpenTitle)
             if (!isActive && !generatingTitle) {
                 Text("No active tasks", style = MaterialTheme.typography.titleMedium)
-                Text("Replies and title updates appear here while they’re running.", style = MaterialTheme.typography.bodySmall)
+                Text("Replies, title updates, and chat compaction appear here while they’re running.", style = MaterialTheme.typography.bodySmall)
             }
             if (!notificationsAllowed && Build.VERSION.SDK_INT >= 33) {
                 TextButton(onClick = { permission.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Enable reply notifications") }

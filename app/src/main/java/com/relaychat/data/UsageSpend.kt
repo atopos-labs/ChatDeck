@@ -32,7 +32,8 @@ internal fun usageModelKey(provider: String, model: String): String = "$provider
 internal val ChatModel.modelKey: String get() = usageModelKey(provider.name, id)
 internal val RequestActivity.modelKey: String get() = usageModelKey(provider, model)
 internal val RequestActivity.hasTextSpend: Boolean
-    get() = source == RequestSource.CHAT || source == RequestSource.TITLE || source == RequestSource.SCHEDULED_PROMPT
+    get() = source == RequestSource.CHAT || source == RequestSource.TITLE || source == RequestSource.SCHEDULED_PROMPT ||
+        source == RequestSource.COMPACTION
 
 internal data class SpendEstimate(
     val amount: BigDecimal?,

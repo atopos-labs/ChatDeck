@@ -66,6 +66,7 @@ import com.relaychat.data.GenerationPreferences
 import com.relaychat.data.Role
 import com.relaychat.data.decodeAttachments
 import com.relaychat.data.inputModality
+import com.relaychat.data.recentMessages
 import com.relaychat.network.searchMode
 import kotlinx.coroutines.launch
 
@@ -88,8 +89,15 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
     val editPreview = viewModel.promptEditPreview?.takeIf { it.chatId == storedTranscript?.chatId }
     val transcript = editPreview?.copy(alternatives = storedTranscript?.alternatives.orEmpty()) ?: storedTranscript
     val attachments = privateSession?.draftAttachments ?: viewModel.draftAttachments
-    val historyAttachments = remember(transcript?.messages) {
-        transcript?.messages.orEmpty().asSequence().filter { it.role == Role.USER }
+    val savedCompaction = transcript?.compaction
+    val summarizedPrefix = remember(transcript?.messages, savedCompaction) {
+        savedCompaction?.let { summary -> transcript?.messages.orEmpty().takeWhile { it.position <= summary.throughPosition } }
+    }
+    val compaction = remember(summarizedPrefix, savedCompaction) {
+        savedCompaction?.takeIf { summarizedPrefix != null && it.matches(summarizedPrefix) }
+    }
+    val historyAttachments = remember(transcript?.messages, compaction) {
+        transcript?.messages.orEmpty().recentMessages(compaction).asSequence().filter { it.role == Role.USER }
             .flatMap { runCatching { decodeAttachments(it.attachmentData) }.getOrDefault(emptyList()) }.toList()
     }
     val assistantId = when {
@@ -103,6 +111,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
         selectedId == null -> viewModel.draftModel
         else -> chat?.let(viewModel::modelFor)
     }
+    val activeChatId = privateSession?.id ?: selectedId
     var screen by rememberSaveable { mutableStateOf(Screen.CHAT) }
     var usageSpendLaunch by rememberSaveable { mutableIntStateOf(0) }
     var keysFrom by rememberSaveable { mutableStateOf(Screen.CHAT) }
@@ -342,6 +351,11 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                     privateSession = privateSession,
                     loadingChat = !viewModel.ready || transcript == null,
                     messages = transcript?.messages.orEmpty(),
+                    compaction = compaction,
+                    compacting = activeChatId != null && activeChatId == viewModel.compactingChatId,
+                    onCompactChat = activeChatId?.takeIf { model != null && model.provider in viewModel.configured }
+                        ?.let { id -> { viewModel.compactChat(id) } },
+                    onRestoreContext = activeChatId?.let { id -> { viewModel.restoreChatContext(id) } },
                     alternatives = transcript?.alternatives.orEmpty(),
                     searchTargetMessageId = searchTargetMessageId,
                     searchJump = searchJump,
@@ -439,7 +453,8 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                 )
             }
             Screen.ACTIVE_TASKS -> {
-                val replyChat = conversations.firstOrNull { it.id == viewModel.activeReplyChatId }
+                val taskChatId = viewModel.compactingChatId ?: viewModel.activeReplyChatId
+                val replyChat = conversations.firstOrNull { it.id == taskChatId }
                 val titleChat = conversations.firstOrNull { it.id == viewModel.generatingTitleFor }
                 val openReply: (() -> Unit)? = if (replyChat != null) ({ openChat(replyChat.id, null) })
                     else if (privateSession != null) ({ screen = Screen.CHAT }) else null
@@ -454,7 +469,8 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                     titleChatTitle = titleChat?.title,
                     titleModelLabel = titleChat?.let(viewModel::modelFor)?.label,
                     onOpenReply = openReply,
-                    onOpenTitle = titleChat?.let { taskChat -> { openChat(taskChat.id, null) } }
+                    onOpenTitle = titleChat?.let { taskChat -> { openChat(taskChat.id, null) } },
+                    compacting = viewModel.compactingChatId != null
                 )
             }
             Screen.APPEARANCE -> ChatAppearanceSettings(chatAppearance, appearance, closePage)

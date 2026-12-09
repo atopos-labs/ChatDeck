@@ -25,6 +25,8 @@ class UsageSpendTest {
         assertEquals(BigDecimal("0.015"), estimate.amount?.stripTrailingZeros())
         assertEquals(0, estimate.missingRates)
         assertEquals(0, estimate.missingTokens)
+        assertEquals(BigDecimal("0.0075"), estimateSpend(listOf(request.copy(source = RequestSource.COMPACTION)),
+            mapOf(request.modelKey to price)).amount?.stripTrailingZeros())
     }
 
     @Test

@@ -334,6 +334,7 @@ private val RequestSource.label: String
         RequestSource.TEST -> "Connection tests"
         RequestSource.SCHEDULED_PROMPT -> "Scheduled prompts"
         RequestSource.IMAGE -> "Image generation"
+        RequestSource.COMPACTION -> "Chat compaction"
     }
 
 internal fun UsageWindow.dateLabel(withYear: Boolean = true): String {

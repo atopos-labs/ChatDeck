@@ -122,6 +122,18 @@ interface ChatDao {
     @Query("SELECT * FROM Message WHERE conversationId = :chatId ORDER BY position")
     fun observeMessages(chatId: String): Flow<List<Message>>
 
+    @Query("SELECT * FROM ChatCompaction WHERE conversationId = :chatId")
+    fun observeCompaction(chatId: String): Flow<ChatCompaction?>
+
+    @Query("SELECT * FROM ChatCompaction WHERE conversationId = :chatId")
+    suspend fun compaction(chatId: String): ChatCompaction?
+
+    @Upsert
+    suspend fun saveCompaction(compaction: ChatCompaction)
+
+    @Query("DELETE FROM ChatCompaction WHERE conversationId = :chatId")
+    suspend fun clearCompaction(chatId: String)
+
     @Query("""
         SELECT Message.id AS messageId, Message.conversationId, Conversation.title, substr(Message.text, 1, 280) AS text
         FROM Message JOIN Conversation ON Message.conversationId = Conversation.id
@@ -243,8 +255,9 @@ interface ChatDao {
 }
 
 @Database(
-    entities = [Conversation::class, Message::class, MessageSearchIndex::class, ReplyAlternative::class, AssistantProfile::class, SavedPrompt::class, ScheduledPrompt::class, ImageCreation::class],
-    version = 13,
+    entities = [Conversation::class, Message::class, MessageSearchIndex::class, ReplyAlternative::class, AssistantProfile::class,
+        SavedPrompt::class, ScheduledPrompt::class, ImageCreation::class, ChatCompaction::class],
+    version = 14,
     exportSchema = false
 )
 abstract class ChatDatabase : RoomDatabase() {
@@ -343,13 +356,23 @@ abstract class ChatDatabase : RoomDatabase() {
                 )""".trimIndent())
             }
         }
+        private val migration13To14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""CREATE TABLE IF NOT EXISTS ChatCompaction (
+                    conversationId TEXT NOT NULL PRIMARY KEY, throughPosition INTEGER NOT NULL,
+                    fingerprint TEXT NOT NULL, summary TEXT NOT NULL,
+                    FOREIGN KEY(conversationId) REFERENCES Conversation(id) ON UPDATE NO ACTION ON DELETE CASCADE
+                )""".trimIndent())
+            }
+        }
 
         fun get(context: Context): ChatDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext,
                 ChatDatabase::class.java,
                 "relay-chat.db"
-            ).addMigrations(migration1To2, migration2To3, migration3To4, migration4To5, migration5To6, migration6To7, migration7To8, migration8To9, migration9To10, migration10To11, migration11To12, migration12To13)
+            ).addMigrations(migration1To2, migration2To3, migration3To4, migration4To5, migration5To6, migration6To7,
+                migration7To8, migration8To9, migration9To10, migration10To11, migration11To12, migration12To13, migration13To14)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) { installMessageSearchIndex(db) }
                 }).build().also { instance = it }
