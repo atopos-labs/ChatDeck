@@ -33,7 +33,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -235,7 +234,7 @@ fun ChatDrawer(
                             Glyph(GlyphShape.DOWN, colors.onSurfaceVariant, 14.dp)
                         }
                         DropdownMenu(folderMenu, onDismissRequest = { folderMenu = false }) {
-                            DropdownMenuItem(text = { Text("All chats") }, onClick = {
+                            ActionMenuItem(GlyphShape.CHAT, "All chats", onClick = {
                                 showArchived = false; folderFilter = null; folderMenu = false
                             })
                             DropdownMenuItem(text = { Text("Archived") }, onClick = {
@@ -243,14 +242,14 @@ fun ChatDrawer(
                             }, leadingIcon = { Glyph(GlyphShape.ARCHIVE, colors.onSurfaceVariant, 18.dp) })
                             HorizontalDivider()
                             folderState.folders.forEach { folder ->
-                                DropdownMenuItem(text = { Text(folder.name) }, onClick = {
+                                ActionMenuItem(GlyphShape.FOLDER, folder.name, onClick = {
                                     showArchived = false; folderFilter = folder.id; folderMenu = false
                                 })
                             }
-                            DropdownMenuItem(text = { Text("Create folder") }, onClick = { folderMenu = false; folderEdit = "" })
+                            ActionMenuItem(GlyphShape.PLUS, "Create folder", onClick = { folderMenu = false; folderEdit = "" })
                             folderState.folders.firstOrNull { it.id == folderFilter }?.let { folder ->
-                                DropdownMenuItem(text = { Text("Rename folder") }, onClick = { folderMenu = false; folderEdit = folder.id })
-                                DropdownMenuItem(text = { Text("Delete folder") }, onClick = { folderMenu = false; deleteFolder = folder.id })
+                                ActionMenuItem(GlyphShape.EDIT, "Rename folder", onClick = { folderMenu = false; folderEdit = folder.id })
+                                ActionMenuItem(GlyphShape.DELETE, "Delete folder", onClick = { folderMenu = false; deleteFolder = folder.id })
                             }
                         }
                     }
@@ -417,34 +416,14 @@ fun ChatDrawer(
         }
         if (!keyboardVisible) {
             HorizontalDivider(color = colors.outlineVariant)
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-                TextButton(onClick = { focus.clearFocus(); onImages() }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-                    ActionLabel(GlyphShape.IMAGE, "Images")
-                }
-                TextButton(onClick = { focus.clearFocus(); onScheduledPrompts() }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-                    Text("Scheduled prompts")
-                }
-            }
-            BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-                val textOnly = maxWidth / density.fontScale < 240.dp
-                val buttonPadding = if (textOnly) PaddingValues(horizontal = 2.dp) else ButtonDefaults.TextButtonContentPadding
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(
-                        contentPadding = buttonPadding,
-                        onClick = { focus.clearFocus(); onBookmarks() },
-                        modifier = Modifier.weight(1f).heightIn(min = 56.dp)
-                    ) {
-                        if (textOnly) Text("Bookmarks")
-                        else ActionLabel(GlyphShape.BOOKMARK, "Bookmarks")
-                    }
-                    TextButton(
-                        contentPadding = buttonPadding,
-                        onClick = { focus.clearFocus(); onSettings() },
-                        modifier = Modifier.weight(1f).heightIn(min = 56.dp)
-                    ) {
-                        if (textOnly) Text("Settings")
-                        else ActionLabel(GlyphShape.SETTINGS, "Settings")
-                    }
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val showLabels = maxWidth / density.fontScale >= 296.dp
+                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly) {
+                    DrawerDestination(GlyphShape.IMAGE, "Images", "Images", showLabels) { focus.clearFocus(); onImages() }
+                    DrawerDestination(GlyphShape.CALENDAR, "Schedules", "Scheduled prompts", showLabels) { focus.clearFocus(); onScheduledPrompts() }
+                    DrawerDestination(GlyphShape.BOOKMARK, "Bookmarks", "Bookmarks", showLabels) { focus.clearFocus(); onBookmarks() }
+                    DrawerDestination(GlyphShape.SETTINGS, "Settings", "Settings", showLabels) { focus.clearFocus(); onSettings() }
                 }
             }
         }
@@ -680,13 +659,13 @@ private fun HistoryRow(
                         leadingIcon = { Glyph(GlyphShape.PIN, colors.onSurfaceVariant, 18.dp) },
                         onClick = { menu = false; onPinToggle() }
                     )
-                    DropdownMenuItem(text = { Text("Move to folder") }, onClick = { menu = false; onMove() })
+                    ActionMenuItem(GlyphShape.FOLDER, "Move to folder", onClick = { menu = false; onMove() })
                     DropdownMenuItem(
                         text = { Text(if (chat.archived) "Restore to chats" else "Archive") },
                         leadingIcon = { Glyph(if (chat.archived) GlyphShape.RETRY else GlyphShape.ARCHIVE, colors.onSurfaceVariant, 18.dp) },
                         onClick = { menu = false; onArchiveToggle() }
                     )
-                    DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; onRename() })
+                    ActionMenuItem(GlyphShape.EDIT, "Rename", onClick = { menu = false; onRename() })
                     DropdownMenuItem(
                         text = { Text(if (generatingTitle) "Generating title…" else "Generate title") },
                         enabled = onGenerateTitle != null,
@@ -700,5 +679,19 @@ private fun HistoryRow(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DrawerDestination(icon: GlyphShape, label: String, description: String, showLabel: Boolean, onClick: () -> Unit) {
+    if (showLabel) {
+        TextButton(onClick = onClick, contentPadding = PaddingValues(horizontal = 3.dp)) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Glyph(icon, MaterialTheme.colorScheme.primary, 20.dp)
+                Text(label, style = MaterialTheme.typography.labelSmall)
+            }
+        }
+    } else {
+        GlyphButton(icon, description, onClick, tint = MaterialTheme.colorScheme.primary)
     }
 }

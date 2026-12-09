@@ -178,7 +178,7 @@ fun SettingsScreen(
             item { SettingsRow(GlyphShape.SPEECH, "Speech", "Voice, playback speed, and autoplay", onSpeech) }
             item { SettingsHeading("Connections") }
             item { SettingsRow(GlyphShape.KEY, "Providers", "API keys and custom endpoints", onProviders) }
-            item { SettingsRow(GlyphShape.DECK, "Models", "Capabilities, limits, and favorites", onModels) }
+            item { SettingsRow(GlyphShape.LAYERS, "Models", "Capabilities, limits, and favorites", onModels) }
             item { SettingsRow(GlyphShape.SEARCH, "Web search", "Tavily API key", onWebSearch) }
             item { SettingsHeading("Data and activity") }
             item { SettingsRow(GlyphShape.BACKUP, "Back up & restore", "Local ZIP backups", onBackup) }
@@ -219,7 +219,13 @@ private fun SettingsRow(glyph: GlyphShape, label: String, summary: String, onCli
     ListItem(
         headlineContent = { Text(label, style = MaterialTheme.typography.titleMedium) },
         supportingContent = { Text(summary, style = MaterialTheme.typography.bodySmall) },
-        leadingContent = { Glyph(glyph, colors.primary) },
+        leadingContent = {
+            Surface(shape = RoundedCornerShape(12.dp), color = colors.primaryContainer) {
+                Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                    Glyph(glyph, colors.onPrimaryContainer, 21.dp)
+                }
+            }
+        },
         trailingContent = { Glyph(GlyphShape.RIGHT, colors.onSurfaceVariant, 16.dp) },
         modifier = Modifier.clickable(role = Role.Button, onClick = onClick),
         colors = ListItemDefaults.colors(containerColor = colors.background)
@@ -401,7 +407,7 @@ private fun ProviderKeyRow(
             !connected -> TextButton(
                 onClick = onEdit,
                 modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Add ${provider.label} key" }
-            ) { Text("Add key") }
+            ) { ActionLabel(GlyphShape.KEY, "Add key", compact = true) }
             else -> {
                 Box {
                     GlyphButton(GlyphShape.MORE, "Manage ${provider.label} key", { menu = true })
@@ -467,11 +473,7 @@ private fun ProviderIdentity(provider: ProviderProfile, status: String?, modifie
 
 @Composable
 private fun BrowseProviderModels(provider: ProviderProfile, onBrowse: (ProviderProfile) -> Unit, enabled: Boolean = true) {
-    TextButton(
-        onClick = { onBrowse(provider) }, enabled = enabled,
-        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Browse ${provider.label} models" },
-        contentPadding = PaddingValues(horizontal = 8.dp)
-    ) { Text("Models") }
+    GlyphButton(GlyphShape.LAYERS, "Browse ${provider.label} models", { onBrowse(provider) }, enabled = enabled)
 }
 
 @Composable

@@ -8,11 +8,11 @@ ChatDeck is a native Android app for chatting with AI models, running scheduled 
 
 | Chat | Chat drawer |
 | --- | --- |
-| <img src="docs/ux-review/screens/chat.webp" width="230" alt="ChatDeck conversation with GPT-6.2 Sol selected and a formatted Kyoto itinerary"> | <img src="docs/ux-review/screens/drawer.webp" width="230" alt="Chat drawer with search, recent chats using GPT-6.2 Sol, Images, Scheduled prompts, Bookmarks, and Settings"> |
+| <img src="docs/screenshots/chat.png" width="230" alt="Chat conversation with a mint prompt bubble and an icon-based composer"> | <img src="docs/screenshots/drawer.png" width="230" alt="Chat history with shortcuts to Images, Schedules, Bookmarks, and Settings"> |
 
-| Scheduled prompts | Images |
+| Settings | Usage in dark mode at 150% text |
 | --- | --- |
-| <img src="docs/ux-review/screens/scheduled-prompts.webp" width="230" alt="Scheduled prompt list with run, edit, pause, and delete actions"> | <img src="docs/ux-review/screens/images.webp" width="230" alt="Images workspace with a prompt field, aspect ratio, quality, and reference image controls"> |
+| <img src="docs/screenshots/settings.webp" width="230" alt="Settings organized into sections with teal icons for each destination"> | <img src="docs/screenshots/usage-dark.webp" width="230" alt="Compact usage screen with the date selector, filters, token totals, and chart"> |
 
 The gallery includes every app section, dark mode, and large-text layouts with example data. [See the full screenshot gallery and UI review](docs/ux-review/README.md).
 

@@ -244,20 +244,7 @@ internal fun ChatScreen(
             ChatContextMeter(privateSession?.id ?: chatId, contextLimit,
                 messages, draft, attachments, systemPrompt, compaction, compacting, fullContextNextSend, !busy && !loadingChat && !importingAttachment,
                 onCompactChat, onToggleFullContext)
-            if (needsKey && model != null) {
-                Surface(
-                    Modifier.padding(start = 18.dp, end = 18.dp, top = 8.dp),
-                    color = colors.primaryContainer,
-                    shape = RoundedCornerShape(11.dp)
-                ) {
-                    Text(
-                        if (model.provider.enabled) "Add an API key for ${model.provider.label} to send messages."
-                        else "Enable ${model.provider.label} to send messages.",
-                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                }
-            } else if (model == null && messages.isNotEmpty()) {
+            if (model == null && messages.isNotEmpty()) {
                 Text(
                     "Choose a model to continue this chat.",
                     Modifier.padding(start = 18.dp, end = 18.dp, top = 8.dp),
@@ -271,7 +258,7 @@ internal fun ChatScreen(
                 loadingChat -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     ReplyDots("Loading chat")
                 }
-                messages.isEmpty() -> Welcome(model != null, hasApiKeys, privateSession != null)
+                messages.isEmpty() -> Welcome(model, hasApiKeys, needsKey, privateSession != null)
                 else -> key(messageChatId) {
                     ConversationThread(
                         messages, if (finding) currentMatch?.id else localTarget ?: searchTargetMessageId,
@@ -312,9 +299,9 @@ internal fun ChatScreen(
             canAttach = !loadingChat && !busy && !importingAttachment,
             setupAction = when {
                 loadingChat -> null
-                model == null && !hasApiKeys -> "Add API key" to onSettings
-                model == null -> "Choose model" to onPickModel
-                needsKey -> (if (model.provider.enabled) "Add key" else "Enable provider") to onSettings
+                model == null && !hasApiKeys -> ComposerSetup("Add API key", GlyphShape.KEY, onSettings)
+                model == null -> ComposerSetup("Choose model", GlyphShape.LAYERS, onPickModel)
+                needsKey -> ComposerSetup(if (model.provider.enabled) "Add key" else "Enable provider", GlyphShape.KEY, onSettings)
                 else -> null
             },
             appearance = appearance,
@@ -438,9 +425,9 @@ private fun ChatHeader(
                     Box {
                         GlyphButton(GlyphShape.MORE, "More chat actions", { actionsOpen = true })
                         DropdownMenu(actionsOpen, onDismissRequest = { actionsOpen = false }) {
-                            DropdownMenuItem(text = { Text("Export chat") }, onClick = { actionsOpen = false; onExport() })
+                            ActionMenuItem(GlyphShape.EXPORT, "Export chat", onClick = { actionsOpen = false; onExport() })
                             if (title != null) {
-                                DropdownMenuItem(text = { Text("New chat") }, enabled = !busy,
+                                ActionMenuItem(GlyphShape.PLUS, "New chat", enabled = !busy,
                                     onClick = { actionsOpen = false; onNewChat() })
                             }
                         }
@@ -500,37 +487,37 @@ private fun ModelControl(model: ChatModel?, enabled: Boolean, modifier: Modifier
 }
 
 @Composable
-private fun Welcome(hasModel: Boolean, hasApiKeys: Boolean, privateChat: Boolean) {
+private fun Welcome(model: ChatModel?, hasApiKeys: Boolean, needsKey: Boolean, privateChat: Boolean) {
     val colors = MaterialTheme.colorScheme
-    val needsSetup = !hasModel && !hasApiKeys
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp, vertical = 18.dp)
-    ) {
-        Text(
-            if (privateChat) "Start a private chat" else "Start a chat",
-            Modifier.semantics { heading() },
-            style = MaterialTheme.typography.headlineLarge
-        )
-        if (privateChat) {
-            Text(
-                "This chat disappears when you leave it. Your model provider still receives what you send.",
-                Modifier.padding(top = 6.dp, bottom = 8.dp),
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant
-            )
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp)) {
+        Surface(shape = RoundedCornerShape(20.dp), color = colors.surfaceContainer) {
+            Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Surface(shape = RoundedCornerShape(12.dp), color = colors.primaryContainer) {
+                        Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
+                            Glyph(if (privateChat) GlyphShape.LOCK else GlyphShape.DECK, colors.onPrimaryContainer, 24.dp)
+                        }
+                    }
+                    Text(if (privateChat) "Start a private chat" else "Start a chat",
+                        Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
+                }
+                if (privateChat) {
+                    Text("This chat disappears when you leave it. Your model provider still receives what you send.",
+                        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                }
+                Text(when {
+                    model == null && !hasApiKeys -> "Add an API key, then choose a model."
+                    model == null -> "Choose a model to start chatting."
+                    needsKey && !model.provider.enabled -> "Enable ${model.provider.label} to start chatting."
+                    needsKey -> "Add a key for ${model.provider.label} to start chatting."
+                    else -> "Write a message to begin."
+                }, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+            }
         }
-        Spacer(Modifier.height(5.dp))
-        Text(
-            when {
-                needsSetup -> "Add an API key, then choose a model."
-                !hasModel -> "Choose a model to start chatting."
-                else -> "Write a message to begin."
-            },
-            style = MaterialTheme.typography.bodyMedium,
-            color = colors.onSurfaceVariant
-        )
     }
 }
+
+private data class ComposerSetup(val label: String, val icon: GlyphShape, val open: () -> Unit)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -545,7 +532,7 @@ private fun Composer(
     canStop: Boolean,
     ready: Boolean,
     canAttach: Boolean,
-    setupAction: Pair<String, () -> Unit>?,
+    setupAction: ComposerSetup?,
     appearance: ChatAppearance,
     model: ChatModel?,
     webSearchEnabled: Boolean,
@@ -612,9 +599,9 @@ private fun Composer(
         }
         Surface(
             Modifier.fillMaxWidth().padding(horizontal = 17.dp, vertical = 10.dp),
-            shape = RoundedCornerShape(13.dp),
-            color = colors.surface,
-            border = BorderStroke(if (focused) 2.dp else 1.dp, if (focused) colors.primary else colors.outline)
+            shape = RoundedCornerShape(20.dp),
+            color = colors.surfaceContainerLow,
+            border = BorderStroke(if (focused) 2.dp else 1.dp, if (focused) colors.primary else colors.outlineVariant)
         ) {
             Column(Modifier.padding(horizontal = 5.dp, vertical = 4.dp)) {
                 BasicTextField(
@@ -663,20 +650,24 @@ private fun Composer(
                         }
                     }
                     Button(
-                        onClick = if (busy) onStop else setupAction?.second ?: onSend,
+                        onClick = if (busy) onStop else setupAction?.open ?: onSend,
                         enabled = if (busy) canStop else setupAction != null ||
                             (ready && !importingAttachment && attachmentWarning == null && (draft.isNotBlank() || attachments.isNotEmpty())),
                         modifier = Modifier.align(Alignment.CenterVertically).heightIn(min = 48.dp),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(24.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (busy) colors.primary else colors.secondary,
                             contentColor = if (busy) colors.onPrimary else colors.onSecondary,
                             disabledContainerColor = colors.primaryContainer,
                             disabledContentColor = colors.onSurfaceVariant
                         ),
-                        contentPadding = PaddingValues(horizontal = 15.dp, vertical = 8.dp)
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        Text(if (busy) "Stop" else setupAction?.first ?: "Send")
+                        when {
+                            busy -> Glyph(GlyphShape.STOP, LocalContentColor.current, 20.dp, "Stop", filled = true)
+                            setupAction != null -> ActionLabel(setupAction.icon, setupAction.label)
+                            else -> Glyph(GlyphShape.SEND, LocalContentColor.current, 21.dp, "Send")
+                        }
                     }
                 }
             }
@@ -971,14 +962,14 @@ private fun MessageActions(
             tint = if (bookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
         )
         DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
-            if (onEdit != null) DropdownMenuItem(text = { Text("Edit prompt") }, onClick = { expanded = false; onEdit() })
-            if (onBranch != null) DropdownMenuItem(text = { Text("Try another model") }, onClick = { expanded = false; onBranch() })
+            if (onEdit != null) ActionMenuItem(GlyphShape.EDIT, "Edit prompt", onClick = { expanded = false; onEdit() })
+            if (onBranch != null) ActionMenuItem(GlyphShape.BRANCH, "Try another model", onClick = { expanded = false; onBranch() })
             if (onBookmark != null) DropdownMenuItem(
                 text = { Text(if (bookmarked) "Remove bookmark" else "Bookmark message") },
                 leadingIcon = { Glyph(GlyphShape.BOOKMARK, MaterialTheme.colorScheme.onSurfaceVariant, 17.dp) },
                 onClick = { expanded = false; onBookmark() }
             )
-            DropdownMenuItem(text = { Text("Delete message") }, onClick = { expanded = false; onDelete() })
+            ActionMenuItem(GlyphShape.DELETE, "Delete message", onClick = { expanded = false; onDelete() })
         }
     }
 }

@@ -24,7 +24,6 @@ import androidx.compose.material3.DateRangePicker
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -50,6 +49,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -105,6 +105,7 @@ fun RequestActivityScreen(
     var range by rememberSaveable { mutableStateOf(UsageRange.WEEK) }
     var customStart by rememberSaveable { mutableStateOf(today.minusDays(6).toEpochDay()) }
     var customEnd by rememberSaveable { mutableStateOf(today.toEpochDay()) }
+    var filtersOpen by rememberSaveable { mutableStateOf(false) }
     var showDates by rememberSaveable { mutableStateOf(false) }
     var model by rememberSaveable { mutableStateOf<String?>(null) }
     var source by rememberSaveable { mutableStateOf<RequestSource?>(null) }
@@ -146,7 +147,11 @@ fun RequestActivityScreen(
     val todayEntries = remember(entries, today, zone) { UsageWindow(today, today).filter(entries, zone) }
 
     Column(Modifier.fillMaxSize()) {
-        PageHeader("Usage & request log", onBack)
+        PageHeader("Usage & request log", onBack) {
+            GlyphButton(GlyphShape.EXPORT, "Export CSV",
+                { exporter.choose(filtered, window, zone) { createCsv.launch(it) } },
+                enabled = filtered.isNotEmpty() && !exporter.exporting)
+        }
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val tabs: @Composable () -> Unit = {
                 UsageTab.entries.forEach { choice ->
@@ -163,35 +168,6 @@ fun RequestActivityScreen(
                 TabRow(selectedTabIndex = tab.ordinal, containerColor = MaterialTheme.colorScheme.background, tabs = tabs)
             }
         }
-        Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-                Text(window.dateLabel(), style = MaterialTheme.typography.labelMedium)
-                val activeFilters = listOfNotNull(selectedModelLabel, source?.label)
-                if (activeFilters.isNotEmpty()) {
-                    Text(activeFilters.joinToString(" · "), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("${usageNumber(filtered.size)} ${if (filtered.size == 1) "request" else "requests"}",
-                        Modifier.align(Alignment.CenterVertically),
-                        style = MaterialTheme.typography.bodySmall)
-                    TextButton(enabled = filtered.isNotEmpty() && !exporter.exporting,
-                        onClick = { exporter.choose(filtered, window, zone) { createCsv.launch(it) } }) {
-                        Text(if (exporter.exporting) "Exporting…" else "Export CSV")
-                    }
-                    if (range != UsageRange.WEEK || model != null || source != null) {
-                        TextButton(onClick = { range = UsageRange.WEEK; model = null; source = null }) {
-                            Text("Reset filters")
-                        }
-                    }
-                }
-                exporter.message?.let {
-                    Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-        HorizontalDivider()
         LazyColumn(
             modifier = Modifier.weight(1f),
             state = listState,
@@ -200,19 +176,36 @@ fun RequestActivityScreen(
         ) {
             item("filters") {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        UsageRange.entries.filterNot { it == UsageRange.CUSTOM }.forEach { choice ->
-                            FilterChip(selected = range == choice, onClick = { range = choice }, label = { Text(choice.label) })
+                    val activeCount = listOfNotNull(model, source).size
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        UsageFilter(range.label, UsageRange.entries,
+                            { if (it == UsageRange.CUSTOM) "Custom dates" else it.label },
+                            icon = GlyphShape.CALENDAR) {
+                            if (it == UsageRange.CUSTOM) showDates = true else range = it
+                        }
+                        OutlinedButton(onClick = { filtersOpen = !filtersOpen },
+                            modifier = Modifier.semantics { stateDescription = if (filtersOpen) "Expanded" else "Collapsed" }) {
+                            ActionLabel(GlyphShape.FILTER, if (activeCount == 0) "Filters" else "Filters ($activeCount)")
                         }
                     }
-                    TextButton(onClick = { showDates = true }) {
-                        Text(if (range == UsageRange.CUSTOM) "Edit custom dates" else "Custom dates")
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${window.dateLabel()} · ${usageNumber(filtered.size)} ${if (filtered.size == 1) "request" else "requests"}",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (filtersOpen) {
                         UsageFilter(selectedModelLabel ?: "All models", listOf(null) + models,
-                            { it?.let(modelLabels::getValue) ?: "All models" }, Modifier.weight(1f)) { model = it }
+                            { it?.let(modelLabels::getValue) ?: "All models" }, Modifier.fillMaxWidth(), GlyphShape.LAYERS) { model = it }
                         UsageFilter(source?.label ?: "All sources", listOf(null) + RequestSource.entries,
-                            { it?.label ?: "All sources" }, Modifier.weight(1f)) { source = it }
+                            { it?.label ?: "All sources" }, Modifier.fillMaxWidth(), GlyphShape.ACTIVITY) { source = it }
+                        if (range != UsageRange.WEEK || activeCount != 0) {
+                            TextButton(onClick = { range = UsageRange.WEEK; model = null; source = null }) {
+                                ActionLabel(GlyphShape.RETRY, "Reset filters")
+                            }
+                        }
+                    } else if (activeCount > 0) {
+                        Text(listOfNotNull(selectedModelLabel, source?.label).joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    exporter.message?.let {
+                        Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -293,12 +286,13 @@ private fun UsageDatePicker(initial: UsageWindow, today: LocalDate, onDismiss: (
 }
 
 @Composable
-private fun <T> UsageFilter(selected: String, options: List<T>, label: (T) -> String, modifier: Modifier, onSelect: (T) -> Unit) {
+private fun <T> UsageFilter(selected: String, options: List<T>, label: (T) -> String, modifier: Modifier = Modifier, icon: GlyphShape, onSelect: (T) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box(modifier) {
-        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth(),
+        OutlinedButton(onClick = { expanded = true },
             contentPadding = PaddingValues(horizontal = 10.dp)) {
-            Text(selected, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Glyph(icon, MaterialTheme.colorScheme.primary, 18.dp)
+            Text(selected, Modifier.padding(horizontal = 6.dp).weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Glyph(GlyphShape.DOWN, MaterialTheme.colorScheme.onSurfaceVariant, 14.dp)
         }
         DropdownMenu(expanded, onDismissRequest = { expanded = false }) {

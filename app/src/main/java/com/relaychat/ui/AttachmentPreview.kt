@@ -17,7 +17,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -71,7 +70,7 @@ internal fun AttachMenu(
         Box {
             GlyphButton(GlyphShape.PLUS, "Add attachment", { menuOpen = true }, enabled = enabled)
             DropdownMenu(expanded = menuOpen && enabled, onDismissRequest = { menuOpen = false }) {
-                DropdownMenuItem(text = { Text("Photo library") }, onClick = {
+                ActionMenuItem(GlyphShape.IMAGE, "Photo library", onClick = {
                     menuOpen = false
                     pendingDraft = chatId to privateId
                     try {
@@ -81,12 +80,12 @@ internal fun AttachMenu(
                         error = "No photo picker is available."
                     }
                 })
-                DropdownMenuItem(text = { Text("Take photo") }, onClick = {
+                ActionMenuItem(GlyphShape.CAMERA, "Take photo", onClick = {
                     menuOpen = false
                     pendingDraft = chatId to privateId
                     launchCamera()
                 })
-                DropdownMenuItem(text = { Text("Browse files") }, onClick = {
+                ActionMenuItem(GlyphShape.FOLDER, "Browse files", onClick = {
                     menuOpen = false
                     pendingDraft = chatId to privateId
                     try {

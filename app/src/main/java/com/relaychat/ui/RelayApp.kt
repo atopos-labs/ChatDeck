@@ -26,6 +26,7 @@ import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -704,4 +705,14 @@ internal fun ActionLabel(icon: GlyphShape, label: String, compact: Boolean = fal
     Glyph(icon, LocalContentColor.current, if (compact) 16.dp else 18.dp)
     Spacer(Modifier.width(6.dp))
     Text(label, style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge)
+}
+
+@Composable
+internal fun ActionMenuItem(icon: GlyphShape, label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text(label) },
+        leadingIcon = { Glyph(icon, LocalContentColor.current) },
+        enabled = enabled,
+        onClick = onClick
+    )
 }

@@ -176,8 +176,12 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
     Column(Modifier.fillMaxSize().imePadding()) {
         PageHeader("Images", back)
         TabRow(selectedTabIndex = if (inHistory) 1 else 0) {
-            Tab(selected = !inHistory, onClick = { leaveSelection(); inHistory = false }, text = { Text("Create") })
-            Tab(selected = inHistory, onClick = { inHistory = true }, text = { Text("History") })
+            Tab(selected = !inHistory, onClick = { leaveSelection(); inHistory = false }) {
+                Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) { ActionLabel(GlyphShape.IMAGE, "Create") }
+            }
+            Tab(selected = inHistory, onClick = { inHistory = true }) {
+                Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) { ActionLabel(GlyphShape.CLOCK, "History") }
+            }
         }
         actionNotice?.takeIf { previewId == null }?.let { notice ->
             Row(Modifier.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -193,7 +197,7 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
                 Column(Modifier.padding(16.dp)) {
                     Text("No images yet", style = MaterialTheme.typography.titleMedium)
                     Text("Images you generate appear here.", style = MaterialTheme.typography.bodyMedium)
-                    TextButton(onClick = { leaveSelection(); inHistory = false }) { Text("Create an image") }
+                    TextButton(onClick = { leaveSelection(); inHistory = false }) { ActionLabel(GlyphShape.IMAGE, "Create an image") }
                 }
             } else {
                 FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -238,8 +242,8 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
                     if (studio.loadingCatalog) ReplyDots("Finding image models")
                     else {
                         Text("Connect OpenAI, Gemini, OpenRouter, or a compatible image model to create images.")
-                        Button(onClick = onProviders) { Text("Open providers") }
-                        refresh?.let { TextButton(onClick = it) { Text("Refresh image models") } }
+                        Button(onClick = onProviders) { ActionLabel(GlyphShape.KEY, "Open providers") }
+                        refresh?.let { TextButton(onClick = it) { ActionLabel(GlyphShape.RETRY, "Refresh image models") } }
                     }
                     studio.catalogError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 } else {
@@ -277,7 +281,7 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
                     TextButton(enabled = target?.edits == true && references.size < MAX_IMAGE_REFERENCES && !studio.running, onClick = {
                         try { pickReferences.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
                         catch (_: Exception) { actionNotice = "Could not open the photo library." }
-                    }) { Text("Add reference images") }
+                    }) { ActionLabel(GlyphShape.IMAGE, "Add reference images") }
                 }
                 studio.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 if (studio.running) {
@@ -287,7 +291,7 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
                     val chosen = target ?: return@Button
                     actionNotice = null
                     studio.generate(chosen, prompt.trim(), aspect, quality, references.map(Uri::parse))
-                }) { Text(if (references.isEmpty()) "Generate image" else "Edit image") }
+                }) { ActionLabel(if (references.isEmpty()) GlyphShape.IMAGE else GlyphShape.EDIT, if (references.isEmpty()) "Generate image" else "Edit image") }
             }
         }
     }
@@ -306,10 +310,10 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
                 if (!canEdit) Text("Editing requires a model that supports image edits.", style = MaterialTheme.typography.bodySmall)
                 actionNotice?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall) }
                 FlowRow {
-                    TextButton(enabled = pendingExport == null, onClick = { saveImage(image) }) { Text("Save image") }
-                    TextButton(onClick = { runCatching { studio.share(image) }.onFailure { actionNotice = "Could not share the image." } }) { Text("Share") }
+                    TextButton(enabled = pendingExport == null, onClick = { saveImage(image) }) { ActionLabel(GlyphShape.BACKUP, "Save image") }
+                    TextButton(onClick = { runCatching { studio.share(image) }.onFailure { actionNotice = "Could not share the image." } }) { ActionLabel(GlyphShape.EXPORT, "Share") }
                     TextButton(enabled = !studio.running, onClick = { requestReuse(image, false) }) { Text("Use prompt") }
-                    TextButton(enabled = !studio.running && canEdit, onClick = { requestReuse(image, true) }) { Text("Edit this image") }
+                    TextButton(enabled = !studio.running && canEdit, onClick = { requestReuse(image, true) }) { ActionLabel(GlyphShape.EDIT, "Edit this image") }
                     TextButton(enabled = !deleting, onClick = { deleteIds = arrayListOf(image.id) }) { Text("Delete") }
                 }
             }

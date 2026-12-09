@@ -64,7 +64,7 @@ internal fun SavedPromptsScreen(prompts: List<SavedPrompt>, viewModel: ChatViewM
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text("Save a prompt to reuse it from the composer.")
-                    Button(onClick = { editorId = "" }, enabled = viewModel.ready) { Text("New saved prompt") }
+                    Button(onClick = { editorId = "" }, enabled = viewModel.ready) { ActionLabel(GlyphShape.PLUS, "New saved prompt") }
                 }
             }
             if (prompts.isNotEmpty() && matching.isEmpty()) item {

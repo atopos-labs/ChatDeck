@@ -238,7 +238,7 @@ internal fun ScheduledPromptsScreen(
                 }
                 item {
                     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { startForm(null) }, enabled = !updating) { Text("New scheduled prompt") }
+                        Button(onClick = { startForm(null) }, enabled = !updating) { ActionLabel(GlyphShape.CALENDAR, "New scheduled prompt") }
                         if (!notifications) {
                             val canRequestPermission = Build.VERSION.SDK_INT >= 33 && !notificationPermissionRequested
                             TextButton(onClick = {
@@ -267,17 +267,17 @@ internal fun ScheduledPromptsScreen(
                         task.lastError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                         FlowRow {
                             task.lastChatId?.takeIf { it in chatIds }?.let { id ->
-                                TextButton(onClick = { onOpenChat(id) }) { Text("View result") }
+                                TextButton(onClick = { onOpenChat(id) }) { ActionLabel(GlyphShape.CHAT, "View result") }
                             }
-                            TextButton(enabled = !queued && !updating, onClick = { change { scheduler.runNow(task.id) } }) { Text("Run now") }
-                            TextButton(enabled = !queued && !updating, onClick = { startForm(task) }) { Text("Edit") }
+                            TextButton(enabled = !queued && !updating, onClick = { change { scheduler.runNow(task.id) } }) { ActionLabel(GlyphShape.PLAY, "Run now") }
+                            GlyphButton(GlyphShape.EDIT, "Edit ${task.title}", { startForm(task) }, enabled = !queued && !updating)
                             TextButton(enabled = !queued && !updating, onClick = {
                                 val now = System.currentTimeMillis()
                                 val next = task.nextAt?.takeIf { it > now } ?: task.nextOccurrenceAfter(now)
                                 if (!task.enabled && next == null) startForm(task, enable = true)
                                 else change { scheduler.save(task.copy(enabled = !task.enabled, nextAt = if (task.enabled) task.nextAt else next)) }
                             }) { Text(if (task.enabled) "Pause" else if (task.cadence == PromptCadence.ONCE && task.nextAt == null) "Reschedule" else "Resume") }
-                            TextButton(enabled = !updating && task.runningToken == null, onClick = { deleteId = task.id }) { Text("Delete") }
+                            GlyphButton(GlyphShape.DELETE, "Delete ${task.title}", { deleteId = task.id }, enabled = !updating && task.runningToken == null)
                         }
                     }
                 }

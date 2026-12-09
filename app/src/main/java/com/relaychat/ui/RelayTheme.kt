@@ -28,67 +28,67 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val sendBlue = Color(0xFF2C67C5)
+private val sendBlue = Color(0xFF405EA8)
 
 private val light = lightColorScheme(
-    primary = Color(0xFF284E72),
+    primary = Color(0xFF136861),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFDFE9F2),
-    onPrimaryContainer = Color(0xFF132E46),
+    primaryContainer = Color(0xFFD7EEE8),
+    onPrimaryContainer = Color(0xFF103C36),
     secondary = sendBlue,
     onSecondary = Color.White,
     secondaryContainer = Color(0xFFD9E8FF),
     onSecondaryContainer = Color(0xFF143763),
     tertiaryContainer = Color(0xFFE1F1E6),
     onTertiaryContainer = Color(0xFF244C39),
-    background = Color(0xFFFCFCFD),
-    onBackground = Color(0xFF171719),
-    surface = Color(0xFFF2F2F4),
-    onSurface = Color(0xFF171719),
-    surfaceVariant = Color(0xFFE7E7EB),
-    onSurfaceVariant = Color(0xFF4C4E54),
+    background = Color(0xFFFAFBFA),
+    onBackground = Color(0xFF182522),
+    surface = Color(0xFFF0F4F2),
+    onSurface = Color(0xFF182522),
+    surfaceVariant = Color(0xFFE1E8E5),
+    onSurfaceVariant = Color(0xFF485852),
     surfaceContainerLowest = Color.White,
-    surfaceContainerLow = Color(0xFFFCFCFD),
-    surfaceContainer = Color(0xFFF2F2F4),
-    surfaceContainerHigh = Color(0xFFECECEF),
-    surfaceContainerHighest = Color(0xFFE7E7EB),
+    surfaceContainerLow = Color(0xFFFAFBFA),
+    surfaceContainer = Color(0xFFF0F4F2),
+    surfaceContainerHigh = Color(0xFFE7EEEB),
+    surfaceContainerHighest = Color(0xFFE1E8E5),
     inverseSurface = Color(0xFF262629),
     inverseOnSurface = Color.White,
-    inversePrimary = Color(0xFFE8E8EB),
-    outline = Color(0xFF77787C),
-    outlineVariant = Color(0xFFD1D2D5),
+    inversePrimary = Color(0xFFE6EEEA),
+    outline = Color(0xFF6E8078),
+    outlineVariant = Color(0xFFCBD6D1),
     error = Color(0xFF9B292F),
     errorContainer = Color(0xFFFBE8E8),
     onErrorContainer = Color(0xFF68181D)
 )
 
 private val nearBlack = darkColorScheme(
-    primary = Color(0xFFB3CFE8),
-    onPrimary = Color(0xFF112E47),
-    primaryContainer = Color(0xFF253A4B),
-    onPrimaryContainer = Color(0xFFDCEBFA),
+    primary = Color(0xFF8FD9C8),
+    onPrimary = Color(0xFF093831),
+    primaryContainer = Color(0xFF1D433D),
+    onPrimaryContainer = Color(0xFFCAF3E8),
     secondary = Color(0xFFA5C9FF),
     onSecondary = Color(0xFF112F51),
     secondaryContainer = Color(0xFF253E61),
     onSecondaryContainer = Color(0xFFD5E7FF),
     tertiaryContainer = Color(0xFF243B33),
     onTertiaryContainer = Color(0xFFBAE9CF),
-    background = Color(0xFF101112),
-    onBackground = Color(0xFFE8E8EB),
-    surface = Color(0xFF202021),
-    onSurface = Color(0xFFE8E8EB),
-    surfaceVariant = Color(0xFF2A2A2D),
-    onSurfaceVariant = Color(0xFFBFBFC4),
-    surfaceContainerLowest = Color(0xFF101112),
-    surfaceContainerLow = Color(0xFF181819),
-    surfaceContainer = Color(0xFF202021),
-    surfaceContainerHigh = Color(0xFF252526),
-    surfaceContainerHighest = Color(0xFF2A2A2D),
-    inverseSurface = Color(0xFFE8E8EB),
+    background = Color(0xFF101716),
+    onBackground = Color(0xFFE6EEEA),
+    surface = Color(0xFF1C2825),
+    onSurface = Color(0xFFE6EEEA),
+    surfaceVariant = Color(0xFF2B3935),
+    onSurfaceVariant = Color(0xFFB9C9C2),
+    surfaceContainerLowest = Color(0xFF101716),
+    surfaceContainerLow = Color(0xFF15201D),
+    surfaceContainer = Color(0xFF1C2825),
+    surfaceContainerHigh = Color(0xFF23302D),
+    surfaceContainerHighest = Color(0xFF2B3935),
+    inverseSurface = Color(0xFFE6EEEA),
     inverseOnSurface = Color(0xFF141415),
     inversePrimary = Color(0xFF424449),
-    outline = Color(0xFF727477),
-    outlineVariant = Color(0xFF393A3C),
+    outline = Color(0xFF82968D),
+    outlineVariant = Color(0xFF394C44),
     error = Color(0xFFFFB9B9),
     onError = Color(0xFF5D0B12),
     errorContainer = Color(0xFF551F24),
@@ -97,7 +97,7 @@ private val nearBlack = darkColorScheme(
 
 internal const val DEFAULT_CHAT_TEXT_SIZE_SP = 15
 
-private val pageTitle = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.SemiBold, lineHeight = 26.sp)
+private val pageTitle = TextStyle(fontSize = 21.sp, fontWeight = FontWeight.SemiBold, lineHeight = 27.sp, letterSpacing = (-0.4).sp)
 private val primaryText = TextStyle(fontSize = DEFAULT_CHAT_TEXT_SIZE_SP.sp, lineHeight = chatLineHeight(DEFAULT_CHAT_TEXT_SIZE_SP).sp)
 private val actionText = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp)
 private val supportingText = TextStyle(fontSize = 13.sp, lineHeight = 18.sp)
@@ -162,6 +162,15 @@ enum class GlyphShape(val commands: String) {
     ACTIVITY("M3 12H7L10 5L14 19L17 12H21"),
     CLOCK("M12 3A9 9 0 1 0 12 21A9 9 0 0 0 12 3Z M12 7V12L15 14"),
     IMAGE("M3 4H21V20H3Z M3 16L9 10L15 16M13 14L17 10L21 14 M16 7H16.1"),
+    CALENDAR("M4 5H20V21H4Z M8 3V7 M16 3V7 M4 10H20 M8 14H10 M14 14H16"),
+    LAYERS("M3 8L12 3L21 8L12 13Z M3 12L12 17L21 12 M3 16L12 21L21 16"),
+    EDIT("M4 16L15.5 4.5L19.5 8.5L8 20L3 21Z M13 7L17 11"),
+    DELETE("M3 6H21 M9 6V3H15V6 M6 6L7 21H17L18 6 M10 10V17 M14 10V17"),
+    PLAY("M7 4L20 12L7 20Z"),
+    SEND("M12 20V4 M5 11L12 4L19 11"),
+    CAMERA("M3 7H7L9 4H15L17 7H21V20H3Z M16 13A4 4 0 1 0 8 13A4 4 0 0 0 16 13"),
+    FOLDER("M3 6H9L11 8H21V20H3Z"),
+    FILTER("M3 5H21L14 13V19L10 21V13Z"),
     EXTERNAL("M13 4H20V11 M20 4L10 14 M9 5H4V20H19V15")
 }
 
