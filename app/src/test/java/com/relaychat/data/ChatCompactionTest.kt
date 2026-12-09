@@ -78,6 +78,31 @@ class ChatCompactionTest {
     }
 
     @Test
+    fun branchUsesTheSelectedReplyPromptAndItsEffectiveContext() {
+        val source = changing(0) {
+            it.copy(attachmentData = encodeAttachments(listOf(ChatAttachment("old-image", "photo.png", "image/png", 4))))
+        }
+        val saved = compaction.copy(fingerprint = source.take(prefix.size).compactionFingerprint())
+        val recentBranch = source.branchMessages(history[7].id)
+        val earlyBranch = source.branchMessages(history[1].id)
+
+        assertEquals(source.take(7), recentBranch)
+        assertEquals(source.subList(4, 7), recentBranch.recentMessages(recentBranch.validBranchCompaction(saved)))
+        assertEquals(source.take(1), earlyBranch.recentMessages(earlyBranch.validBranchCompaction(saved)))
+        assertTrue(source.branchMessages("missing").isEmpty())
+    }
+
+    @Test
+    fun retryRequiresTheImmediatelyPrecedingPrompt() {
+        assertTrue(history.hasRetryableReply())
+        assertTrue(changing(11) { it.copy(status = MessageStatus.FAILED) }.hasRetryableReply())
+        assertFalse(changing(11) { it.copy(status = MessageStatus.STREAMING) }.hasRetryableReply())
+        assertFalse(history.filter { it.position != 10 }.hasRetryableReply())
+        assertFalse(history.filter { it.position != 9 && it.position != 10 }.hasRetryableReply())
+        assertFalse(history.dropLast(1).hasRetryableReply())
+    }
+
+    @Test
     fun chunksLongTranscriptsWithoutDroppingTextOrSplittingSurrogatePairs() {
         val excerpts = listOf("abc", "🙂 more text", "\n", "final")
         val chunks = compactionChunks(excerpts.asSequence(), maxChars = 4).toList()

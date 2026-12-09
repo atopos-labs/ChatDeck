@@ -41,6 +41,7 @@ import com.relaychat.data.RequestStatus
 import com.relaychat.data.Role
 import com.relaychat.data.ScheduledPrompt
 import com.relaychat.data.UsageSpendStore
+import com.relaychat.data.activityOutputTokens
 import com.relaychat.data.encode
 import com.relaychat.network.ChatApi
 import com.relaychat.network.ChatFailure
@@ -195,12 +196,13 @@ class ScheduledPromptWorker(context: Context, parameters: WorkerParameters) : Co
             withContext(NonCancellable) {
                 val finished = complete(prompt, token, manual, now, response, provider, usage, error)
                 finished?.let(scheduler::enqueue)
-                if (provider != null) withContext(Dispatchers.IO) {
+                val protocol = provider?.provider?.protocol
+                if (protocol != null) withContext(Dispatchers.IO) {
                     runCatching {
                         val activity = RequestActivity(
                             provider = prompt.providerId, model = prompt.modelId, source = RequestSource.SCHEDULED_PROMPT,
                             status = outcome, elapsedMs = SystemClock.elapsedRealtime() - started,
-                            inputTokens = usage?.inputTokens, outputTokens = usage?.outputTokens,
+                            inputTokens = usage?.inputTokens, outputTokens = usage?.activityOutputTokens(protocol),
                             failure = failure, scheduleId = prompt.id
                         )
                         val spend = UsageSpendStore.get(applicationContext)

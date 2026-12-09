@@ -2,18 +2,21 @@ package com.relaychat.data.backup
 
 import com.relaychat.data.AssistantProfile
 import com.relaychat.data.ChatAttachment
+import com.relaychat.data.ChatCompaction
 import com.relaychat.data.Conversation
 import com.relaychat.data.Message
 import com.relaychat.data.MessageStatus
 import com.relaychat.data.ReplyAlternative
 import com.relaychat.data.decodeAttachments
 import com.relaychat.data.encodeAttachments
+import com.relaychat.data.validCompaction
 
 internal data class BackupMergePlan(
     val conversations: List<Conversation>,
     val messages: List<Message>,
     val assistants: List<AssistantProfile> = emptyList(),
     val replyAlternatives: List<ReplyAlternative> = emptyList(),
+    val compactions: List<ChatCompaction> = emptyList(),
     val conversationsUnchanged: Int,
     val conversationsConflicted: Int,
     val messagesSkippedInExistingChats: Int,
@@ -46,9 +49,11 @@ internal fun planMerge(
     existingConversations: List<Conversation>,
     existingMessages: List<Message>,
     existingAssistants: List<AssistantProfile> = emptyList(),
-    existingReplyAlternatives: List<ReplyAlternative> = emptyList()
+    existingReplyAlternatives: List<ReplyAlternative> = emptyList(),
+    existingCompactions: List<ChatCompaction> = emptyList()
 ): BackupMergePlan {
     val existingConversationsById = existingConversations.associateBy { it.id }
+    val existingCompactionsByChat = existingCompactions.associateBy { it.conversationId }
     val existingMessagesByConversation = existingMessages.groupBy { it.conversationId }
     val existingAlternativesByMessage = existingReplyAlternatives.groupBy { it.messageId }
     val messagesByConversation = snapshot.messages.groupBy { it.conversationId }
@@ -72,6 +77,7 @@ internal fun planMerge(
     var conflicted = 0
 
     val messagesToInsert = ArrayList<Message>()
+    val compactionsToInsert = ArrayList<ChatCompaction>()
     val insertedMessageIds = HashSet<String>()
     var messagesSkippedInExistingChats = 0
     var messagesSkippedByIdConflict = 0
@@ -80,7 +86,10 @@ internal fun planMerge(
         val current = existingConversationsById[backup.id]
         if (current != null) {
             val localMessages = existingMessagesByConversation[backup.id].orEmpty().sortedBy { it.position }
-            val matches = current.matches(backup, version) && localMessages.size == messages.size &&
+            val matches = current.matches(backup, version) &&
+                (version < 7 || localMessages.validCompaction(existingCompactionsByChat[backup.id])
+                    .sameSummaryAs(backup.compaction)) &&
+                localMessages.size == messages.size &&
                 messages.indices.all { index ->
                     val message = messages[index]
                     localMessages[index].matches(message, version, attachmentsByMessage[message.id].orEmpty()) &&
@@ -94,6 +103,7 @@ internal fun planMerge(
             return@forEach
         }
         conversationsToInsert += backup.toConversation()
+        val startOfChat = messagesToInsert.size
         messages.forEach { message ->
             if (existingMessageIds.add(message.id)) {
                 messagesToInsert += message.toMessage(attachmentsByMessage[message.id].orEmpty())
@@ -102,6 +112,8 @@ internal fun planMerge(
                 messagesSkippedByIdConflict++
             }
         }
+        messagesToInsert.subList(startOfChat, messagesToInsert.size)
+            .validCompaction(backup.compaction)?.let { compactionsToInsert += it }
     }
 
     val replyAlternatives = snapshot.replyAlternatives.filter { it.messageId in insertedMessageIds }
@@ -111,6 +123,7 @@ internal fun planMerge(
         messages = messagesToInsert,
         assistants = assistantsToInsert,
         replyAlternatives = replyAlternatives,
+        compactions = compactionsToInsert,
         conversationsUnchanged = unchanged,
         conversationsConflicted = conflicted,
         messagesSkippedInExistingChats = messagesSkippedInExistingChats,
@@ -119,6 +132,11 @@ internal fun planMerge(
         replyAlternativesSkipped = snapshot.replyAlternatives.size - replyAlternatives.size
     )
 }
+
+// The transcript is compared separately, so differing encodings of the same valid prefix
+// do not turn an otherwise matching compaction into a conflict.
+private fun ChatCompaction?.sameSummaryAs(backup: ChatCompaction?): Boolean =
+    this?.throughPosition == backup?.throughPosition && this?.summary == backup?.summary
 
 private fun Conversation.matches(backup: BackupConversation, version: Int): Boolean =
     title == backup.title &&
@@ -180,7 +198,7 @@ private fun BackupAssistant.toAssistant() = AssistantProfile(
     archived = archived
 )
 
-private fun BackupMessage.toMessage(attachments: List<BackupAttachment>) = Message(
+internal fun BackupMessage.toMessage(attachments: List<BackupAttachment>) = Message(
     id = id,
     conversationId = conversationId,
     position = position,

@@ -21,37 +21,38 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.relaychat.data.BookmarkedMessage
+import kotlinx.coroutines.flow.Flow
 
 @Composable
 internal fun BookmarksScreen(
-    bookmarks: List<BookmarkedMessage>,
+    observeBookmarks: (String) -> Flow<List<BookmarkedMessage>>,
     canRemove: Boolean,
     onOpen: (BookmarkedMessage) -> Unit,
     onRemove: (BookmarkedMessage) -> Unit,
     onBack: () -> Unit
 ) {
     var query by rememberSaveable { mutableStateOf("") }
-    val matching = remember(bookmarks, query) {
-        val term = query.trim()
-        bookmarks.filter { it.title.contains(term, ignoreCase = true) || it.text.contains(term, ignoreCase = true) }
-    }
+    val term = query.trim()
+    val bookmarks by remember(observeBookmarks, term) { observeBookmarks(term) }
+        .collectAsStateWithLifecycle(initialValue = null)
     Column(Modifier.fillMaxSize()) {
         PageHeader("Bookmarks", onBack)
-        if (bookmarks.isNotEmpty()) {
+        if (!bookmarks.isNullOrEmpty() || query.isNotEmpty()) {
             LibrarySearch(query, "Search bookmarks", { query = it }, Modifier.padding(horizontal = 18.dp, vertical = 8.dp))
         }
         LazyColumn(contentPadding = PaddingValues(vertical = 12.dp)) {
-            if (bookmarks.isEmpty()) item {
+            if (bookmarks?.isEmpty() == true && term.isEmpty()) item {
                 Text("Bookmark a message from its actions menu to find it here.", Modifier.padding(18.dp))
             }
-            if (bookmarks.isNotEmpty() && matching.isEmpty()) item {
+            if (bookmarks?.isEmpty() == true && term.isNotEmpty()) item {
                 Column(Modifier.padding(horizontal = 18.dp)) {
                     Text("No matching bookmarks.", style = MaterialTheme.typography.bodyMedium)
                     TextButton(onClick = { query = "" }) { Text("Clear search") }
                 }
             }
-            items(matching, key = { it.messageId }) { bookmark ->
+            items(bookmarks.orEmpty(), key = { it.messageId }) { bookmark ->
                 ListItem(
                     headlineContent = { Text(bookmark.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     supportingContent = {

@@ -3,6 +3,7 @@ package com.relaychat.data
 import com.relaychat.network.ChatFailure
 import com.relaychat.network.connectionFailure
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import java.net.SocketTimeoutException
 import java.time.Instant
@@ -10,6 +11,28 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 class RequestActivityTest {
+    @Test fun geminiAddsThinkingToActivityOutputWithoutChangingOtherProtocols() {
+        val usage = ReplyUsage(inputTokens = 8, outputTokens = 3, totalTokens = 18, reasoningTokens = 7)
+        assertEquals(10L, usage.activityOutputTokens(ChatProtocol.GEMINI))
+        assertEquals(3L, usage.activityOutputTokens(ChatProtocol.RESPONSES))
+        assertEquals(3L, usage.activityOutputTokens(ChatProtocol.CHAT_COMPLETIONS))
+        assertEquals(3L, usage.copy(reasoningTokens = null).activityOutputTokens(ChatProtocol.GEMINI))
+        assertNull(usage.copy(outputTokens = null).activityOutputTokens(ChatProtocol.GEMINI))
+        assertEquals(7L, usage.copy(outputTokens = null, totalTokens = 15).activityOutputTokens(ChatProtocol.GEMINI))
+        assertEquals(Long.MAX_VALUE, usage.copy(outputTokens = Long.MAX_VALUE).activityOutputTokens(ChatProtocol.GEMINI))
+    }
+
+    @Test fun safeModelIdentityKeepsSupportedIdsAndRedactsSensitiveValues() {
+        val longestId = "acme/reasoner+preview@tenant".padEnd(256, 'x')
+        listOf(longestId, "~tenant/model@preview", "Catalog", "-legacy").forEach { id ->
+            assertEquals(id, safeActivityModelId(id))
+        }
+        listOf("${longestId}x", "https://example.com/model", "sk-fixture+secret@tenant",
+            "Bearer-secret", "api_key@tenant", "free form text").forEach { id ->
+            assertEquals("Unknown", safeActivityModelId(id))
+        }
+    }
+
     @Test fun failuresUseStableCategoriesInsteadOfExceptionText() {
         assertEquals(RequestFailure.AUTHENTICATION, RequestFailure.from(ChatFailure("Provider details", 401)))
         assertEquals(RequestFailure.RATE_LIMIT, RequestFailure.from(ChatFailure("Provider details", 429)))

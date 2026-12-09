@@ -46,12 +46,19 @@ internal fun splitCodeFences(text: String): List<MarkdownPart> {
     fun flushProse() {
         if (prose.isNotEmpty()) { parts.add(MarkdownPart.Prose(prose.toString())); prose.clear() }
     }
+    fun finishCode() {
+        parts.add(MarkdownPart.Code(language, code.toString().removeSuffix("\n")))
+        code.clear()
+        fenceChar = null
+    }
     for (match in markdownLines.findAll(text)) {
         val line = match.value
         val content = line.removeSuffix("\n").removeSuffix("\r")
+        val (candidate, depth) = unquote(content, if (fenceChar == null) Int.MAX_VALUE else quoteDepth)
+        // A block quote ending also ends the fenced block inside it.
+        if (fenceChar != null && depth < quoteDepth) finishCode()
         if (fenceChar == null) {
-            val (unquoted, depth) = unquote(content)
-            val opening = codeFence.matchEntire(unquoted)
+            val opening = codeFence.matchEntire(candidate)
             val marker = opening?.groupValues?.get(2)
             val info = opening?.groupValues?.get(3)?.trim().orEmpty()
             if (marker != null && !(marker[0] == '`' && '`' in info)) {
@@ -62,22 +69,18 @@ internal fun splitCodeFences(text: String): List<MarkdownPart> {
                 quoteDepth = depth
             } else prose.append(line)
         } else {
-            val (unquoted, depth) = unquote(content, quoteDepth)
-            val candidate = if (depth == quoteDepth) unquoted else content
             val trimmed = candidate.trimStart(' ')
             val indent = candidate.length - trimmed.length
             val count = trimmed.takeWhile { it == fenceChar }.length
-            if (depth == quoteDepth && indent <= 3 && count >= fenceLength && trimmed.drop(count).isBlank()) {
-                parts.add(MarkdownPart.Code(language, code.toString().removeSuffix("\n")))
-                code.clear()
-                fenceChar = null
+            if (indent <= 3 && count >= fenceLength && trimmed.drop(count).isBlank()) {
+                finishCode()
             } else {
                 code.append(candidate)
                 if (line.endsWith('\n')) code.append('\n')
             }
         }
     }
-    if (fenceChar != null) parts.add(MarkdownPart.Code(language, code.toString().removeSuffix("\n")))
+    if (fenceChar != null) finishCode()
     flushProse()
     return parts
 }

@@ -106,6 +106,7 @@ private fun validatedBaseUrl(input: String): HttpUrl? {
 private val customProviderIdPattern = Regex("custom_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 internal fun isCustomProviderId(id: String) = id.matches(customProviderIdPattern)
 private val modelIdPattern = Regex("[a-zA-Z0-9~][a-zA-Z0-9._:/+@~-]{0,255}")
+internal fun isStandardModelId(id: String): Boolean = id.matches(modelIdPattern)
 private val geminiIdPattern = Regex("[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}")
 private val builtInGeminiIdPattern = Regex("[a-zA-Z0-9][a-zA-Z0-9._:-]{0,199}")
 
@@ -116,7 +117,7 @@ fun ProviderProfile.normalizeModelId(input: String): String? {
             val pattern = if (this == Provider.GEMINI) builtInGeminiIdPattern else geminiIdPattern
             id.removePrefix("models/").takeIf { it.matches(pattern) }
         }
-        else -> id.takeIf { it.matches(modelIdPattern) }
+        else -> id.takeIf(::isStandardModelId)
     }
 }
 

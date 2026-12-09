@@ -1,6 +1,7 @@
 package com.relaychat.data.backup
 
 import com.relaychat.data.AssistantBackground
+import com.relaychat.data.ChatCompaction
 import com.relaychat.data.ChatFolder
 import com.relaychat.data.ChatFolderState
 import com.relaychat.data.GenerationPreferences
@@ -13,7 +14,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 internal const val BACKUP_FORMAT = "chatdeck.backup"
-internal const val BACKUP_FORMAT_VERSION = 6
+internal const val BACKUP_FORMAT_VERSION = 7
 internal const val BACKUP_JSON_ENTRY = "backup.json"
 internal const val BACKUP_ATTACHMENT_ENTRY_PREFIX = "attachments/"
 
@@ -45,6 +46,7 @@ internal const val MAX_REPLY_METADATA_CHARS = 2_000_000
 internal const val MAX_POSITION = 1_000_000
 internal const val MAX_REPLY_ORDINAL = 1_000_000
 internal const val MAX_TIMESTAMP = 253_402_300_799_000L
+private const val MAX_COMPACTION_SUMMARY_CHARS = 4_096
 internal const val MAX_JSON_DEPTH = 24
 
 private val backupIdPattern = Regex("[A-Za-z0-9._:-]{1,$MAX_ID_CHARS}")
@@ -77,7 +79,8 @@ internal data class BackupConversation(
     val assistantId: String? = null,
     val assistantOverrides: String? = null,
     val assistantModelOverride: Boolean = false,
-    val archived: Boolean = false
+    val archived: Boolean = false,
+    val compaction: ChatCompaction? = null
 )
 
 internal data class BackupMessage(
@@ -143,7 +146,8 @@ internal data class BackupSnapshot(
  * Version 1 stored chats and messages only. Version 2 adds timestamps, custom-provider references,
  * chat folders, and attachment descriptors. Version 3 adds reply metadata, all stored reply
  * alternatives with their active ordinal, assistant profiles, and the assistant settings assigned
- * to a conversation. Version 6 allows messages to share an attachment file. Attachment bytes
+ * to a conversation. Version 6 allows messages to share an attachment file. Version 7 adds
+ * chat compaction summaries. Attachment bytes
  * live in sibling ZIP entries and are bounded by
  * [BackupArchive]. Unknown root, `data`, conversation, message, attachment, and folder fields are
  * ignored. A newer `formatVersion` is rejected instead of being imported partially. See
@@ -258,6 +262,7 @@ internal object BackupJson {
         } else {
             emptyList()
         }
+        validateCompactions(conversations, messages, attachments) { throw damaged() }
         val replyAlternatives = if (versionNumber >= 3) {
             decodeReplyAlternatives(data, messagesById)
         } else {
@@ -428,7 +433,17 @@ internal object BackupJson {
             assistantId = if (version >= 3) optionalString("assistantId", MAX_ID_CHARS) else null,
             assistantOverrides = if (version >= 3) embeddedGeneration("assistantOverrides") else null,
             assistantModelOverride = if (version >= 3) optionalBoolean("assistantModelOverride") ?: false else false,
-            archived = if (version >= 5) optionalBoolean("archived") ?: false else false
+            archived = if (version >= 5) optionalBoolean("archived") ?: false else false,
+            compaction = if (version >= 7 && has("compaction")) {
+                objectValue("compaction").let { compacted ->
+                    ChatCompaction(
+                        id,
+                        compacted.int("throughPosition"),
+                        compacted.string("fingerprint", 64, allowEmpty = false),
+                        compacted.string("summary", MAX_COMPACTION_SUMMARY_CHARS, allowEmpty = false)
+                    )
+                }
+            } else null
         ).also { conversation ->
             if (conversation.createdAt != null && conversation.createdAt !in 0..MAX_TIMESTAMP) throw damaged()
             if (conversation.customProviderId != null && !conversation.customProviderId.matches(backupIdPattern)) {
@@ -562,6 +577,12 @@ internal object BackupJson {
         .put("assistantModelOverride", assistantModelOverride)
         .apply {
             createdAt?.let { put("createdAt", it) }
+            compaction?.let {
+                put("compaction", JSONObject()
+                    .put("throughPosition", it.throughPosition)
+                    .put("fingerprint", it.fingerprint)
+                    .put("summary", it.summary))
+            }
             customProviderId?.let { put("customProviderId", it) }
             assistantId?.let { put("assistantId", it) }
             assistantOverrides?.let { put("assistantOverrides", it) }
@@ -724,6 +745,9 @@ internal object BackupJson {
                 throw BackupException("Some local attachments can’t be backed up because they are outside ChatDeck’s limits.")
             }
         }
+        validateCompactions(snapshot.conversations, snapshot.messages, snapshot.attachments) {
+            throw BackupException("Some local chat summaries can’t be backed up because they are outside ChatDeck’s limits.")
+        }
         validateAttachmentReferences(snapshot.attachments, messagesById, allowSharing = true) {
             throw BackupException("Some local attachments can’t be backed up because they are outside ChatDeck’s limits.")
         }
@@ -747,6 +771,29 @@ internal object BackupJson {
             if (!chatId.matches(backupIdPattern) || folderId !in folderIds) {
                 throw BackupException("Some local chat folders can’t be backed up because they are outside ChatDeck’s limits.")
             }
+        }
+    }
+
+    private fun validateCompactions(
+        conversations: List<BackupConversation>,
+        messages: List<BackupMessage>,
+        attachments: List<BackupAttachment>,
+        invalid: () -> Nothing
+    ) {
+        val compacted = conversations.filter { it.compaction != null }
+        if (compacted.isEmpty()) return
+        val messagesByChat = messages.groupBy { it.conversationId }
+        val attachmentsByMessage = attachments.groupBy { it.messageId }
+        for (chat in compacted) {
+            val compaction = requireNotNull(chat.compaction)
+            if (compaction.conversationId != chat.id || compaction.throughPosition !in 0..MAX_POSITION ||
+                compaction.summary.isBlank() || compaction.summary.length > MAX_COMPACTION_SUMMARY_CHARS
+            ) invalid()
+            val prefix = messagesByChat[chat.id].orEmpty()
+                .filter { it.position <= compaction.throughPosition }
+                .sortedBy { it.position }
+                .map { it.toMessage(attachmentsByMessage[it.id].orEmpty()) }
+            if (prefix.none { it.role == Role.USER } || !compaction.matches(prefix)) invalid()
         }
     }
 

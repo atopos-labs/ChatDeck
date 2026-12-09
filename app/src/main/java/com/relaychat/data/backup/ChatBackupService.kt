@@ -7,13 +7,16 @@ import com.relaychat.data.AssistantProfile
 import com.relaychat.data.AttachmentStore
 import com.relaychat.data.ChatFolderMergeResult
 import com.relaychat.data.ChatFolders
+import com.relaychat.data.ChatCompaction
 import com.relaychat.data.ChatDatabase
 import com.relaychat.data.Conversation
 import com.relaychat.data.Message
 import com.relaychat.data.ReplyAlternative
+import com.relaychat.data.compactionFingerprint
 import com.relaychat.data.decodeAttachments
 import com.relaychat.data.mergeFolderState
 import com.relaychat.data.retainAssignmentsFor
+import com.relaychat.data.validCompaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -107,8 +110,21 @@ class ChatBackupService(context: Context) {
                         )
                     }
                 }
+                val compactions = dao.allCompactions().associateBy { it.conversationId }
+                val messagesByChat = messages.groupBy { it.conversationId }
+                val attachmentsByMessage = attachments.groupBy { it.messageId }
                 BackupSnapshot(
-                    conversations = conversations.map { it.toBackup() },
+                    conversations = conversations.map { chat ->
+                        val active = messagesByChat[chat.id].orEmpty().validCompaction(compactions[chat.id])
+                        // Align the fingerprint with normalized statuses and encoded attachments in this archive.
+                        val compaction = active?.let {
+                            val prefix = messagesByChat[chat.id].orEmpty()
+                                .takeWhile { message -> message.position <= it.throughPosition }
+                                .map { message -> message.toBackup().toMessage(attachmentsByMessage[message.id].orEmpty()) }
+                            it.copy(fingerprint = prefix.compactionFingerprint())
+                        }
+                        chat.toBackup(compaction)
+                    },
                     messages = backupMessages,
                     attachments = attachments,
                     folders = folders.load().retainAssignmentsFor(conversations.mapTo(HashSet()) { it.id }),
@@ -200,6 +216,7 @@ class ChatBackupService(context: Context) {
                     plan.conversations.forEach { dao.insert(it) }
                     plan.messages.chunked(MAX_INSERT_BATCH).forEach { dao.insert(it) }
                     plan.replyAlternatives.chunked(MAX_INSERT_BATCH).forEach { dao.insertReplyAlternatives(it) }
+                    plan.compactions.forEach { dao.saveCompaction(it) }
                     RestoreResult(
                         conversationsAdded = plan.conversations.size,
                         conversationsUnchanged = plan.conversationsUnchanged,
@@ -263,7 +280,8 @@ class ChatBackupService(context: Context) {
             conversations,
             dao.allMessages(),
             dao.allAssistants(),
-            if (snapshot.formatVersion >= 3) dao.allReplyAlternatives() else emptyList()
+            if (snapshot.formatVersion >= 3) dao.allReplyAlternatives() else emptyList(),
+            if (snapshot.formatVersion >= 7) dao.allCompactions() else emptyList()
         )
 
     private fun attachmentsFor(snapshot: BackupSnapshot, plan: BackupMergePlan): List<BackupAttachment> {
@@ -299,7 +317,7 @@ class ChatBackupService(context: Context) {
     private fun invalidAttachment() =
         BackupException("This file isn’t a valid ChatDeck backup. Choose a backup created by ChatDeck.")
 
-    private fun Conversation.toBackup() = BackupConversation(
+    private fun Conversation.toBackup(compaction: ChatCompaction?) = BackupConversation(
         id = id,
         title = title,
         provider = provider,
@@ -312,7 +330,8 @@ class ChatBackupService(context: Context) {
         assistantId = assistantId,
         assistantOverrides = assistantOverrides,
         assistantModelOverride = assistantModelOverride,
-        archived = archived
+        archived = archived,
+        compaction = compaction
     )
 
     private fun Message.toBackup() = BackupMessage(

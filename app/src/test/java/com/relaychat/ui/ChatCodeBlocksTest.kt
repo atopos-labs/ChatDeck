@@ -15,4 +15,14 @@ class ChatCodeBlocksTest {
     @Test fun stripsMatchingQuotePrefixes() {
         assertEquals(listOf(MarkdownPart.Code("py", "print(1)")), splitCodeFences("> ```py\n> print(1)\n> ```\n"))
     }
+    @Test fun quoteEndingClosesItsFenceAndReprocessesTheLineOutside() {
+        assertEquals(
+            listOf(MarkdownPart.Code("text", "example"), MarkdownPart.Prose("\nOutside the quote.")),
+            splitCodeFences("> ~~~text\n> example\n\nOutside the quote.")
+        )
+        assertEquals(
+            listOf(MarkdownPart.Code("inner", "one"), MarkdownPart.Code("outer", "two")),
+            splitCodeFences("> > ~~~inner\n> > one\n> ~~~outer\n> two\n> ~~~")
+        )
+    }
 }

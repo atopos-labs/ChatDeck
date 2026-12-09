@@ -196,4 +196,11 @@ enum class Role { USER, ASSISTANT }
 
 enum class MessageStatus { COMPLETE, STREAMING, STOPPED, FAILED }
 
+internal fun List<Message>.hasRetryableReply(): Boolean {
+    val reply = lastOrNull() ?: return false
+    val prompt = getOrNull(lastIndex - 1) ?: return false
+    return reply.role == Role.ASSISTANT && reply.status != MessageStatus.STREAMING &&
+        prompt.role == Role.USER && prompt.position == reply.position - 1
+}
+
 data class ChatTurn(val role: Role, val text: String, val attachments: List<AttachmentInput> = emptyList())

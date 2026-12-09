@@ -70,7 +70,9 @@ data class BookmarkedMessage(
     val messageId: String,
     val conversationId: String,
     val title: String,
-    val text: String
+    val text: String,
+    val bodyMatches: Boolean,
+    val bodyBytes: Int
 )
 
 @Entity
@@ -89,6 +91,21 @@ data class MessageSearchHit(
     val clippedBefore: Boolean,
     val clippedAfter: Boolean
 )
+
+internal const val BOOKMARK_SEARCH_SQL = """
+    SELECT Message.id AS messageId, Message.conversationId, Conversation.title, substr(Message.text, 1, 280) AS text,
+           CASE WHEN :term <> '' THEN instr(lower(Message.text), lower(:term)) > 0 ELSE 0 END AS bodyMatches,
+           CASE WHEN :term = '' THEN 0
+                WHEN length(CAST(Message.text AS BLOB)) != length(Message.text)
+                  OR length(CAST(:term AS BLOB)) != length(:term)
+                THEN length(CAST(Message.text AS BLOB)) ELSE 0 END AS bodyBytes
+    FROM Message JOIN Conversation ON Message.conversationId = Conversation.id
+    WHERE Message.bookmarkedAt IS NOT NULL
+      AND (:term = '' OR bodyMatches OR bodyBytes > 0 OR instr(lower(Conversation.title), lower(:term)) > 0
+                     OR length(CAST(Conversation.title AS BLOB)) != length(Conversation.title)
+                     OR length(CAST(:term AS BLOB)) != length(:term))
+    ORDER BY Message.bookmarkedAt DESC, Message.id
+"""
 
 @Dao
 interface ChatDao {
@@ -128,19 +145,20 @@ interface ChatDao {
     @Query("SELECT * FROM ChatCompaction WHERE conversationId = :chatId")
     suspend fun compaction(chatId: String): ChatCompaction?
 
+    @Query("SELECT * FROM ChatCompaction")
+    suspend fun allCompactions(): List<ChatCompaction>
+
     @Upsert
     suspend fun saveCompaction(compaction: ChatCompaction)
 
     @Query("DELETE FROM ChatCompaction WHERE conversationId = :chatId")
     suspend fun clearCompaction(chatId: String)
 
-    @Query("""
-        SELECT Message.id AS messageId, Message.conversationId, Conversation.title, substr(Message.text, 1, 280) AS text
-        FROM Message JOIN Conversation ON Message.conversationId = Conversation.id
-        WHERE Message.bookmarkedAt IS NOT NULL
-        ORDER BY Message.bookmarkedAt DESC, Message.id
-    """)
-    fun observeBookmarks(): Flow<List<BookmarkedMessage>>
+    @Query(BOOKMARK_SEARCH_SQL)
+    fun observeBookmarkCandidates(term: String): Flow<List<BookmarkedMessage>>
+
+    @Query("SELECT substr(CAST(text AS BLOB), :start, :size) FROM Message WHERE id = :messageId")
+    suspend fun bookmarkSearchChunk(messageId: String, start: Int, size: Int): ByteArray?
 
     @Query("UPDATE Message SET bookmarkedAt = :bookmarkedAt WHERE conversationId = :chatId AND id = :messageId AND status != 'STREAMING'")
     suspend fun setBookmark(chatId: String, messageId: String, bookmarkedAt: Long?)

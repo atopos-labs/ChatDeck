@@ -1,12 +1,15 @@
 package com.relaychat.data.backup
 
 import com.relaychat.data.AssistantBackground
+import com.relaychat.data.ChatCompaction
 import com.relaychat.data.ChatFolder
 import com.relaychat.data.ChatFolderState
 import com.relaychat.data.MessageStatus
 import com.relaychat.data.Provider
 import com.relaychat.data.Role
+import com.relaychat.data.compactionFingerprint
 import com.relaychat.data.decodeAttachments
+import com.relaychat.data.validCompaction
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -298,15 +301,47 @@ class BackupFormatTest {
     }
 
     @Test
+    fun versionSevenRestoresAValidatedCompactionOnlyWithItsPrefix() {
+        val chat = snapshot.conversations.first()
+        val message = snapshot.messages.first { it.conversationId == chat.id && it.role == Role.USER }
+        val prefix = snapshot.messages.filter { it.conversationId == chat.id && it.position <= message.position }
+            .map { row -> row.toMessage(snapshot.attachments.filter { it.messageId == row.id }) }
+        val compaction = ChatCompaction(chat.id, message.position, prefix.compactionFingerprint(), "Earlier context")
+        val compacted = snapshot.copy(conversations = listOf(chat.copy(compaction = compaction)) + snapshot.conversations.drop(1))
+        val root = JSONObject(BackupJson.encode(compacted, 1_700_000_000_200))
+        val decoded = BackupJson.decode(root.toString())
+        assertEquals(compacted, decoded)
+
+        val plan = planMerge(decoded, emptyList(), emptyList())
+        val restoredMessages = plan.messages.filter { it.conversationId == chat.id }
+        assertEquals(compaction, restoredMessages.validCompaction(plan.compactions.single()))
+        assertTrue(planMerge(decoded, emptyList(), listOf(prefix.first())).compactions.isEmpty())
+        val matches = planMerge(
+            decoded, plan.conversations, plan.messages, plan.assistants, plan.replyAlternatives, plan.compactions
+        )
+        assertEquals(snapshot.conversations.size, matches.conversationsUnchanged)
+        val conflict = planMerge(decoded, plan.conversations, plan.messages, plan.assistants, plan.replyAlternatives)
+        assertEquals(1, conflict.conversationsConflicted)
+        assertTrue(conflict.compactions.isEmpty())
+
+        val tampered = JSONObject(root.toString())
+        tampered.getJSONObject("data").getJSONArray("conversations").getJSONObject(0)
+            .getJSONObject("compaction").put("fingerprint", "0".repeat(64))
+        assertRejected(tampered.toString())
+        assertNull(BackupJson.decode(root.put("formatVersion", 6).toString()).conversations.first().compaction)
+    }
+
+    @Test
     fun versionSixRoundTripRestoresSharedAttachmentReferencesInBothMessages() {
         val branchAttachment = attachmentOne.copy(
             messageId = attachmentTwo.messageId,
             conversationId = attachmentTwo.conversationId
         )
         val branched = snapshot.copy(attachments = snapshot.attachments + branchAttachment)
-        val decoded = BackupJson.decode(BackupJson.encode(branched, 1_700_000_000_200))
+        val root = JSONObject(BackupJson.encode(branched, 1_700_000_000_200)).put("formatVersion", 6)
+        val decoded = BackupJson.decode(root.toString())
         assertEquals(6, decoded.formatVersion)
-        assertEquals(branched, decoded)
+        assertEquals(branched.copy(formatVersion = 6), decoded)
 
         val messages = planMerge(decoded, emptyList(), emptyList()).messages.associateBy { it.id }
         assertEquals(

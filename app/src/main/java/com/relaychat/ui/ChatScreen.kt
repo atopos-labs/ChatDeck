@@ -109,6 +109,7 @@ import com.relaychat.data.MessageStatus
 import com.relaychat.data.SavedPrompt
 import com.relaychat.data.Role as MessageRole
 import com.relaychat.data.decodeAttachments
+import com.relaychat.data.hasRetryableReply
 import com.relaychat.data.inputModality
 import com.relaychat.data.supportsAttachmentInput
 import io.noties.markwon.AbstractMarkwonPlugin
@@ -133,7 +134,7 @@ internal fun ChatScreen(
     compacting: Boolean,
     fullContextNextSend: Boolean,
     onCompactChat: (() -> Unit)?,
-    onRestoreContext: (() -> Unit)?,
+    onToggleFullContext: (() -> Unit)?,
     alternatives: Map<String, Int>,
     searchTargetMessageId: String?,
     searchJump: Int,
@@ -241,7 +242,7 @@ internal fun ChatScreen(
             }
             ChatContextMeter(privateSession?.id ?: chatId, contextLimit,
                 messages, draft, attachments, compaction, compacting, fullContextNextSend, !busy && !loadingChat && !importingAttachment,
-                onCompactChat, onRestoreContext)
+                onCompactChat, onToggleFullContext)
             if (needsKey && model != null) {
                 Surface(
                     Modifier.padding(start = 18.dp, end = 18.dp, top = 8.dp),
@@ -749,7 +750,7 @@ private fun ConversationThread(
     val dragged by list.interactionSource.collectIsDraggedAsState()
     val chatId = messages.first().conversationId
     val lastMessageId = messages.last().id
-    val canRetryLast = canRetry && messages.any { it.role == MessageRole.USER }
+    val canRetryLast = canRetry && messages.hasRetryableReply()
     val outline = MaterialTheme.colorScheme.outline
     var follow by rememberSaveable(chatId) { mutableStateOf(targetIndex < 0 && !appearance.keepPromptVisible) }
     var holdPrompt by remember(chatId) { mutableStateOf(false) }
@@ -803,7 +804,8 @@ private fun ConversationThread(
                 Box(highlight) {
                     Column {
                         MessageItem(
-                            message, live, !busy, index == messages.lastIndex, canRetryLast,
+                            message, live, !busy, index == messages.lastIndex,
+                            if (message.role == MessageRole.USER) canRetry else canRetryLast,
                             onRetry, onBranch, onEdit, onDelete, speech, appearance, attachmentStore, onBookmark
                         )
                         val total = alternatives[message.id] ?: 0

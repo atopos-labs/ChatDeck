@@ -29,6 +29,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.relaychat.data.Message
+import com.relaychat.data.decodeAttachments
 import com.relaychat.data.decodeReplyMetadata
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -40,9 +41,24 @@ import java.util.Date
 
 data class ExportMessage(val id: String, val role: String, val text: String, val timestamp: Long? = null, val reasoning: String? = null)
 fun Message.toExportMessage() = ExportMessage(
-    id, role.name.lowercase().replaceFirstChar { it.uppercase() }, text, createdAt,
+    id, role.name.lowercase().replaceFirstChar { it.uppercase() }, exportBody(), createdAt,
     decodeReplyMetadata(replyMetadata).reasoning
 )
+
+private fun Message.exportBody(): String {
+    if (attachmentData == "[]") return text
+    val attachments = try {
+        decodeAttachments(attachmentData)
+    } catch (_: org.json.JSONException) {
+        return listOf(text, "[Attachment details unavailable]").filter(String::isNotEmpty).joinToString("\n\n")
+    }
+    if (attachments.isEmpty()) return text
+    return buildString {
+        if (text.isNotEmpty()) append(text).append("\n\n")
+        append("Attached files (names only)")
+        for (attachment in attachments) append("\n").append(attachment.name)
+    }
+}
 
 private enum class ExportFormat(val mime: String, val extension: String) { MARKDOWN("text/markdown", "md"), IMAGE("image/png", "png") }
 private data class ExportRequest(val title: String, val messages: List<ExportMessage>, val timestamps: Boolean, val reasoning: Boolean, val format: ExportFormat)

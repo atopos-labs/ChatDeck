@@ -23,6 +23,7 @@ import com.relaychat.data.requestFields
 import com.relaychat.network.ChatApi
 import com.relaychat.network.ChatFailure
 import com.relaychat.network.ChatRequestOptions
+import com.relaychat.network.ConnectionTestResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -92,25 +93,28 @@ internal class ProviderConfiguration(
         modelSettings = modelSettings + (provider.name to record.models)
     }
 
-    suspend fun testCustom(provider: CustomProvider, key: String, headers: String, body: String) {
+    suspend fun testCustom(provider: CustomProvider, key: String, headers: String, body: String): ConnectionTestResult {
         val record = withContext(Dispatchers.IO) { customDraft(provider, key, headers, body) }
-        checkConnection(record.provider, record.key, requestOptions(record))
+        return checkConnection(record.provider, record.key, requestOptions(record))
     }
 
-    suspend fun testBuiltIn(provider: Provider, input: String) {
+    suspend fun testBuiltIn(provider: Provider, input: String): ConnectionTestResult {
         val key = input.trim()
         require(key.length <= 4096 && key.all { it in '!'..'~' }) { "Enter a valid API key without spaces." }
         val credentials = if (key.isEmpty()) connection(provider) else ProviderConnection(key, builtInOptions(provider))
-        checkConnection(provider, credentials.key, credentials.options)
+        return checkConnection(provider, credentials.key, credentials.options)
     }
 
-    private suspend fun checkConnection(provider: ProviderProfile, key: String?, options: ChatRequestOptions?) {
+    private suspend fun checkConnection(
+        provider: ProviderProfile, key: String?, options: ChatRequestOptions?
+    ): ConnectionTestResult {
         val started = SystemClock.elapsedRealtime()
         var status = RequestStatus.ERROR
         var failureCategory: RequestFailure? = null
         try {
-            api.testConnection(provider, key, options)
+            val result = api.testConnection(provider, key, options)
             status = RequestStatus.SUCCESS
+            return result
         } catch (cancelled: CancellationException) {
             status = RequestStatus.CANCELLED
             throw cancelled

@@ -53,6 +53,7 @@ import com.relaychat.data.RequestSource
 import com.relaychat.data.RequestStatus
 import com.relaychat.data.Role
 import com.relaychat.data.attachmentIds
+import com.relaychat.data.branchMessages
 import com.relaychat.data.compactionChunks
 import com.relaychat.data.compactionFingerprint
 import com.relaychat.data.compactionPrefix
@@ -60,10 +61,13 @@ import com.relaychat.data.compactedTextContextCharacters
 import com.relaychat.data.compactionForBranch
 import com.relaychat.data.decodeAttachments
 import com.relaychat.data.encodeAttachments
+import com.relaychat.data.activityOutputTokens
 import com.relaychat.data.estimatedTextTokens
+import com.relaychat.data.hasRetryableReply
 import com.relaychat.data.modelKey
 import com.relaychat.data.recentMessages
 import com.relaychat.data.requestMessages
+import com.relaychat.data.searchBookmarks
 import com.relaychat.data.searchMessages
 import com.relaychat.data.shouldAutoCompact
 import com.relaychat.data.toAlternative
@@ -163,7 +167,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         viewModelScope, SharingStarted.Eagerly, emptyList()
     )
     val assistants = dao.observeAssistants().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-    val bookmarks = dao.observeBookmarks()
+    fun bookmarks(term: String) = dao.searchBookmarks(term)
     val savedPrompts = dao.observeSavedPrompts()
     internal val scheduledPrompts = dao.observeScheduledPrompts()
 
@@ -928,8 +932,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             val chat = dao.conversation(id) ?: error("Missing chat")
             val settings = replySettings(chat, session)
             val history = dao.messages(id)
-            val last = history.lastOrNull()?.takeIf { it.role == Role.ASSISTANT } ?: error("Missing reply")
-            check(history.any { it.role == Role.USER })
+            if (!history.hasRetryableReply()) throw ChatFailure("This reply’s original prompt is unavailable.")
+            val last = history.last()
             dao.saveAlternative(last.toAlternative())
             val assistant = last.copy(
                 text = "", status = MessageStatus.STREAMING, error = null, replyMetadata = null,
@@ -970,12 +974,9 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         if (!ready || busy || privateChat != null || !canUse(model)) return
         startReply(onPrepared = { recentModels.record(model) }) { dao ->
             val source = dao.conversation(chatId) ?: error("Missing chat")
-            val history = dao.messages(chatId)
-            val chosen = history.indexOfFirst { it.id == messageId }
-            val promptIndex = history.take(chosen + 1).indexOfLast { it.role == Role.USER }
-            check(promptIndex >= 0)
+            val sourceMessages = dao.messages(chatId).branchMessages(messageId)
+            check(sourceMessages.isNotEmpty())
             val id = uuid()
-            val sourceMessages = history.take(promptIndex + 1)
             val messages = sourceMessages.mapIndexed { position, message ->
                 message.copy(id = uuid(), conversationId = id, position = position, variantOrdinal = 0, bookmarkedAt = null)
             }
@@ -1151,10 +1152,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         }
     }
 
-    internal fun useFullContextForNextSend(id: String) {
+    internal fun toggleFullContextForNextSend(id: String) {
         val session = privateChat
         if (!ready || busy || id != (session?.id ?: selectedId.value)) return
-        if (id !in fullContextSends) fullContextSends.add(id)
+        if (!fullContextSends.remove(id)) fullContextSends.add(id)
     }
 
     internal fun usesFullContextForNextSend(id: String?): Boolean = id != null && id in fullContextSends
@@ -1646,7 +1647,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         val entry = RequestActivity(
             provider = model.provider.name, model = model.id, source = source, status = status,
             elapsedMs = SystemClock.elapsedRealtime() - started,
-            inputTokens = usage?.inputTokens, outputTokens = usage?.outputTokens, failure = failure,
+            inputTokens = usage?.inputTokens, outputTokens = usage?.activityOutputTokens(model.provider.protocol), failure = failure,
             conversationId = conversationId
         )
         withContext(NonCancellable + Dispatchers.IO) {

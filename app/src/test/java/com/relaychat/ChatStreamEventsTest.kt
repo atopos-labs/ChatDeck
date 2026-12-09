@@ -2,6 +2,7 @@ package com.relaychat
 
 import com.relaychat.data.ChatModel
 import com.relaychat.data.ChatTurn
+import com.relaychat.data.GenerationPreferences
 import com.relaychat.data.Provider
 import com.relaychat.data.ReplyMetadata
 import com.relaychat.data.ReplyUsage
@@ -120,6 +121,34 @@ class ChatStreamEventsTest {
         assertTrue(tool.result.orEmpty().contains("https://example.org/"))
         assertEquals(listOf(ReplyUsage(inputTokens = 15, cachedTokens = 4), ReplyUsage(outputTokens = 9)),
             result.filterIsInstance<ChatStreamEvent.Usage>().map { it.usage })
+    }
+
+    @Test
+    fun messagesPreservesPartialTextButReportsRefusalsAndToolRequestsInBothResponseModes() = runBlocking {
+        val model = ChatModel(Provider.ANTHROPIC, "claude-test", "Claude")
+        for ((reason, expectedError) in listOf("refusal" to "filtered", "tool_use" to "requested a tool")) {
+            for (streaming in listOf(true, false)) {
+                if (streaming) {
+                    events(
+                        """{"type":"content_block_delta","delta":{"type":"text_delta","text":"Partial answer"}}""",
+                        """{"type":"message_delta","delta":{"stop_reason":"$reason"},"usage":{"output_tokens":9}}""",
+                        """{"type":"message_stop"}"""
+                    )
+                } else {
+                    server.enqueue(MockResponse().setBody(
+                        """{"content":[{"type":"text","text":"Partial answer"}],"stop_reason":"$reason","usage":{"output_tokens":9}}"""
+                    ))
+                }
+                val options = ChatRequestOptions(generation = GenerationPreferences(streaming = streaming))
+                val result = mutableListOf<ChatStreamEvent>()
+                val failure = runCatching {
+                    api.streamEvents(model, "fixture", turns, options).toList(result)
+                }.exceptionOrNull()
+                assertTrue(failure is ChatFailure && failure.message.orEmpty().contains(expectedError))
+                assertEquals(listOf(ChatStreamEvent.TextDelta("Partial answer"),
+                    ChatStreamEvent.Usage(ReplyUsage(outputTokens = 9))), result)
+            }
+        }
     }
 
     @Test

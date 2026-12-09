@@ -52,6 +52,7 @@ import com.relaychat.data.automaticSettings
 import com.relaychat.data.Provider
 import com.relaychat.data.credentialScope
 import com.relaychat.network.ChatFailure
+import com.relaychat.network.ConnectionTestResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.text.NumberFormat
@@ -178,21 +179,20 @@ internal fun CustomProviderDialog(viewModel: ChatViewModel, existing: CustomProv
 }
 
 @Composable
-internal fun ConnectionTest(enabled: Boolean, test: suspend () -> Unit) {
+internal fun ConnectionTest(enabled: Boolean, test: suspend () -> ConnectionTestResult) {
     val scope = rememberCoroutineScope()
     var testing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var success by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<ConnectionTestResult?>(null) }
     TextButton(
         enabled = enabled && !testing,
         onClick = {
             testing = true
             error = null
-            success = false
+            result = null
             scope.launch {
                 try {
-                    test()
-                    success = true
+                    result = test()
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: ChatFailure) {
@@ -207,7 +207,11 @@ internal fun ConnectionTest(enabled: Boolean, test: suspend () -> Unit) {
             }
         }
     ) { Text(if (testing) "Testing…" else "Test connection") }
-    if (success) SettingsStatus("Model list reachable")
+    when (result) {
+        ConnectionTestResult.MODEL_LIST_REACHABLE -> SettingsStatus("Model list reachable")
+        ConnectionTestResult.STATIC_MODEL_LIST -> SettingsStatus("Using built-in model list. API key unverified.")
+        null -> Unit
+    }
     error?.let { SettingsError(it) }
 }
 

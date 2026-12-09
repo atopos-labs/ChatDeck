@@ -36,13 +36,13 @@ import java.text.NumberFormat
 internal fun ChatContextMeter(
     chatId: String?, limit: Int?, messages: List<Message>, draft: String, attachments: List<ChatAttachment>,
     compaction: ChatCompaction?, compacting: Boolean, fullContextNextSend: Boolean, enabled: Boolean,
-    onCompact: (() -> Unit)?, onRestore: (() -> Unit)?
+    onCompact: (() -> Unit)?, onToggleFullContext: (() -> Unit)?
 ) {
     val olderTurns = remember(messages, compaction) {
         messages.compactionPrefix().recentMessages(compaction).any { it.role == Role.USER }
     }
     val canCompact = onCompact != null && olderTurns
-    if (limit == null && compaction == null && !canCompact && !compacting) return
+    if (limit == null && compaction == null && !canCompact && !compacting && !fullContextNextSend) return
 
     var showOptions by remember(chatId) { mutableStateOf(false) }
     val fullHistory = remember(messages) { messages.textContextCharacters() }
@@ -67,7 +67,7 @@ internal fun ChatContextMeter(
             Text("Full context will be used for the next send", style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (compaction != null || canCompact || compacting) {
+        if (compaction != null || canCompact || compacting || fullContextNextSend) {
             TextButton(onClick = { showOptions = true }, enabled = enabled && !compacting) {
                 Text(if (compacting) "Compacting chat…" else if (canCompact) "Compact chat" else "Chat context")
             }
@@ -90,9 +90,9 @@ internal fun ChatContextMeter(
                     }
                     if (limit != null) Text("ChatDeck can also compact automatically when you send near this model’s context limit.")
                     Text("The full transcript stays available to read and search.")
-                    if (compaction != null && onRestore != null) {
-                        TextButton(onClick = { close(); onRestore() }, enabled = enabled && !fullContextNextSend) {
-                            Text("Use full context for next send")
+                    if ((compaction != null || fullContextNextSend) && onToggleFullContext != null) {
+                        TextButton(onClick = { close(); onToggleFullContext() }, enabled = enabled) {
+                            Text(if (fullContextNextSend) "Cancel full context for next send" else "Use full context for next send")
                         }
                     }
                 }

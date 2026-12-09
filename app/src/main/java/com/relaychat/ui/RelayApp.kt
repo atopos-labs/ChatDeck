@@ -69,9 +69,11 @@ import com.relaychat.AppearanceMode
 import com.relaychat.ChatViewModel
 import com.relaychat.data.GenerationPreferences
 import com.relaychat.data.Role
+import com.relaychat.data.branchMessages
 import com.relaychat.data.decodeAttachments
 import com.relaychat.data.inputModality
 import com.relaychat.data.recentMessages
+import com.relaychat.data.validBranchCompaction
 import com.relaychat.network.searchMode
 import kotlinx.coroutines.launch
 
@@ -101,8 +103,10 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
     val compaction = remember(summarizedPrefix, savedCompaction) {
         savedCompaction?.takeIf { summarizedPrefix != null && it.matches(summarizedPrefix) }
     }
-    val historyAttachments = remember(transcript?.messages, compaction) {
-        transcript?.messages.orEmpty().recentMessages(compaction).asSequence().filter { it.role == Role.USER }
+    val fullContextNextSend = viewModel.usesFullContextForNextSend(privateSession?.id ?: selectedId)
+    val sendCompaction = compaction.takeUnless { fullContextNextSend }
+    val historyAttachments = remember(transcript?.messages, sendCompaction) {
+        transcript?.messages.orEmpty().recentMessages(sendCompaction).asSequence().filter { it.role == Role.USER }
             .flatMap { runCatching { decodeAttachments(it.attachmentData) }.getOrDefault(emptyList()) }.toList()
     }
     val assistantId = when {
@@ -366,10 +370,10 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                     messages = transcript?.messages.orEmpty(),
                     compaction = compaction,
                     compacting = activeChatId != null && activeChatId == viewModel.compactingChatId,
-                    fullContextNextSend = viewModel.usesFullContextForNextSend(activeChatId),
+                    fullContextNextSend = fullContextNextSend,
                     onCompactChat = activeChatId?.takeIf { model != null && model.provider in viewModel.configured }
                         ?.let { id -> { viewModel.compactChat(id) } },
-                    onRestoreContext = activeChatId?.let { id -> { viewModel.useFullContextForNextSend(id) } },
+                    onToggleFullContext = activeChatId?.let { id -> { viewModel.toggleFullContextForNextSend(id) } },
                     alternatives = transcript?.alternatives.orEmpty(),
                     searchTargetMessageId = searchTargetMessageId,
                     searchJump = searchJump,
@@ -506,9 +510,8 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
             }
             Screen.WEB_SEARCH -> WebSearchSettings(viewModel, closePage)
             Screen.BOOKMARKS -> {
-                val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle(initialValue = emptyList())
                 BookmarksScreen(
-                    bookmarks = bookmarks,
+                    observeBookmarks = viewModel::bookmarks,
                     canRemove = !viewModel.busy,
                     onOpen = { openChat(it.conversationId, it.messageId) },
                     onRemove = { viewModel.setBookmark(it.conversationId, it.messageId, false) },
@@ -521,9 +524,9 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
             Screen.MODEL_PICKER -> ChatPageState(pageState, Screen.MODEL_PICKER.name, privateSession?.id) {
                 val source = branchMessageId
                 val pickerFiles = if (source == null) attachments + historyAttachments else {
-                    val messages = transcript?.messages.orEmpty()
-                    val count = messages.indexOfFirst { it.id == source } + 1
-                    messages.take(count).filter { it.role == Role.USER }
+                    val messages = transcript?.messages.orEmpty().branchMessages(source)
+                    val branchCompaction = messages.validBranchCompaction(compaction)
+                    messages.recentMessages(branchCompaction).filter { it.role == Role.USER }
                         .flatMap { runCatching { decodeAttachments(it.attachmentData) }.getOrDefault(emptyList()) }
                 }
                 ModelPicker(

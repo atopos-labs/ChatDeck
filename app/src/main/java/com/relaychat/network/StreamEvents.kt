@@ -268,7 +268,11 @@ internal class StreamEvents(
                 }
             }
             "message_delta" -> {
-                tokenLimit = json.optJSONObject("delta")?.optString("stop_reason") == "max_tokens"
+                when (json.optJSONObject("delta")?.optString("stop_reason")) {
+                    "max_tokens" -> tokenLimit = true
+                    "refusal" -> terminalError = "${provider.label} filtered this reply."
+                    "tool_use" -> terminalError = "The model requested a tool. Try a different model or prompt."
+                }
                 anthropicUsage(json.optJSONObject("usage"))
             }
             "message_stop" -> finish()

@@ -15,6 +15,7 @@ import com.relaychat.data.withModelSettings
 import com.relaychat.network.ChatRequestOptions
 import com.relaychat.network.ChatApi
 import com.relaychat.network.ChatFailure
+import com.relaychat.network.ConnectionTestResult
 import com.relaychat.ui.catalogDetails
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
@@ -41,13 +42,39 @@ class ChatApiTest {
         api = ChatApi(endpoints = mapOf(
             Provider.OPENAI to server.url("/v1/"),
             Provider.ANTHROPIC to server.url("/v1/"),
-            Provider.GEMINI to server.url("/v1beta/")
+            Provider.GEMINI to server.url("/v1beta/"),
+            Provider.PERPLEXITY to server.url("/v1/")
         ))
     }
 
     @After
     fun stop() {
         server.shutdown()
+    }
+
+    @Test
+    fun connectionTestAcceptsTheSameCatalogFallbackAsConnect() = runBlocking {
+        for (status in listOf(404, 405, 501)) {
+            repeat(2) { server.enqueue(MockResponse().setResponseCode(status)) }
+            val models = api.connect(Provider.PERPLEXITY, "fixture")
+            assertEquals(Provider.PERPLEXITY.fallbackModelIds, models.map { it.id })
+            assertEquals(ConnectionTestResult.STATIC_MODEL_LIST, api.testConnection(Provider.PERPLEXITY, "fixture"))
+            repeat(2) { assertEquals("/v1/models", server.takeRequest().path) }
+        }
+        server.enqueue(MockResponse().setBody("""{"data":[]}"""))
+        assertEquals(ConnectionTestResult.MODEL_LIST_REACHABLE, api.testConnection(Provider.PERPLEXITY, "fixture"))
+    }
+
+    @Test
+    fun connectionTestStillReportsAuthenticationAndCatalogFailures() = runBlocking {
+        for ((provider, status) in listOf(
+            Provider.PERPLEXITY to 401, Provider.PERPLEXITY to 403, Provider.PERPLEXITY to 429,
+            Provider.PERPLEXITY to 500, Provider.OPENAI to 404
+        )) {
+            server.enqueue(MockResponse().setResponseCode(status))
+            val failure = runCatching { api.testConnection(provider, "fixture") }.exceptionOrNull()
+            assertEquals(status, (failure as ChatFailure).statusCode)
+        }
     }
 
     @Test

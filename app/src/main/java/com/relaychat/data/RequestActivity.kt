@@ -57,7 +57,7 @@ class RequestActivityStore private constructor(context: Context) {
     @Synchronized
     fun record(activity: RequestActivity, notificationContext: Context? = null) {
         val clean = activity.copy(
-            provider = safeIdentity(activity.provider), model = safeIdentity(activity.model),
+            provider = safeIdentity(activity.provider), model = safeActivityModelId(activity.model),
             elapsedMs = activity.elapsedMs.coerceAtLeast(0),
             inputTokens = activity.inputTokens?.takeIf { it >= 0 },
             outputTokens = activity.outputTokens?.takeIf { it >= 0 },
@@ -90,7 +90,7 @@ class RequestActivityStore private constructor(context: Context) {
             try {
                 val item = array.getJSONObject(i)
                 RequestActivity(item.getLong("timestamp"), safeIdentity(item.getString("provider")),
-                    safeIdentity(item.getString("model")), RequestSource.valueOf(item.getString("source")),
+                    safeActivityModelId(item.getString("model")), RequestSource.valueOf(item.getString("source")),
                     RequestStatus.valueOf(item.getString("status")), item.getLong("elapsed").coerceAtLeast(0),
                     if (item.has("input")) item.getLong("input").takeIf { it >= 0 } else null,
                     if (item.has("output")) item.getLong("output").takeIf { it >= 0 } else null,
@@ -108,14 +108,34 @@ class RequestActivityStore private constructor(context: Context) {
         }
 
         private fun safeReference(value: String?): String? = value?.let(::safeIdentity)?.takeUnless { it == "Unknown" }
-
-        // Reject free-form strings, URLs and common credential prefixes rather than persisting them.
-        private fun safeIdentity(value: String): String = value.trim().takeIf {
-            it.length in 1..120 && it.matches(Regex("[A-Za-z0-9_.:/-]+")) &&
-                !it.contains("://") && !it.startsWith("sk-", true) && !it.startsWith("Bearer", true) &&
-                !it.contains("api_key", true)
-        } ?: "Unknown"
     }
+}
+
+private val activityIdentityPattern = Regex("[A-Za-z0-9_.:/-]{1,120}")
+
+// Reject free-form strings, URLs and common credential prefixes before persisting identifiers.
+private fun isSensitiveActivityIdentity(value: String): Boolean = value.contains("://") ||
+    value.startsWith("sk-", ignoreCase = true) || value.startsWith("Bearer", ignoreCase = true) ||
+    value.contains("api_key", ignoreCase = true)
+
+private fun safeIdentity(value: String): String = value.trim().takeIf {
+    activityIdentityPattern.matches(it) && !isSensitiveActivityIdentity(it)
+} ?: "Unknown"
+
+internal fun safeActivityModelId(value: String): String = value.trim().takeIf {
+    (isStandardModelId(it) || activityIdentityPattern.matches(it)) && !isSensitiveActivityIdentity(it)
+} ?: "Unknown"
+
+internal fun ReplyUsage.activityOutputTokens(protocol: ChatProtocol): Long? {
+    // Gemini reports thinking separately; other protocols' output counts already include it.
+    if (protocol != ChatProtocol.GEMINI) return outputTokens
+    val thinking = reasoningTokens?.takeIf { it >= 0 } ?: return outputTokens
+    val output = outputTokens
+    if (output != null) return if (output >= 0) addTokenCounts(output, thinking) else null
+    // A complete total can establish zero candidate tokens when Gemini omits the field.
+    val input = inputTokens?.takeIf { it >= 0 } ?: return null
+    val total = totalTokens?.takeIf { it >= input } ?: return null
+    return thinking.takeIf { total - input == it }
 }
 
 data class RequestUsage(val requests: Int, val inputTokens: Long, val outputTokens: Long,

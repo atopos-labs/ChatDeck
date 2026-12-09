@@ -59,6 +59,8 @@ class ChatRequestOptions internal constructor(
     internal fun withGeneration(preferences: GenerationPreferences) = ChatRequestOptions(headers, body, preferences)
 }
 
+enum class ConnectionTestResult { MODEL_LIST_REACHABLE, STATIC_MODEL_LIST }
+
 class ChatApi(
     client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -154,9 +156,17 @@ class ChatApi(
         return listModels(provider, key, options)
     }
 
-    suspend fun testConnection(provider: ProviderProfile, key: String?, options: ChatRequestOptions? = null) {
+    suspend fun testConnection(
+        provider: ProviderProfile, key: String?, options: ChatRequestOptions? = null
+    ): ConnectionTestResult {
         checkKey(provider, key, options)
-        readModelPage(provider, key, options, null)
+        return try {
+            readModelPage(provider, key, options, null)
+            ConnectionTestResult.MODEL_LIST_REACHABLE
+        } catch (failure: ChatFailure) {
+            if (!canUseCatalogFallback(provider, failure)) throw failure
+            ConnectionTestResult.STATIC_MODEL_LIST
+        }
     }
 
     private suspend fun checkKey(provider: ProviderProfile, key: String?, options: ChatRequestOptions?) {
@@ -173,10 +183,13 @@ class ChatApi(
         try {
             return fetchModels(provider, key, options, includeAll)
         } catch (failure: ChatFailure) {
-            if (provider.fallbackModelIds.isEmpty() || failure.statusCode !in setOf(404, 405, 501)) throw failure
+            if (!canUseCatalogFallback(provider, failure)) throw failure
             return provider.fallbackModelIds.map { ChatModel(provider, it, it) }
         }
     }
+
+    private fun canUseCatalogFallback(provider: ProviderProfile, failure: ChatFailure): Boolean =
+        provider.fallbackModelIds.isNotEmpty() && failure.statusCode in setOf(404, 405, 501)
 
     private suspend fun fetchModels(
         provider: ProviderProfile, key: String?, options: ChatRequestOptions?, includeAll: Boolean

@@ -13,6 +13,7 @@ import com.relaychat.data.requestFields
 import com.relaychat.network.ChatApi
 import com.relaychat.network.ChatFailure
 import com.relaychat.network.ChatRequestOptions
+import com.relaychat.network.ConnectionTestResult
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
@@ -60,7 +61,7 @@ class CustomProviderTest {
         val profile = profile().copy(enabled = false)
         val options = ChatRequestOptions(mapOf("X-Tenant" to "demo-tenant"), """{"temperature":0.5}""")
         server.enqueue(MockResponse().setBody("""{"data":[]}"""))
-        api.testConnection(profile, "profile-key", options)
+        assertEquals(ConnectionTestResult.MODEL_LIST_REACHABLE, api.testConnection(profile, "profile-key", options))
 
         val request = server.takeRequest()
         assertEquals("GET", request.method)

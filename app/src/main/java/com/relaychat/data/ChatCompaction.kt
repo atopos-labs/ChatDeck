@@ -37,10 +37,17 @@ internal fun List<Message>.compactionPrefix(recentTurns: Int = COMPACTION_RECENT
 internal fun List<Message>.validCompaction(compaction: ChatCompaction?): ChatCompaction? =
     compaction?.takeIf { it.matches(takeWhile { message -> message.position <= it.throughPosition }) }
 
+internal fun List<Message>.branchMessages(messageId: String): List<Message> {
+    val chosenIndex = indexOfFirst { it.id == messageId }
+    val promptIndex = take(chosenIndex + 1).indexOfLast { it.role == Role.USER }
+    return take(promptIndex + 1)
+}
+
+internal fun List<Message>.validBranchCompaction(saved: ChatCompaction?): ChatCompaction? =
+    validCompaction(saved)?.takeIf { last().position > it.throughPosition }
+
 internal fun List<Message>.compactionForBranch(saved: ChatCompaction?, cloned: List<Message>): ChatCompaction? {
-    val active = validCompaction(saved) ?: return null
-    // The branch prompt must remain verbatim so the new model can answer it.
-    if (last().position <= active.throughPosition) return null
+    val active = validBranchCompaction(saved) ?: return null
     val clonedPrefix = cloned.take(size - recentMessages(active).size)
     val lastSummarizedMessage = clonedPrefix.last()
     return active.copy(

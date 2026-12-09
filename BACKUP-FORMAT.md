@@ -1,6 +1,6 @@
-# ChatDeck backup format (version 6)
+# ChatDeck backup format (version 7)
 
-ChatDeck backups are ZIP files. Version 6 contains `backup.json` plus one
+ChatDeck backups are ZIP files. The archive contains `backup.json` plus one
 `attachments/<attachmentId>` entry for every distinct attachment file. The content is logical chat data,
 not a copy of the Room database. API keys, provider profiles, request headers, request logs,
 preferences, and other app-private files are never included. `Conversation.customProviderId` and
@@ -11,7 +11,7 @@ settings are user data, not provider credentials.
 ```json
 {
   "format": "chatdeck.backup",
-  "formatVersion": 6,
+  "formatVersion": 7,
   "exportedAt": 1730000000000,
   "counts": {
     "conversations": 2,
@@ -122,7 +122,7 @@ whether the conversation selected its own model instead of inheriting the assist
 blobs are bounded JSON and are validated before anything is written.
 
 Version 2 added timestamps, custom-provider references, chat folders, and attachment descriptors.
-Version 1 contains only `backup.json` with chats and messages. Versions 1 through 5 are still readable.
+Version 1 contains only `backup.json` with chats and messages. Versions 1 through 6 are still readable.
 Version 4 adds the optional `bookmarkedAt` timestamp. Restored messages from earlier formats are unbookmarked. Fields that
 an older version could not store become `null`, empty, or `0`, and an older chat is considered
 unchanged when the only differences are fields that version could not store. In particular, reply
@@ -134,6 +134,16 @@ start in the main list. Archive status is ignored when comparing an earlier back
 
 Version 6 supports shared attachment IDs so a backup can preserve the original attachment links
 when a chat is branched. Versions 2 through 5 require a distinct attachment ID per descriptor.
+
+Version 7 adds an optional `compaction` object inside each conversation with a saved,
+active summary. It stores `throughPosition` (the last summarized message position), `fingerprint`
+(the 64-character lowercase SHA-256 fingerprint of the ordered, normalized message prefix), and
+`summary` (up to 4,096 characters). The prefix must include a user message and end at the stated
+position. For each message in position order, the digest includes ID, decimal position, role, normalized
+status, text, and the compact JSON array of attachment descriptors (`id`, `name`, `mediaType`, `size` in
+that order). Each value is UTF-8 with a four-byte big-endian length prefix. All original messages and
+attachment bytes are still included.
+Version 6 and earlier have no saved compaction to restore or compare.
 
 ## Restore policy
 
@@ -152,6 +162,8 @@ when a chat is branched. Versions 2 through 5 require a distinct attachment ID p
 - Reply alternatives and reply metadata are restored only together with a newly inserted message.
   Alternatives for an existing chat or a skipped message ID are not merged into the device.
 - Messages are only added together with a new chat. A message ID that already exists is skipped.
+- A valid compaction is restored with a new chat if its complete summarized prefix is present after
+  message ID conflicts are resolved. An existing chat keeps its current compaction.
 - An attachment file that already exists with identical bytes is reused. A file with the same ID
   but different bytes rejects the restore so existing data is never overwritten.
 - `STREAMING` messages are stored as `STOPPED` so a restored reply cannot spin forever.

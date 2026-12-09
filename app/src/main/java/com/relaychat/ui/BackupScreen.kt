@@ -89,7 +89,7 @@ fun BackupScreen(onBack: () -> Unit, viewModel: BackupViewModel = viewModel()) {
         ) {
             Text(
                 "Backups are ZIP files saved wherever you choose. They include chat titles, messages, " +
-                    "reply versions, response details, assistants, saved attachments, folders, " +
+                    "reply versions, response details, chat summaries, assistants, saved attachments, folders, " +
                     "timestamps, model choices, pins, and message bookmarks. API keys and provider settings are never included.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant
