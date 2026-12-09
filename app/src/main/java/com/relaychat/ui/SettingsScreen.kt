@@ -177,7 +177,7 @@ fun SettingsScreen(
             item { SettingsRow(GlyphShape.SEARCH, "Web search", "Tavily API key", onWebSearch) }
             item { SettingsHeading("Data and activity") }
             item { SettingsRow(GlyphShape.BACKUP, "Back up & restore", "Local ZIP backups", onBackup) }
-            item { SettingsRow(GlyphShape.ACTIVITY, "Usage & request log", "Token totals and recent requests", onRequestActivity) }
+            item { SettingsRow(GlyphShape.ACTIVITY, "Usage & request log", "Token totals, spend estimates, and recent requests", onRequestActivity) }
             item { SettingsRow(GlyphShape.RETRY, "Active tasks", "Progress for running requests", onActiveTasks) }
         }
     }

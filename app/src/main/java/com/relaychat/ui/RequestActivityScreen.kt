@@ -49,13 +49,18 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.relaychat.data.ChatModel
 import com.relaychat.data.Provider
 import com.relaychat.data.RequestActivity
 import com.relaychat.data.RequestActivityStore
 import com.relaychat.data.RequestSource
 import com.relaychat.data.RequestStatus
+import com.relaychat.data.UsageSpendStore
 import com.relaychat.data.UsageWindow
+import com.relaychat.data.hasTextSpend
 import com.relaychat.data.localTime
+import com.relaychat.data.modelKey
+import com.relaychat.data.usageModelKey
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -68,11 +73,18 @@ private enum class UsageRange(val label: String) {
     TODAY("Today"), WEEK("7 days"), MONTH("30 days"), ALL("All retained requests"), CUSTOM("Custom")
 }
 
-private enum class UsageTab(val label: String) { OVERVIEW("Overview"), REQUESTS("Requests") }
+private enum class UsageTab(val label: String) { OVERVIEW("Overview"), SPEND("Spend"), REQUESTS("Requests") }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun RequestActivityScreen(onBack: () -> Unit, providerLabels: Map<String, String> = emptyMap()) {
+fun RequestActivityScreen(
+    onBack: () -> Unit,
+    providerLabels: Map<String, String> = emptyMap(),
+    conversationTitles: Map<String, String> = emptyMap(),
+    scheduleTitles: Map<String, String> = emptyMap(),
+    availableModels: List<ChatModel> = emptyList(),
+    spendLaunch: Int = 0
+) {
     val context = LocalContext.current
     val store = remember(context) { RequestActivityStore.get(context) }
     val exporter: UsageCsvExport = viewModel()
@@ -88,9 +100,12 @@ fun RequestActivityScreen(onBack: () -> Unit, providerLabels: Map<String, String
     var showDates by rememberSaveable { mutableStateOf(false) }
     var model by rememberSaveable { mutableStateOf<String?>(null) }
     var source by rememberSaveable { mutableStateOf<RequestSource?>(null) }
-    var tab by rememberSaveable { mutableStateOf(UsageTab.OVERVIEW) }
+    var tab by rememberSaveable(spendLaunch) {
+        mutableStateOf(if (spendLaunch > 0) UsageTab.SPEND else UsageTab.OVERVIEW)
+    }
+    var spendGroup by rememberSaveable { mutableStateOf(SpendGroup.CHAT) }
     val listState = rememberLazyListState()
-    LaunchedEffect(tab) { listState.scrollToItem(0) }
+    LaunchedEffect(tab, spendLaunch) { listState.scrollToItem(0) }
 
     val allStart = remember(entries, today, zone) {
         entries.minOfOrNull { it.localTime(zone).toLocalDate() }?.coerceAtMost(today) ?: today
@@ -110,6 +125,14 @@ fun RequestActivityScreen(onBack: () -> Unit, providerLabels: Map<String, String
     val filtered = remember(entries, window, zone, model, source) {
         window.filter(entries, zone).filter { (model == null || model == it.modelKey) && (source == null || source == it.source) }
     }
+    val spendStore = remember(context) { UsageSpendStore.get(context) }
+    val spendPreferences by spendStore.preferences.collectAsStateWithLifecycle()
+    val spendModels = remember(availableModels, entries, modelLabels) {
+        availableModels.associate { usageModelKey(it.provider.name, it.id) to "${it.id} · ${it.provider.label}" } +
+            entries.asSequence().filter { it.hasTextSpend && it.provider != "Unknown" && it.model != "Unknown" }
+                .associate { it.modelKey to modelLabels.getValue(it.modelKey) }
+    }
+    val todayEntries = remember(entries, today, zone) { UsageWindow(today, today).filter(entries, zone) }
 
     Column(Modifier.fillMaxSize()) {
         PageHeader("Usage & request log", onBack)
@@ -170,7 +193,15 @@ fun RequestActivityScreen(onBack: () -> Unit, providerLabels: Map<String, String
                     }
                 }
             }
-            if (filtered.isEmpty()) {
+            if (tab == UsageTab.SPEND) {
+                item("estimate") {
+                    UsageSpendSummary(filtered, todayEntries, spendModels, spendPreferences, spendStore)
+                }
+                spendBreakdown(
+                    filtered, spendGroup, if (spendGroup == SpendGroup.CHAT) conversationTitles else scheduleTitles,
+                    spendPreferences.rates, onGroup = { spendGroup = it }
+                )
+            } else if (filtered.isEmpty()) {
                 item("empty") {
                     UsagePanel {
                         Text("No requests in this range", style = MaterialTheme.typography.titleMedium)
@@ -286,8 +317,6 @@ private fun RequestLogRow(entry: RequestActivity, zone: ZoneId, providerLabel: S
         HorizontalDivider(Modifier.padding(top = 6.dp), color = colors.outlineVariant)
     }
 }
-
-internal val RequestActivity.modelKey: String get() = "$provider / $model"
 
 private fun RequestActivity.providerLabel(customLabels: Map<String, String>): String =
     customLabels[provider] ?: Provider.entries.firstOrNull { it.name.equals(provider, ignoreCase = true) }?.label

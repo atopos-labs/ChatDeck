@@ -35,6 +35,7 @@ ChatDeck uses the quota and billing of your selected API account. Model capabili
 | **Assistants and saved prompts** | Reuse assistants with a model, system prompt, and generation preferences. Insert saved prompts as editable text in the composer. |
 | **Web search** | Use native search on supported models or configure Tavily for cited search in saved chats. |
 | **Appearance and usage** | Adjust the theme, fonts, chat text size, and speech controls. Review usage by date and model, inspect request outcomes, and export filtered activity to CSV. |
+| **Estimated API spend** | In **Settings → Usage & request log → Spend**, set input and output rates in USD per million tokens. Review estimates by chat or schedule and set an optional daily budget alert. Estimates use current rates and retained requests with reported token counts. |
 
 Scheduled prompts run on your Android device. Android can defer a run while the device is offline or background work is restricted. The **Run now** action uses the same scheduler.
 

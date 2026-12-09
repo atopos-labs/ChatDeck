@@ -104,6 +104,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
         else -> chat?.let(viewModel::modelFor)
     }
     var screen by rememberSaveable { mutableStateOf(Screen.CHAT) }
+    var usageSpendLaunch by rememberSaveable { mutableIntStateOf(0) }
     var keysFrom by rememberSaveable { mutableStateOf(Screen.CHAT) }
     var catalogProviderId by rememberSaveable { mutableStateOf<String?>(null) }
     var chatCredentialProviderId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -151,6 +152,14 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
             screen = Screen.SCHEDULED_PROMPTS
             drawer.close()
             viewModel.acknowledgeSchedules()
+        }
+    }
+    LaunchedEffect(viewModel.usageSpendRequested) {
+        if (viewModel.usageSpendRequested) {
+            usageSpendLaunch++
+            screen = Screen.REQUEST_ACTIVITY
+            drawer.close()
+            viewModel.acknowledgeUsageSpend()
         }
     }
 
@@ -392,7 +401,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                 onAssistants = openAssistants,
                 onSpeech = { screen = Screen.SPEECH },
                 onBackup = { screen = Screen.BACKUP },
-                onRequestActivity = { screen = Screen.REQUEST_ACTIVITY },
+                onRequestActivity = { usageSpendLaunch = 0; screen = Screen.REQUEST_ACTIVITY },
                 onActiveTasks = { screen = Screen.ACTIVE_TASKS }
             )
             Screen.API_KEYS -> pageState.SaveableStateProvider(Screen.API_KEYS.name) {
@@ -417,10 +426,18 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
             Screen.MODELS -> pageState.SaveableStateProvider(Screen.MODELS.name) {
                 ModelPicker(viewModel, model, branching = false, onDismiss = closePage, onSettings = openKeys)
             }
-            Screen.REQUEST_ACTIVITY -> RequestActivityScreen(
-                onBack = closePage,
-                providerLabels = viewModel.providerSettings.customProviders.associate { it.name to it.label }
-            )
+            Screen.REQUEST_ACTIVITY -> {
+                val schedules by viewModel.scheduledPrompts.collectAsStateWithLifecycle(initialValue = emptyList())
+                val catalogs = viewModel.models
+                RequestActivityScreen(
+                    onBack = closePage,
+                    providerLabels = viewModel.providerSettings.customProviders.associate { it.name to it.label },
+                    conversationTitles = remember(conversations) { conversations.associate { it.id to it.title } },
+                    scheduleTitles = remember(schedules) { schedules.associate { it.id to it.title } },
+                    availableModels = remember(catalogs, model) { catalogs.values.flatten() + listOfNotNull(model) },
+                    spendLaunch = usageSpendLaunch
+                )
+            }
             Screen.ACTIVE_TASKS -> {
                 val replyChat = conversations.firstOrNull { it.id == viewModel.activeReplyChatId }
                 val titleChat = conversations.firstOrNull { it.id == viewModel.generatingTitleFor }

@@ -76,6 +76,10 @@ class MainActivity : ComponentActivity() {
             chatViewModel.requestSchedules()
             return
         }
+        if (intent?.action == OPEN_USAGE_SPEND_ACTION) {
+            chatViewModel.requestUsageSpend()
+            return
+        }
         runCatching { parseSharedInput(intent) }.getOrNull()?.let(chatViewModel::acceptSharedInput)
     }
 }

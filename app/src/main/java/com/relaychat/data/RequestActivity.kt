@@ -43,7 +43,9 @@ data class RequestActivity(
     val elapsedMs: Long,
     val inputTokens: Long? = null,
     val outputTokens: Long? = null,
-    val failure: RequestFailure? = null
+    val failure: RequestFailure? = null,
+    val conversationId: String? = null,
+    val scheduleId: String? = null
 )
 
 /** App-private, bounded history. Totals derived from it cover retained entries only. */
@@ -53,13 +55,15 @@ class RequestActivityStore private constructor(context: Context) {
     val entries: StateFlow<List<RequestActivity>> = mutableEntries.asStateFlow()
 
     @Synchronized
-    fun record(activity: RequestActivity) {
+    fun record(activity: RequestActivity, notificationContext: Context? = null) {
         val clean = activity.copy(
             provider = safeIdentity(activity.provider), model = safeIdentity(activity.model),
             elapsedMs = activity.elapsedMs.coerceAtLeast(0),
             inputTokens = activity.inputTokens?.takeIf { it >= 0 },
             outputTokens = activity.outputTokens?.takeIf { it >= 0 },
-            failure = activity.failure.takeIf { activity.status == RequestStatus.ERROR }
+            failure = activity.failure.takeIf { activity.status == RequestStatus.ERROR },
+            conversationId = safeReference(activity.conversationId),
+            scheduleId = safeReference(activity.scheduleId)
         )
         val next = (listOf(clean) + mutableEntries.value).take(MAX_ENTRIES)
         val array = JSONArray()
@@ -69,10 +73,15 @@ class RequestActivityStore private constructor(context: Context) {
                 put("source", entry.source.name); put("status", entry.status.name); put("elapsed", entry.elapsedMs)
                 entry.inputTokens?.let { put("input", it) }; entry.outputTokens?.let { put("output", it) }
                 entry.failure?.let { put("failure", it.name) }
+                put("conversationId", entry.conversationId)
+                put("scheduleId", entry.scheduleId)
             })
         }
         prefs.edit().putString("entries", array.toString()).apply()
         mutableEntries.value = next
+        if (notificationContext != null && clean.hasTextSpend) {
+            runCatching { UsageSpendStore.get(notificationContext).checkBudget(notificationContext, clean, next) }
+        }
     }
 
     private fun read(): List<RequestActivity> = try {
@@ -85,7 +94,8 @@ class RequestActivityStore private constructor(context: Context) {
                     RequestStatus.valueOf(item.getString("status")), item.getLong("elapsed").coerceAtLeast(0),
                     if (item.has("input")) item.getLong("input").takeIf { it >= 0 } else null,
                     if (item.has("output")) item.getLong("output").takeIf { it >= 0 } else null,
-                    item.optString("failure").let { value -> RequestFailure.entries.firstOrNull { it.name == value } })
+                    item.optString("failure").let { value -> RequestFailure.entries.firstOrNull { it.name == value } },
+                    safeReference(item.string("conversationId")), safeReference(item.string("scheduleId")))
             } catch (_: Exception) { null }
         }
     } catch (_: Exception) { emptyList() }
@@ -96,6 +106,9 @@ class RequestActivityStore private constructor(context: Context) {
         fun get(context: Context): RequestActivityStore = instance ?: synchronized(this) {
             instance ?: RequestActivityStore(context).also { instance = it }
         }
+
+        private fun safeReference(value: String?): String? = value?.let(::safeIdentity)?.takeUnless { it == "Unknown" }
+
         // Reject free-form strings, URLs and common credential prefixes rather than persisting them.
         private fun safeIdentity(value: String): String = value.trim().takeIf {
             it.length in 1..120 && it.matches(Regex("[A-Za-z0-9_.:/-]+")) &&

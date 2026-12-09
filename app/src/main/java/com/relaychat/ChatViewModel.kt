@@ -138,6 +138,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     val assistants = dao.observeAssistants().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val bookmarks = dao.observeBookmarks()
     val savedPrompts = dao.observeSavedPrompts()
+    internal val scheduledPrompts = dao.observeScheduledPrompts()
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val transcript = selectedId.flatMapLatest { id ->
@@ -160,6 +161,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     internal var backupPageRequested by mutableStateOf(false)
         private set
     internal var schedulesRequested by mutableStateOf(false)
+        private set
+    internal var usageSpendRequested by mutableStateOf(false)
         private set
     internal var privateChat by mutableStateOf<PrivateChatSession?>(null)
         private set
@@ -300,6 +303,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     internal fun requestSchedules() { schedulesRequested = true }
 
     internal fun acknowledgeSchedules() { schedulesRequested = false }
+
+    internal fun requestUsageSpend() { usageSpendRequested = true }
+
+    internal fun acknowledgeUsageSpend() { usageSpendRequested = false }
 
     internal fun updateDraft(value: String, privateId: String?) {
         val session = privateChat
@@ -986,7 +993,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 notice = "Could not generate a chat title."
             } finally {
                 generatingTitleFor = null
-                requestedModel?.let { recordRequest(it, RequestSource.TITLE, status, started, usage, requestFailure) }
+                requestedModel?.let { recordRequest(it, RequestSource.TITLE, status, started, usage, requestFailure, id) }
             }
         }
     }
@@ -1335,21 +1342,24 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                         MessageStatus.STOPPED -> RequestStatus.CANCELLED
                         else -> RequestStatus.ERROR
                     }
-                    recordRequest(model, RequestSource.CHAT, outcome, started, details.usage, requestFailure)
+                    recordRequest(model, RequestSource.CHAT, outcome, started, details.usage, requestFailure, reply.chat.id)
                 }
             }
         }
     }
 
     private suspend fun recordRequest(model: ChatModel, source: RequestSource, status: RequestStatus, started: Long,
-        usage: ReplyUsage?, failure: RequestFailure?
+        usage: ReplyUsage?, failure: RequestFailure?, conversationId: String
     ) {
         val entry = RequestActivity(
             provider = model.provider.name, model = model.id, source = source, status = status,
             elapsedMs = SystemClock.elapsedRealtime() - started,
-            inputTokens = usage?.inputTokens, outputTokens = usage?.outputTokens, failure = failure
+            inputTokens = usage?.inputTokens, outputTokens = usage?.outputTokens, failure = failure,
+            conversationId = conversationId
         )
-        withContext(NonCancellable + Dispatchers.IO) { runCatching { requestActivity.record(entry) } }
+        withContext(NonCancellable + Dispatchers.IO) {
+            runCatching { requestActivity.record(entry, notificationContext = getApplication<Application>()) }
+        }
     }
 
     private fun requestTurns(

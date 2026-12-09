@@ -192,10 +192,13 @@ class ScheduledPromptWorker(context: Context, parameters: WorkerParameters) : Co
                 finished?.let(scheduler::enqueue)
                 if (provider != null) withContext(Dispatchers.IO) {
                     runCatching {
-                        RequestActivityStore.get(applicationContext).record(RequestActivity(provider = prompt.providerId,
-                            model = prompt.modelId, source = RequestSource.SCHEDULED_PROMPT, status = outcome,
-                            elapsedMs = SystemClock.elapsedRealtime() - started, inputTokens = usage?.inputTokens,
-                            outputTokens = usage?.outputTokens, failure = failure))
+                        val activity = RequestActivity(
+                            provider = prompt.providerId, model = prompt.modelId, source = RequestSource.SCHEDULED_PROMPT,
+                            status = outcome, elapsedMs = SystemClock.elapsedRealtime() - started,
+                            inputTokens = usage?.inputTokens, outputTokens = usage?.outputTokens,
+                            failure = failure, scheduleId = prompt.id
+                        )
+                        RequestActivityStore.get(applicationContext).record(activity, notificationContext = applicationContext)
                     }
                 }
                 if (finished != null) notifyResult(prompt.id, error == null)
