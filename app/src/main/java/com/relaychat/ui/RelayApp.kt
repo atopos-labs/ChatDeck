@@ -287,6 +287,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
     }
 
     RelayLayout(
+        screen = screen,
         drawer = drawer,
         gesturesEnabled = screen == Screen.CHAT && drawer.isOpen,
         snackbars = snackbars,
@@ -607,6 +608,7 @@ private fun PrivateComposition(privateId: String?, content: @Composable () -> Un
 
 @Composable
 private fun RelayLayout(
+    screen: Screen,
     drawer: DrawerState,
     gesturesEnabled: Boolean,
     snackbars: SnackbarHostState,
@@ -631,7 +633,7 @@ private fun RelayLayout(
                 }
             ) {
                 Box(Modifier.safeDrawingPadding().imePadding(), contentAlignment = Alignment.TopCenter) {
-                    Box(Modifier.widthIn(max = 660.dp).fillMaxSize()) { content() }
+                    Box(Modifier.widthIn(max = 660.dp).fillMaxSize().enterOnChange(screen)) { content() }
                 }
             }
             if (overlaySnackbar) {

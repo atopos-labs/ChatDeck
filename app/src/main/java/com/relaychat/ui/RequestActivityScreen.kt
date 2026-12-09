@@ -1,5 +1,7 @@
 package com.relaychat.ui
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -169,13 +171,13 @@ fun RequestActivityScreen(
             }
         }
         LazyColumn(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).enterOnChange(tab),
             state = listState,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item("filters") {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(Modifier.animateContentSize(tween(CONTENT_MOTION_MS)), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val activeCount = listOfNotNull(model, source).size
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         UsageFilter(range.label, UsageRange.entries,

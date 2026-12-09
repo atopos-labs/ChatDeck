@@ -1,5 +1,13 @@
 package com.relaychat.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -253,7 +261,7 @@ internal fun ChatScreen(
                 )
             }
         }
-        Box(Modifier.weight(1f).fillMaxWidth().background(assistantThreadColor(assistantBackground))) {
+        Box(Modifier.weight(1f).fillMaxWidth().enterOnChange(messageChatId).background(assistantThreadColor(assistantBackground))) {
             when {
                 loadingChat -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     ReplyDots("Loading chat")
@@ -567,6 +575,8 @@ private fun Composer(
         else -> null
     }
     var focused by remember { mutableStateOf(false) }
+    val composerBorder by animateColorAsState(if (focused) colors.primary else colors.outlineVariant,
+        tween(CONTENT_MOTION_MS), label = "Composer focus")
     var promptsOpen by rememberSaveable(chatId, privateSession?.id) { mutableStateOf(false) }
     var reviewingAttachments by rememberSaveable(chatId, privateSession?.id) { mutableStateOf(false) }
     Column {
@@ -601,7 +611,7 @@ private fun Composer(
             Modifier.fillMaxWidth().padding(horizontal = 17.dp, vertical = 10.dp),
             shape = RoundedCornerShape(20.dp),
             color = colors.surfaceContainerLow,
-            border = BorderStroke(if (focused) 2.dp else 1.dp, if (focused) colors.primary else colors.outlineVariant)
+            border = BorderStroke(if (focused) 2.dp else 1.dp, composerBorder)
         ) {
             Column(Modifier.padding(horizontal = 5.dp, vertical = 4.dp)) {
                 BasicTextField(
@@ -744,6 +754,7 @@ private fun ConversationThread(
     val targetIndex = remember(messages, searchTargetMessageId) {
         if (searchTargetMessageId == null) -1 else messages.indexOfFirst { it.id == searchTargetMessageId }
     }
+    val scrollScope = rememberCoroutineScope()
     val list = rememberLazyListState(initialFirstVisibleItemIndex = targetIndex.coerceAtLeast(0))
     val dragged by list.interactionSource.collectIsDraggedAsState()
     val chatId = messages.first().conversationId
@@ -799,7 +810,7 @@ private fun ConversationThread(
                 val highlight = if (message.id == searchTargetMessageId) {
                     Modifier.border(1.dp, outline, RoundedCornerShape(13.dp)).padding(8.dp)
                 } else Modifier
-                Box(highlight) {
+                Box(Modifier.animateItem(fadeInSpec = tween(CONTENT_MOTION_MS), placementSpec = null, fadeOutSpec = null).then(highlight)) {
                     Column {
                         MessageItem(
                             message, live, !busy, index == messages.lastIndex,
@@ -815,10 +826,20 @@ private fun ConversationThread(
             }
             item { Spacer(Modifier.height(2.dp)) }
         }
-        if (!finding && list.canScrollForward && !follow) {
+        AnimatedVisibility(
+            visible = !finding && list.canScrollForward && !follow,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp),
+            enter = fadeIn() + scaleIn(initialScale = 0.9f),
+            exit = fadeOut() + scaleOut(targetScale = 0.9f)
+        ) {
             SmallFloatingActionButton(
-                onClick = { holdPrompt = false; follow = true },
-                modifier = Modifier.align(Alignment.BottomCenter).padding(8.dp),
+                onClick = {
+                    holdPrompt = false
+                    scrollScope.launch {
+                        list.animateScrollToItem(messages.size)
+                        follow = true
+                    }
+                },
                 containerColor = MaterialTheme.colorScheme.surface,
                 contentColor = MaterialTheme.colorScheme.onSurface
             ) {
@@ -1035,14 +1056,14 @@ private fun Markdown(text: String, appearance: ChatAppearance) {
 @Composable
 internal fun ReplyDots(label: String) {
     val color = MaterialTheme.colorScheme.primary
-    val pulse by rememberInfiniteTransition(label = "Reply activity").animateFloat(
+    val pulse = if (motionEnabled()) rememberInfiniteTransition(label = "Reply activity").animateFloat(
         initialValue = 0.35f, targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(550), RepeatMode.Reverse), label = "Pulse"
-    )
+    ) else null
     Canvas(Modifier.size(30.dp, 17.dp).semantics { contentDescription = label }) {
         for (index in 0..2) {
             drawCircle(
-                color.copy(alpha = (pulse - (index * 0.14f)).coerceAtLeast(0.18f)),
+                color.copy(alpha = ((pulse?.value ?: 1f) - (index * 0.14f)).coerceAtLeast(0.18f)),
                 radius = 2.dp.toPx(),
                 center = Offset((4 + index * 9).dp.toPx(), size.height / 2)
             )

@@ -66,11 +66,12 @@ internal fun AssistantsScreen(
     val term = query.trim()
     val matching = assistants.filter { it.name.contains(term, true) || it.modelLabel.contains(term, true) }
     val editing = assistants.firstOrNull { it.id == editingId }
+    val pageModifier = Modifier.fillMaxSize().enterOnChange(editingId)
     if (editingId == "" || editing != null) {
-        AssistantEditor(viewModel, editing, onBack = { editingId = null }, onProviders = onProviders)
+        AssistantEditor(viewModel, editing, pageModifier, onBack = { editingId = null }, onProviders = onProviders)
         return
     }
-    Column(Modifier.fillMaxSize()) {
+    Column(pageModifier) {
         PageHeader("Assistants", onBack) {
             if (assistants.isNotEmpty()) {
                 GlyphButton(GlyphShape.PLUS, "New assistant", { editingId = "" }, enabled = viewModel.ready && !viewModel.busy)
@@ -90,7 +91,7 @@ internal fun AssistantsScreen(
             }
             items(matching, key = { it.id }) { profile ->
                 Row(
-                    Modifier.fillMaxWidth().clickable(enabled = !viewModel.busy, onClickLabel = "Edit assistant") {
+                    Modifier.animateItem().fillMaxWidth().clickable(enabled = !viewModel.busy, onClickLabel = "Edit assistant") {
                         editingId = profile.id
                     }.heightIn(min = 56.dp).padding(vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -115,6 +116,7 @@ internal fun AssistantsScreen(
 private fun AssistantEditor(
     viewModel: ChatViewModel,
     profile: AssistantProfile?,
+    modifier: Modifier,
     onBack: () -> Unit,
     onProviders: () -> Unit
 ) {
@@ -165,7 +167,7 @@ private fun AssistantEditor(
     val requestExit = rememberSettingsExit(changed, saving, onDiscard = onBack, onSave = submit, canSave = canSave)
     BackHandler(onBack = requestExit)
 
-    Column(Modifier.fillMaxSize()) {
+    Column(modifier) {
         PageHeader(if (profile == null) "New assistant" else "Edit assistant", onBack = requestExit)
         Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),

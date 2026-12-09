@@ -62,7 +62,7 @@ internal fun BookmarksScreen(
                     trailingContent = {
                         GlyphButton(GlyphShape.BOOKMARK, "Remove bookmark", { onRemove(bookmark) }, enabled = canRemove)
                     },
-                    modifier = Modifier.clickable(role = Role.Button, onClickLabel = "Open bookmarked message") { onOpen(bookmark) }
+                    modifier = Modifier.animateItem().clickable(role = Role.Button, onClickLabel = "Open bookmarked message") { onOpen(bookmark) }
                 )
             }
         }

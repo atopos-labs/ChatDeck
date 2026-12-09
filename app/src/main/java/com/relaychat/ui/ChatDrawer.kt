@@ -393,6 +393,7 @@ fun ChatDrawer(
                 }
                 items(titleMatches, key = { it.id }) { chat ->
                     HistoryRow(
+                        modifier = Modifier.animateItem(),
                         chat = chat,
                         assistant = assistantsByChat[chat.id],
                         active = chat.id == activeId,
@@ -600,6 +601,7 @@ private fun MessageResult(match: MessageSearchHit, query: String, assistantName:
 
 @Composable
 private fun HistoryRow(
+    modifier: Modifier,
     chat: Conversation,
     assistant: AssistantProfile?,
     active: Boolean,
@@ -619,7 +621,7 @@ private fun HistoryRow(
     var menu by remember { mutableStateOf(false) }
     Surface(
         onClick = onOpen,
-        modifier = Modifier.semantics { selected = if (selectMode) checked else active },
+        modifier = modifier.semantics { selected = if (selectMode) checked else active },
         color = if (active) colors.primaryContainer else Color.Transparent,
         shape = RoundedCornerShape(11.dp)
     ) {

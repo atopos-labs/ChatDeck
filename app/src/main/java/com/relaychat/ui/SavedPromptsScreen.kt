@@ -71,7 +71,7 @@ internal fun SavedPromptsScreen(prompts: List<SavedPrompt>, viewModel: ChatViewM
                 Text("No matching prompts.", Modifier.padding(18.dp))
             }
             items(matching, key = { it.id }) { prompt ->
-                PromptRow(prompt, "Edit prompt") { editorId = prompt.id }
+                PromptRow(prompt, "Edit prompt", modifier = Modifier.animateItem()) { editorId = prompt.id }
             }
         }
     }
@@ -117,6 +117,7 @@ internal fun SavedPromptPicker(
                             PromptRow(
                                 prompt,
                                 if (hasVariables) "Fill template" else useLabel,
+                                modifier = Modifier.animateItem(),
                                 enabled = fits,
                                 status = if (fits) null else "Exceeds the available prompt length"
                             ) {
@@ -213,6 +214,7 @@ internal fun LibrarySearch(query: String, label: String, onQueryChange: (String)
 private fun PromptRow(
     prompt: SavedPrompt,
     actionLabel: String,
+    modifier: Modifier,
     enabled: Boolean = true,
     status: String? = null,
     onClick: () -> Unit
@@ -225,7 +227,7 @@ private fun PromptRow(
                 if (status != null) Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
-        modifier = Modifier.clickable(enabled = enabled, onClickLabel = actionLabel, onClick = onClick)
+        modifier = modifier.clickable(enabled = enabled, onClickLabel = actionLabel, onClick = onClick)
     )
 }
 

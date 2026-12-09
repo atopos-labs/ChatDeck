@@ -164,7 +164,7 @@ internal fun ScheduledPromptsScreen(
             onSelect = { model -> modelRef = arrayListOf(model.provider.name, model.id, model.label); picker = false })
         return
     }
-    Column(Modifier.fillMaxSize().imePadding()) {
+    Column(Modifier.fillMaxSize().imePadding().enterOnChange(formId)) {
         PageHeader(if (formId == null) "Scheduled prompts" else if (newSchedule) "New scheduled prompt" else "Edit schedule", back)
         if (formId != null) {
             val resolvedDateTime = dateTime.atZone(ZoneId.of(zone))
@@ -254,7 +254,7 @@ internal fun ScheduledPromptsScreen(
                 }
                 items(schedules, key = ScheduledPrompt::id) { task ->
                     val queued = task.runningToken != null || task.queuedRun != null
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(Modifier.animateItem(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(task.title, style = MaterialTheme.typography.titleMedium)
                         Text("${task.modelLabel} · ${task.cadence.label}", style = MaterialTheme.typography.bodySmall)
                         Text(when {

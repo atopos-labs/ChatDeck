@@ -189,12 +189,13 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
                 GlyphButton(GlyphShape.CLOSE, "Dismiss image notice", { actionNotice = null })
             }
         }
+        val tabMotion = Modifier.enterOnChange(inHistory)
         if (inHistory) {
             if (deleting) ReplyDots("Deleting images")
             if (loadedHistory == null) {
                 ReplyDots("Loading images")
             } else if (history.isEmpty()) {
-                Column(Modifier.padding(16.dp)) {
+                Column(tabMotion.padding(16.dp)) {
                     Text("No images yet", style = MaterialTheme.typography.titleMedium)
                     Text("Images you generate appear here.", style = MaterialTheme.typography.bodyMedium)
                     TextButton(onClick = { leaveSelection(); inHistory = false }) { ActionLabel(GlyphShape.IMAGE, "Create an image") }
@@ -209,7 +210,7 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
                         Text("Delete (${selected.size})")
                     }
                 }
-                LazyVerticalGrid(columns = GridCells.Adaptive(136.dp), modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                LazyVerticalGrid(columns = GridCells.Adaptive(136.dp), modifier = tabMotion.weight(1f).padding(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(history, key = ImageCreation::id) { image ->
                         val marked = image.id in selected
@@ -219,7 +220,7 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
                                 reuseEdits = null
                                 previewId = image.id
                             }
-                        }, shape = MaterialTheme.shapes.medium,
+                        }, modifier = Modifier.animateItem(), shape = MaterialTheme.shapes.medium,
                             color = if (marked) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
                             Column {
                                 StoredImage(studio, image, 256, Modifier.fillMaxWidth().height(132.dp), ContentScale.Crop)
@@ -232,7 +233,7 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
                 }
             }
         } else {
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(tabMotion.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (target == null && models.isNotEmpty()) {
                     Text("The selected image model is unavailable.")
                     TextButton(enabled = !studio.running, onClick = { modelPicker = true }) {

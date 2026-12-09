@@ -1,5 +1,12 @@
 package com.relaychat.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
@@ -41,21 +48,26 @@ import java.text.NumberFormat
 internal fun ReplyReasoning(id: String, reasoning: String?, contentStyle: TextStyle) {
     if (reasoning.isNullOrBlank()) return
     var expanded by rememberSaveable(id) { mutableStateOf(false) }
+    val rotation by animateFloatAsState(if (expanded) 180f else 0f, tween(CONTENT_MOTION_MS), label = "Reasoning disclosure")
     val color = MaterialTheme.colorScheme.onSurfaceVariant
     Column {
         TextButton(onClick = { expanded = !expanded }, contentPadding = PaddingValues(horizontal = 4.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(if (expanded) "Hide reasoning" else "Show reasoning",
                     style = MaterialTheme.typography.labelSmall, color = color)
-                Box(Modifier.rotate(if (expanded) 180f else 0f)) { Glyph(GlyphShape.DOWN, color, 12.dp) }
+                Box(Modifier.rotate(rotation)) { Glyph(GlyphShape.DOWN, color, 12.dp) }
             }
         }
-        if (expanded) Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small) {
-            SelectionContainer {
-                Text(
-                    reasoning, Modifier.fillMaxWidth().padding(12.dp),
-                    style = contentStyle
-                )
+        AnimatedVisibility(visible = expanded,
+            enter = expandVertically(tween(CONTENT_MOTION_MS)) + fadeIn(),
+            exit = shrinkVertically(tween(CONTENT_MOTION_MS)) + fadeOut()) {
+            Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = MaterialTheme.shapes.small) {
+                SelectionContainer {
+                    Text(
+                        reasoning, Modifier.fillMaxWidth().padding(12.dp),
+                        style = contentStyle
+                    )
+                }
             }
         }
     }

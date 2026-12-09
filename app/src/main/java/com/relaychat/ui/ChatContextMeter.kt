@@ -1,5 +1,7 @@
 package com.relaychat.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -63,7 +65,9 @@ internal fun ChatContextMeter(
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (limit != null && limit > 0) {
             Spacer(Modifier.height(4.dp))
-            LinearProgressIndicator(progress = { (next.toFloat() / limit).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+            val fraction = animateFloatAsState((next.toFloat() / limit).coerceIn(0f, 1f),
+                tween(CONTENT_MOTION_MS), label = "Context usage")
+            LinearProgressIndicator(progress = { fraction.value }, modifier = Modifier.fillMaxWidth())
         }
         if (fullContextNextSend) {
             Text("Full context will be used for the next send", style = MaterialTheme.typography.labelSmall,
