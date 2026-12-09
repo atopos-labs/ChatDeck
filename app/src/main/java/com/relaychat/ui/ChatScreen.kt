@@ -157,7 +157,7 @@ internal fun ChatScreen(
     onDeleteMessage: (String) -> Unit,
     onBookmark: ((Message) -> Unit)?,
     savedPrompts: List<SavedPrompt>,
-    onInsertPrompt: (SavedPrompt) -> Unit,
+    onInsertPrompt: (String) -> Unit,
     onManagePrompts: () -> Unit,
     webSearchEnabled: Boolean = false,
     webSearchMode: WebSearchMode?,
@@ -530,7 +530,7 @@ private fun Composer(
     onWebSearchChange: (Boolean) -> Unit,
     onDraft: (String) -> Unit,
     savedPrompts: List<SavedPrompt>,
-    onInsertPrompt: (SavedPrompt) -> Unit,
+    onInsertPrompt: (String) -> Unit,
     onManagePrompts: () -> Unit,
     onAttach: (uris: List<Uri>, chatId: String?, privateId: String?) -> Unit,
     onRemoveAttachment: (ChatAttachment) -> Unit,
@@ -689,11 +689,14 @@ private fun Composer(
         )
     }
     if (promptsOpen) {
+        val used = if (draft.isBlank()) 0 else draft.length + 2
         SavedPromptPicker(
             savedPrompts,
-            onInsert = { promptsOpen = false; onInsertPrompt(it) },
+            onUse = { promptsOpen = false; onInsertPrompt(it) },
             onManage = { promptsOpen = false; onManagePrompts() },
-            onDismiss = { promptsOpen = false }
+            onDismiss = { promptsOpen = false },
+            useLabel = "Insert into draft",
+            maxLength = (ChatViewModel.MAX_PROMPT_CHARS - used).coerceAtLeast(0)
         )
     }
 }

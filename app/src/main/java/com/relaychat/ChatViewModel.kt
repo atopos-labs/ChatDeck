@@ -317,11 +317,11 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         else session.draft = value
     }
 
-    internal fun insertSavedPrompt(prompt: SavedPrompt, privateId: String?) {
+    internal fun insertSavedPrompt(text: String, privateId: String?) {
         val session = privateChat
         if (privateId != session?.id || busy) return
         val current = session?.draft ?: draft
-        val next = if (current.isBlank()) prompt.text else "$current\n\n${prompt.text}"
+        val next = if (current.isBlank()) text else "$current\n\n$text"
         if (next.length > MAX_PROMPT_CHARS) {
             notice = "This prompt would exceed the draft limit."
             return

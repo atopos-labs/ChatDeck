@@ -46,6 +46,7 @@ import com.relaychat.ChatViewModel
 import com.relaychat.PromptScheduler
 import com.relaychat.data.ChatModel
 import com.relaychat.data.PromptCadence
+import com.relaychat.data.SavedPrompt
 import com.relaychat.data.ScheduledPrompt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -62,7 +63,8 @@ private val scheduledDateTime = DateTimeFormatter.ofLocalizedDateTime(FormatStyl
 @Composable
 internal fun ScheduledPromptsScreen(
     viewModel: ChatViewModel, defaultModel: ChatModel?, onOpenChat: (String) -> Unit,
-    chatIds: Set<String>, onProviders: () -> Unit, onBack: () -> Unit
+    chatIds: Set<String>, onProviders: () -> Unit, onBack: () -> Unit,
+    savedPrompts: List<SavedPrompt>, onManagePrompts: () -> Unit
 ) {
     val context = LocalContext.current
     val scheduler = remember(context.applicationContext) { PromptScheduler(context.applicationContext) }
@@ -78,6 +80,7 @@ internal fun ScheduledPromptsScreen(
     var zone by rememberSaveable { mutableStateOf(ZoneId.systemDefault().id) }
     var cadence by rememberSaveable { mutableStateOf(PromptCadence.ONCE) }
     var picker by rememberSaveable { mutableStateOf(false) }
+    var promptsOpen by rememberSaveable { mutableStateOf(false) }
     var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var updating by remember { mutableStateOf(false) }
@@ -117,6 +120,7 @@ internal fun ScheduledPromptsScreen(
     }
     val back = {
         if (picker) picker = false
+        else if (promptsOpen) promptsOpen = false
         else if (formId != null) { formId = null; error = null }
         else onBack()
     }
@@ -134,7 +138,11 @@ internal fun ScheduledPromptsScreen(
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(title, { title = it.take(120) }, Modifier.fillMaxWidth(), label = { Text("Title") }, singleLine = true)
-                OutlinedTextField(prompt, { prompt = it.take(32_000) }, Modifier.fillMaxWidth(), label = { Text("Prompt") }, minLines = 4)
+                OutlinedTextField(prompt, { prompt = it.take(ChatViewModel.MAX_PROMPT_CHARS) }, Modifier.fillMaxWidth(),
+                    label = { Text("Prompt") }, minLines = 4)
+                TextButton(onClick = { promptsOpen = true }, enabled = !updating) {
+                    Text(if (prompt.isBlank()) "Use saved prompt" else "Replace with saved prompt")
+                }
                 TextButton(onClick = { picker = true }) {
                     Text(selected?.let { "${it.label} · ${it.provider.label}" } ?: "Choose model")
                 }
@@ -213,6 +221,15 @@ internal fun ScheduledPromptsScreen(
                 }
             }
         }
+    }
+    if (formId != null && promptsOpen) {
+        SavedPromptPicker(
+            savedPrompts,
+            onUse = { prompt = it; promptsOpen = false },
+            onManage = { promptsOpen = false; onManagePrompts() },
+            onDismiss = { promptsOpen = false },
+            useLabel = "Use in schedule"
+        )
     }
     deleteId?.let { id ->
         AlertDialog(onDismissRequest = { deleteId = null }, title = { Text("Delete scheduled prompt?") },

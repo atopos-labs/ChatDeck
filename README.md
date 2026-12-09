@@ -32,7 +32,7 @@ ChatDeck uses the quota and billing of your selected API account. Model capabili
 | **Chat drawer** | Organize conversations with folders, pins, and archives. Search chat titles or indexed message text and jump to a matching turn. |
 | **Scheduled prompts** | Set a one-time, daily, or weekly prompt for a selected model. Run it immediately, pause it, or view its saved reply as a chat. Completion notifications use Android notification permission. |
 | **Images** | Generate from text or edit with up to three reference images. Choose supported aspect ratios and quality settings. Preview, save, share, reuse, or delete creations from the local history. |
-| **Assistants and saved prompts** | Reuse assistants with a model, system prompt, and generation preferences. Insert saved prompts as editable text in the composer. |
+| **Assistants and saved prompts** | Reuse assistants with a model, system prompt, and generation preferences. Add placeholders like `{{topic}}` to a saved prompt, then fill and preview it before inserting it into a draft or schedule. Schedules keep a copy of the filled text. |
 | **Web search** | Use native search on supported models or configure Tavily for cited search in saved chats. |
 | **Appearance and usage** | Adjust the theme, fonts, chat text size, and speech controls. Review usage by date and model, inspect request outcomes, and export filtered activity to CSV. |
 | **Estimated API spend** | See per-model token prices in the model picker and use **Lowest price** to compare them. In **Settings → Usage & request log → Spend**, view estimates by chat or schedule, set a daily budget alert, or override a model’s USD rates. ChatDeck fetches base prices from OpenRouter and [models.dev](https://models.dev/). |

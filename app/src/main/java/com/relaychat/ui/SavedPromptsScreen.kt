@@ -22,6 +22,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -30,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.relaychat.ChatViewModel
+import com.relaychat.data.PromptTemplate
 import com.relaychat.data.SavedPrompt
 
 @Composable
@@ -67,11 +69,18 @@ internal fun SavedPromptsScreen(prompts: List<SavedPrompt>, viewModel: ChatViewM
 @Composable
 internal fun SavedPromptPicker(
     prompts: List<SavedPrompt>,
-    onInsert: (SavedPrompt) -> Unit,
+    onUse: (String) -> Unit,
     onManage: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    useLabel: String,
+    maxLength: Int = ChatViewModel.MAX_PROMPT_CHARS
 ) {
     var query by rememberSaveable { mutableStateOf("") }
+    var filling by remember { mutableStateOf<SavedPrompt?>(null) }
+    filling?.let { prompt ->
+        FillPromptTemplate(prompt, useLabel, maxLength, onUse, onBack = { filling = null })
+        return
+    }
     val matching = remember(prompts, query) { prompts.filter { it.matches(query) } }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -85,7 +94,10 @@ internal fun SavedPromptPicker(
                     if (matching.isEmpty()) Text("No matching prompts.")
                     LazyColumn(Modifier.weight(1f, fill = false)) {
                         items(matching, key = { it.id }) { prompt ->
-                            PromptRow(prompt) { onInsert(prompt) }
+                            PromptRow(prompt) {
+                                if (PromptTemplate(prompt.text).variables.isEmpty()) onUse(prompt.text)
+                                else filling = prompt
+                            }
                         }
                     }
                 }
@@ -93,6 +105,46 @@ internal fun SavedPromptPicker(
         },
         confirmButton = { TextButton(onClick = onManage) { Text("Manage prompts") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+private fun FillPromptTemplate(
+    prompt: SavedPrompt,
+    useLabel: String,
+    maxLength: Int,
+    onUse: (String) -> Unit,
+    onBack: () -> Unit
+) {
+    val template = remember(prompt.text) { PromptTemplate(prompt.text) }
+    val values = remember(prompt.id) { mutableStateMapOf<String, String>() }
+    val preview = template.preview(values, maxLength)
+    val complete = template.variables.all { !values[it].isNullOrBlank() }
+    AlertDialog(
+        onDismissRequest = onBack,
+        title = { Text(prompt.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 440.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(template.variables, key = { it }) { name ->
+                    OutlinedTextField(
+                        value = values[name].orEmpty(),
+                        onValueChange = { if (it.length <= ChatViewModel.MAX_PROMPT_CHARS) values[name] = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        maxLines = 4
+                    )
+                }
+                item {
+                    Text("Preview", style = MaterialTheme.typography.titleSmall)
+                    if (preview != null) Text(preview)
+                    else Text("Shorten the values to fit the prompt limit.", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { preview?.let(onUse) }, enabled = complete && preview != null) { Text(useLabel) }
+        },
+        dismissButton = { TextButton(onClick = onBack) { Text("Back") } }
     )
 }
 
@@ -148,7 +200,8 @@ private fun PromptEditor(prompt: SavedPrompt?, viewModel: ChatViewModel, onClose
                     OutlinedTextField(title, { title = it.take(80) }, Modifier.fillMaxWidth(),
                         label = { Text("Title") }, singleLine = true, enabled = !saving)
                     OutlinedTextField(text, { text = it.take(ChatViewModel.MAX_PROMPT_CHARS) }, Modifier.fillMaxWidth(),
-                        label = { Text("Prompt") }, minLines = 3, maxLines = 6, enabled = !saving)
+                        label = { Text("Prompt") }, minLines = 3, maxLines = 6, enabled = !saving,
+                        supportingText = { Text("Use {{topic}} to ask for a value each time you select this prompt.") })
                     if (prompt != null) {
                         TextButton(onClick = { confirmingDelete = true }, enabled = !saving) {
                             Text("Delete prompt", color = MaterialTheme.colorScheme.error)

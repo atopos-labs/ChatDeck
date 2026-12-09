@@ -466,7 +466,8 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
             Screen.SCHEDULED_PROMPTS -> pageState.SaveableStateProvider(Screen.SCHEDULED_PROMPTS.name) {
                 ScheduledPromptsScreen(viewModel, model.takeIf { privateSession == null },
                     onOpenChat = { openChat(it, null) }, chatIds = conversations.mapTo(hashSetOf()) { it.id },
-                    onProviders = openKeys, onBack = closePage)
+                    onProviders = openKeys, onBack = closePage,
+                    savedPrompts = savedPrompts, onManagePrompts = openSavedPrompts)
             }
             Screen.IMAGES -> pageState.SaveableStateProvider(Screen.IMAGES.name) {
                 ImagesScreen(viewModel, onProviders = openKeys, onBack = closePage)
