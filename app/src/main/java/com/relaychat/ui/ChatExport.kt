@@ -12,10 +12,17 @@ import android.text.TextPaint
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,38 +46,42 @@ fun Message.toExportMessage() = ExportMessage(
 
 private enum class ExportFormat(val mime: String, val extension: String) { MARKDOWN("text/markdown", "md"), IMAGE("image/png", "png") }
 private data class ExportRequest(val title: String, val messages: List<ExportMessage>, val timestamps: Boolean, val reasoning: Boolean, val format: ExportFormat)
+private val selectedMessageIdsSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() })
 private const val MAX_CHARS = 1_000_000
 private const val IMAGE_WIDTH = 1080
 private const val IMAGE_HEIGHT_LIMIT = 8000
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChatExportDialog(title: String, messages: List<ExportMessage>, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var selectedOnly by remember { mutableStateOf(false) }
-    var selected by remember { mutableStateOf(setOf<String>()) }
-    var timestamps by remember { mutableStateOf(false) }
-    var reasoning by remember { mutableStateOf(false) }
-    var format by remember { mutableStateOf(ExportFormat.MARKDOWN) }
+    var selectedOnly by rememberSaveable { mutableStateOf(false) }
+    var selected by rememberSaveable(stateSaver = selectedMessageIdsSaver) { mutableStateOf(emptySet()) }
+    var timestamps by rememberSaveable { mutableStateOf(false) }
+    var reasoning by rememberSaveable { mutableStateOf(false) }
+    var format by rememberSaveable { mutableStateOf(ExportFormat.MARKDOWN) }
     var working by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var pending by remember { mutableStateOf<ExportRequest?>(null) }
+    var pendingFile by rememberSaveable { mutableStateOf<String?>(null) }
     val saveResult: (Uri?) -> Unit = { uri ->
-        val request = pending
-        pending = null
-        if (uri != null && request != null) {
+        val file = pendingFile?.let { File(context.cacheDir, it) }
+        pendingFile = null
+        if (uri == null) file?.delete()
+        else if (file != null) {
             working = true
             scope.launch {
                 try {
                     withContext(Dispatchers.IO) {
-                        val bytes = renderExport(request)
-                        context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
-                            ?: error("Could not open the selected file for writing.")
+                        file.inputStream().use { input ->
+                            context.contentResolver.openOutputStream(uri, "wt")?.use { input.copyTo(it) }
+                                ?: error("Could not open the selected file for writing.")
+                        }
                     }
                     onDismiss()
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (e: Exception) { error = e.message ?: "Export failed." }
-                finally { working = false }
+                finally { file.delete(); working = false }
             }
         }
     }
@@ -81,27 +92,49 @@ fun ChatExportDialog(title: String, messages: List<ExportMessage>, onDismiss: ()
         onDismissRequest = { if (!working) onDismiss() },
         title = { Text("Export chat") },
         text = {
-            Column {
-                Row { FilterChip(selected = !selectedOnly, onClick = { selectedOnly = false }, label = { Text("Entire chat") }); Spacer(Modifier.width(8.dp)); FilterChip(selected = selectedOnly, onClick = { selectedOnly = true }, label = { Text("Select messages") }) }
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = !selectedOnly, onClick = { selectedOnly = false }, label = { Text("Entire chat") })
+                    FilterChip(selected = selectedOnly, onClick = { selectedOnly = true }, label = { Text("Select messages") })
+                }
                 if (selectedOnly) LazyColumn(Modifier.heightIn(max = 200.dp)) {
                     items(messages, key = { it.id }) { message ->
-                        Row(Modifier.fillMaxWidth()) {
-                            Checkbox(checked = message.id in selected, onCheckedChange = { checked -> selected = if (checked) selected + message.id else selected - message.id })
-                            Text("${message.role}: ${message.text}", maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(top = 12.dp))
+                        ExportOption("${message.role}: ${message.text}", message.id in selected, maxLines = 2) { checked ->
+                            selected = if (checked) selected + message.id else selected - message.id
                         }
                     }
                 }
-                Row { FilterChip(selected = format == ExportFormat.MARKDOWN, onClick = { format = ExportFormat.MARKDOWN }, label = { Text("Markdown") }); Spacer(Modifier.width(8.dp)); FilterChip(selected = format == ExportFormat.IMAGE, onClick = { format = ExportFormat.IMAGE }, label = { Text("Image") }) }
-                if (messages.any { it.timestamp != null }) Row { Checkbox(timestamps, { timestamps = it }); Text("Include timestamps", Modifier.padding(top = 12.dp)) }
-                if (messages.any { !it.reasoning.isNullOrBlank() }) Row { Checkbox(reasoning, { reasoning = it }); Text("Include reasoning", Modifier.padding(top = 12.dp)) }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = format == ExportFormat.MARKDOWN, onClick = { format = ExportFormat.MARKDOWN }, label = { Text("Markdown") })
+                    FilterChip(selected = format == ExportFormat.IMAGE, onClick = { format = ExportFormat.IMAGE }, label = { Text("Image") })
+                }
+                if (messages.any { it.timestamp != null }) ExportOption("Include timestamps", timestamps) { timestamps = it }
+                if (messages.any { !it.reasoning.isNullOrBlank() }) ExportOption("Include reasoning", reasoning) { reasoning = it }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {
             Row {
                 TextButton(enabled = !working && (!selectedOnly || selected.isNotEmpty()) && messages.isNotEmpty(), onClick = {
-                    pending = request()
-                    try { if (format == ExportFormat.MARKDOWN) markdownLauncher.launch("chat-export.md") else imageLauncher.launch("chat-export.png") } catch (e: Exception) { pending = null; error = e.message ?: "Could not open the file picker." }
+                    val export = request()
+                    working = true
+                    error = null
+                    scope.launch {
+                        try {
+                            val file = withContext(Dispatchers.IO) {
+                                val bytes = renderExport(export)
+                                File.createTempFile("pending-chat-", ".${export.format.extension}", context.cacheDir).also { it.writeBytes(bytes) }
+                            }
+                            pendingFile = file.name
+                            if (export.format == ExportFormat.MARKDOWN) markdownLauncher.launch("chat-export.md")
+                            else imageLauncher.launch("chat-export.png")
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (e: Exception) {
+                            pendingFile?.let { File(context.cacheDir, it).delete() }
+                            pendingFile = null
+                            error = e.message ?: "Could not open the file picker."
+                        } finally { working = false }
+                    }
                 }) { Text("Save") }
                 TextButton(enabled = !working && (!selectedOnly || selected.isNotEmpty()) && messages.isNotEmpty(), onClick = {
                     val export = request(); working = true; error = null
@@ -131,6 +164,18 @@ fun ChatExportDialog(title: String, messages: List<ExportMessage>, onDismiss: ()
         dismissButton = { TextButton(enabled = !working, onClick = onDismiss) { Text("Cancel") } }
     )
 }
+@Composable
+private fun ExportOption(label: String, checked: Boolean, maxLines: Int = Int.MAX_VALUE, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(value = checked, role = Role.Checkbox, onValueChange = onChange)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Checkbox(checked, onCheckedChange = null)
+        Text(label, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+    }
+}
+
 private fun renderExport(request: ExportRequest): ByteArray {
     require(request.messages.isNotEmpty()) { "Choose at least one message." }
     require(request.title.length.toLong() + request.messages.sumOf { it.text.length.toLong() + (if (request.reasoning) it.reasoning?.length?.toLong() ?: 0 else 0) } <= MAX_CHARS) { "This chat is too large to export. Select fewer messages." }

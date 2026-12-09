@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -36,11 +36,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.relaychat.ChatViewModel
 import com.relaychat.PromptScheduler
@@ -75,20 +79,40 @@ internal fun ScheduledPromptsScreen(
     var autoEnable by rememberSaveable { mutableStateOf(false) }
     var title by rememberSaveable { mutableStateOf("") }
     var prompt by rememberSaveable { mutableStateOf("") }
-    var modelRef by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
+    var modelRef by rememberSaveable { mutableStateOf<List<String>?>(null) }
     var time by rememberSaveable { mutableStateOf(0L) }
     var zone by rememberSaveable { mutableStateOf(ZoneId.systemDefault().id) }
     var cadence by rememberSaveable { mutableStateOf(PromptCadence.ONCE) }
     var picker by rememberSaveable { mutableStateOf(false) }
     var promptsOpen by rememberSaveable { mutableStateOf(false) }
     var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirmDiscard by rememberSaveable { mutableStateOf(false) }
+    var originalDraft by rememberSaveable { mutableStateOf<List<String>?>(null) }
+    var originalTime by rememberSaveable { mutableStateOf(0L) }
+    var originalCadence by rememberSaveable { mutableStateOf(PromptCadence.ONCE) }
     var error by remember { mutableStateOf<String?>(null) }
     var updating by remember { mutableStateOf(false) }
     var notifications by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { notifications = it }
+    var notificationPermissionRequested by rememberSaveable { mutableStateOf(false) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        notifications = NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        notifications = NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
     val editing = schedules.firstOrNull { it.id == formId }
     val selected = modelRef?.let { (provider, id, label) ->
         viewModel.providerSettings.provider(provider)?.let { ChatModel(it, id, label) }
+    }
+    fun draftSnapshot() = arrayListOf(title, prompt).apply {
+        addAll(modelRef.orEmpty())
+    }
+    val timingChanged = time != originalTime || cadence != originalCadence
+    fun closeForm() {
+        formId = null
+        originalDraft = null
+        confirmDiscard = false
+        error = null
     }
     fun startForm(task: ScheduledPrompt?, enable: Boolean = false) {
         val now = System.currentTimeMillis()
@@ -99,9 +123,15 @@ internal fun ScheduledPromptsScreen(
         prompt = task?.prompt.orEmpty()
         modelRef = if (task != null) arrayListOf(task.providerId, task.modelId, task.modelLabel)
         else defaultModel?.takeIf { it.provider in viewModel.configured }?.let { arrayListOf(it.provider.name, it.id, it.label) }
-        time = task?.nextAt?.takeIf { it > now } ?: (now + 3_600_000)
+        time = when {
+            task == null || enable -> now + 3_600_000
+            else -> task.nextAt ?: task.firstAt
+        }
         zone = task?.zone ?: ZoneId.systemDefault().id
         cadence = task?.cadence ?: PromptCadence.ONCE
+        originalDraft = draftSnapshot()
+        originalTime = time
+        originalCadence = cadence
         error = null
     }
     fun change(action: suspend () -> Unit) {
@@ -119,9 +149,13 @@ internal fun ScheduledPromptsScreen(
         }
     }
     val back = {
-        if (picker) picker = false
+        if (updating && formId != null) Unit
+        else if (picker) picker = false
         else if (promptsOpen) promptsOpen = false
-        else if (formId != null) { formId = null; error = null }
+        else if (formId != null) {
+            if (originalDraft != null && (timingChanged || draftSnapshot() != originalDraft)) confirmDiscard = true
+            else closeForm()
+        }
         else onBack()
     }
     BackHandler(formId != null, onBack = back)
@@ -137,58 +171,80 @@ internal fun ScheduledPromptsScreen(
             fun applyDateTime(value: LocalDateTime) { time = value.atZone(current.zone).toInstant().toEpochMilli() }
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(title, { title = it.take(120) }, Modifier.fillMaxWidth(), label = { Text("Title") }, singleLine = true)
+                OutlinedTextField(title, { title = it.take(120) }, Modifier.fillMaxWidth(), enabled = !updating,
+                    label = { Text("Title") }, singleLine = true)
                 OutlinedTextField(prompt, { prompt = it.take(ChatViewModel.MAX_PROMPT_CHARS) }, Modifier.fillMaxWidth(),
-                    label = { Text("Prompt") }, minLines = 4)
+                    enabled = !updating, label = { Text("Prompt") }, minLines = 4)
                 TextButton(onClick = { promptsOpen = true }, enabled = !updating) {
                     Text(if (prompt.isBlank()) "Use saved prompt" else "Replace with saved prompt")
                 }
-                TextButton(onClick = { picker = true }) {
-                    Text(selected?.let { "${it.label} · ${it.provider.label}" } ?: "Choose model")
+                TextButton(onClick = { picker = true }, enabled = !updating) {
+                    Text(selected?.let { "Model: ${it.label} · ${it.provider.label}" } ?: "Choose model")
                 }
-                Text("First run", style = MaterialTheme.typography.titleSmall)
+                if (selected?.provider !in viewModel.configured && modelRef != null) {
+                    Text("Choose a model from a configured provider to save this schedule.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+                Text(if (newSchedule || autoEnable) "First run" else "Scheduled time", style = MaterialTheme.typography.titleSmall)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = {
+                    TextButton(enabled = !updating, onClick = {
                         DatePickerDialog(context, { _, year, month, day ->
                             applyDateTime(current.toLocalTime().atDate(java.time.LocalDate.of(year, month + 1, day)))
                         }, current.year, current.monthValue - 1, current.dayOfMonth).show()
                     }) { Text(current.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))) }
-                    TextButton(onClick = {
+                    TextButton(enabled = !updating, onClick = {
                         TimePickerDialog(context, { _, hour, minute ->
                             applyDateTime(current.toLocalDate().atTime(hour, minute))
                         }, current.hour, current.minute, DateFormat.is24HourFormat(context)).show()
                     }) { Text(current.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT))) }
                 }
-                SettingChoice("Repeat", cadence.label, PromptCadence.entries.map { it.label to it }) { cadence = it }
+                SettingChoice("Repeat", cadence.label, PromptCadence.entries.map { it.label to it }) {
+                    if (!updating) cadence = it
+                }
                 Text("Runs on this device in ${zone.replace('_', ' ')}. Android may delay a run until the device and network are available.",
                     style = MaterialTheme.typography.bodySmall)
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                Button(enabled = !updating && title.isNotBlank() && prompt.isNotBlank() && selected?.provider in viewModel.configured,
-                    onClick = {
+                error?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error) }
+                Button(enabled = !updating && (newSchedule || editing != null) && title.isNotBlank() &&
+                    prompt.isNotBlank() && selected?.provider in viewModel.configured, onClick = {
                         val id = formId ?: return@Button
                         val model = selected ?: return@Button
-                        if (time <= System.currentTimeMillis()) { error = "Choose a time in the future."; return@Button }
-                        change {
-                            scheduler.save(ScheduledPrompt(id, title.trim(), prompt.trim(), model.provider.name,
-                                model.id, model.label, time, zone, cadence, time,
-                                enabled = newSchedule || autoEnable || editing?.enabled == true))
-                            formId = null
+                        val restartTiming = newSchedule || autoEnable || timingChanged
+                        if (restartTiming && time <= System.currentTimeMillis()) {
+                            error = "Choose a time in the future."
+                            return@Button
                         }
-                    }) { Text("Save schedule") }
+                        val draft = ScheduledPrompt(id, title.trim(), prompt.trim(), model.provider.name, model.id,
+                            model.label, if (restartTiming) time else editing?.firstAt ?: time, zone, cadence,
+                            if (restartTiming) time else editing?.nextAt,
+                            enabled = newSchedule || autoEnable || editing?.enabled == true)
+                        change {
+                            scheduler.save(draft)
+                            closeForm()
+                        }
+                    }) { Text(if (updating) "Saving…" else "Save schedule") }
             }
         } else {
-            LazyColumn(Modifier.weight(1f).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (schedules.isEmpty()) item {
+                    Text("Run a prompt once or repeat it on a schedule. Replies appear in your chats.",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 item {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Button(onClick = { startForm(null) }) { Text("New scheduled prompt") }
-                        if (!notifications) TextButton(onClick = {
-                            if (Build.VERSION.SDK_INT >= 33) permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            else context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
-                        }) { Text("Enable notifications") }
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { startForm(null) }, enabled = !updating) { Text("New scheduled prompt") }
+                        if (!notifications) {
+                            val canRequestPermission = Build.VERSION.SDK_INT >= 33 && !notificationPermissionRequested
+                            TextButton(onClick = {
+                                if (canRequestPermission) {
+                                    notificationPermissionRequested = true
+                                    permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                            }) { Text(if (canRequestPermission) "Enable notifications" else "Notification settings") }
+                        }
                     }
-                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    if (schedules.isEmpty()) Text("No scheduled prompts yet.", style = MaterialTheme.typography.bodyMedium)
+                    error?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error) }
                 }
                 items(schedules, key = ScheduledPrompt::id) { task ->
                     val queued = task.runningToken != null || task.queuedRun != null
@@ -222,6 +278,11 @@ internal fun ScheduledPromptsScreen(
             }
         }
     }
+    if (formId != null && confirmDiscard) {
+        AlertDialog(onDismissRequest = { confirmDiscard = false }, title = { Text("Discard schedule changes?") },
+            confirmButton = { TextButton(onClick = { closeForm() }) { Text("Discard") } },
+            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Keep editing") } })
+    }
     if (formId != null && promptsOpen) {
         SavedPromptPicker(
             savedPrompts,
@@ -231,10 +292,13 @@ internal fun ScheduledPromptsScreen(
             useLabel = "Use in schedule"
         )
     }
-    deleteId?.let { id ->
+    schedules.firstOrNull { it.id == deleteId }?.let { schedule ->
         AlertDialog(onDismissRequest = { deleteId = null }, title = { Text("Delete scheduled prompt?") },
-            text = { Text("Saved replies stay in your chats.") },
-            confirmButton = { TextButton(onClick = { deleteId = null; change { scheduler.delete(id) } }) { Text("Delete") } },
+            text = { Text("Delete “${schedule.title}” and cancel its future runs? Saved replies stay in your chats.") },
+            confirmButton = {
+                TextButton(enabled = !updating && schedule.runningToken == null,
+                    onClick = { deleteId = null; change { scheduler.delete(schedule.id) } }) { Text("Delete") }
+            },
             dismissButton = { TextButton(onClick = { deleteId = null }) { Text("Cancel") } })
     }
 }

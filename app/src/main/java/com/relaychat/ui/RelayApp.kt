@@ -21,6 +21,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerState
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.PlainTooltip
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
@@ -406,19 +411,21 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                     notices = { if (!drawerVisible) SnackbarHost(snackbars, Modifier.padding(horizontal = 12.dp)) }
                 )
             }
-            Screen.SETTINGS -> SettingsScreen(
-                onBack = closePage,
-                onProviders = openKeys,
-                onModels = { screen = Screen.MODELS },
-                onWebSearch = openWebSearch,
-                onSavedPrompts = openSavedPrompts,
-                onAppearance = { screen = Screen.APPEARANCE },
-                onAssistants = openAssistants,
-                onSpeech = { screen = Screen.SPEECH },
-                onBackup = { screen = Screen.BACKUP },
-                onRequestActivity = { usageSpendLaunch = 0; screen = Screen.REQUEST_ACTIVITY },
-                onActiveTasks = { screen = Screen.ACTIVE_TASKS }
-            )
+            Screen.SETTINGS -> pageState.SaveableStateProvider(Screen.SETTINGS.name) {
+                SettingsScreen(
+                    onBack = closePage,
+                    onProviders = openKeys,
+                    onModels = { screen = Screen.MODELS },
+                    onWebSearch = openWebSearch,
+                    onSavedPrompts = openSavedPrompts,
+                    onAppearance = { screen = Screen.APPEARANCE },
+                    onAssistants = openAssistants,
+                    onSpeech = { screen = Screen.SPEECH },
+                    onBackup = { screen = Screen.BACKUP },
+                    onRequestActivity = { usageSpendLaunch = 0; screen = Screen.REQUEST_ACTIVITY },
+                    onActiveTasks = { screen = Screen.ACTIVE_TASKS }
+                )
+            }
             Screen.API_KEYS -> pageState.SaveableStateProvider(Screen.API_KEYS.name) {
                 ProviderSettingsScreen(viewModel, closePage, onBrowseModels = { provider ->
                     pageState.removeState(Screen.PROVIDER_MODELS.name)
@@ -635,6 +642,7 @@ fun PageHeader(title: String, onBack: () -> Unit, trailing: @Composable () -> Un
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GlyphButton(
     shape: GlyphShape,
@@ -644,8 +652,15 @@ fun GlyphButton(
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     iconSize: Dp = 20.dp
 ) {
-    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.defaultMinSize(48.dp, 48.dp)) {
-        Glyph(shape, if (enabled) tint else tint.copy(alpha = 0.38f), iconSize, label)
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = { PlainTooltip { Text(label) } },
+        state = rememberTooltipState(),
+        enableUserInput = enabled
+    ) {
+        IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.defaultMinSize(48.dp, 48.dp)) {
+            Glyph(shape, if (enabled) tint else tint.copy(alpha = 0.38f), iconSize, label)
+        }
     }
 }
 

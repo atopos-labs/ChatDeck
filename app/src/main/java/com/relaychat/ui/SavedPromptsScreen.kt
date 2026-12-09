@@ -4,6 +4,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -25,9 +27,16 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.relaychat.ChatViewModel
@@ -41,20 +50,28 @@ internal fun SavedPromptsScreen(prompts: List<SavedPrompt>, viewModel: ChatViewM
     val matching = remember(prompts, query) { prompts.filter { it.matches(query) } }
     Column(Modifier.fillMaxSize()) {
         PageHeader("Saved prompts", onBack) {
-            GlyphButton(GlyphShape.PLUS, "New saved prompt", { editorId = "" }, enabled = viewModel.ready)
+            if (prompts.isNotEmpty()) {
+                GlyphButton(GlyphShape.PLUS, "New saved prompt", { editorId = "" }, enabled = viewModel.ready)
+            }
         }
         if (prompts.isNotEmpty()) {
             LibrarySearch(query, "Search prompts", { query = it }, Modifier.padding(horizontal = 18.dp, vertical = 8.dp))
         }
         LazyColumn(contentPadding = PaddingValues(vertical = 12.dp)) {
             if (prompts.isEmpty()) item {
-                Text("Save a prompt to reuse it from the composer.", Modifier.padding(18.dp))
+                Column(
+                    Modifier.fillMaxWidth().padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text("Save a prompt to reuse it from the composer.")
+                    Button(onClick = { editorId = "" }, enabled = viewModel.ready) { Text("New saved prompt") }
+                }
             }
             if (prompts.isNotEmpty() && matching.isEmpty()) item {
                 Text("No matching prompts.", Modifier.padding(18.dp))
             }
             items(matching, key = { it.id }) { prompt ->
-                PromptRow(prompt) { editorId = prompt.id }
+                PromptRow(prompt, "Edit prompt") { editorId = prompt.id }
             }
         }
     }
@@ -73,12 +90,13 @@ internal fun SavedPromptPicker(
     onManage: () -> Unit,
     onDismiss: () -> Unit,
     useLabel: String,
-    maxLength: Int = ChatViewModel.MAX_PROMPT_CHARS
+    maxLength: Int = ChatViewModel.MAX_PROMPT_CHARS,
+    privateChat: Boolean = false
 ) {
-    var query by rememberSaveable { mutableStateOf("") }
-    var filling by remember { mutableStateOf<SavedPrompt?>(null) }
-    filling?.let { prompt ->
-        FillPromptTemplate(prompt, useLabel, maxLength, onUse, onBack = { filling = null })
+    var query by if (privateChat) remember { mutableStateOf("") } else rememberSaveable { mutableStateOf("") }
+    var fillingId by if (privateChat) remember { mutableStateOf<String?>(null) } else rememberSaveable { mutableStateOf<String?>(null) }
+    prompts.firstOrNull { it.id == fillingId }?.let { prompt ->
+        FillPromptTemplate(prompt, useLabel, maxLength, privateChat, onUse, onBack = { fillingId = null })
         return
     }
     val matching = remember(prompts, query) { prompts.filter { it.matches(query) } }
@@ -94,9 +112,15 @@ internal fun SavedPromptPicker(
                     if (matching.isEmpty()) Text("No matching prompts.")
                     LazyColumn(Modifier.weight(1f, fill = false)) {
                         items(matching, key = { it.id }) { prompt ->
-                            PromptRow(prompt) {
-                                if (PromptTemplate(prompt.text).variables.isEmpty()) onUse(prompt.text)
-                                else filling = prompt
+                            val hasVariables = remember(prompt.text) { PromptTemplate(prompt.text).variables.isNotEmpty() }
+                            val fits = hasVariables || prompt.text.length <= maxLength
+                            PromptRow(
+                                prompt,
+                                if (hasVariables) "Fill template" else useLabel,
+                                enabled = fits,
+                                status = if (fits) null else "Exceeds the available prompt length"
+                            ) {
+                                if (hasVariables) fillingId = prompt.id else onUse(prompt.text)
                             }
                         }
                     }
@@ -108,16 +132,30 @@ internal fun SavedPromptPicker(
     )
 }
 
+private val promptValuesSaver = mapSaver<SnapshotStateMap<String, String>>(
+    save = { it.toMap() },
+    restore = { saved ->
+        mutableStateMapOf<String, String>().apply {
+            saved.forEach { (key, value) -> if (value is String) put(key, value) }
+        }
+    }
+)
+
 @Composable
 private fun FillPromptTemplate(
     prompt: SavedPrompt,
     useLabel: String,
     maxLength: Int,
+    privateChat: Boolean,
     onUse: (String) -> Unit,
     onBack: () -> Unit
 ) {
     val template = remember(prompt.text) { PromptTemplate(prompt.text) }
-    val values = remember(prompt.id) { mutableStateMapOf<String, String>() }
+    val values = if (privateChat) {
+        remember(prompt.id) { mutableStateMapOf<String, String>() }
+    } else {
+        rememberSaveable(prompt.id, saver = promptValuesSaver) { mutableStateMapOf<String, String>() }
+    }
     val preview = template.preview(values, maxLength)
     val complete = template.variables.all { !values[it].isNullOrBlank() }
     AlertDialog(
@@ -128,7 +166,10 @@ private fun FillPromptTemplate(
                 items(template.variables, key = { it }) { name ->
                     OutlinedTextField(
                         value = values[name].orEmpty(),
-                        onValueChange = { if (it.length <= ChatViewModel.MAX_PROMPT_CHARS) values[name] = it },
+                        onValueChange = { value ->
+                            val otherLength = values.entries.sumOf { (key, text) -> if (key == name) 0 else text.length }
+                            if (otherLength + value.length <= ChatViewModel.MAX_PROMPT_CHARS) values[name] = value
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         maxLines = 4
@@ -154,6 +195,7 @@ private fun SavedPrompt.matches(query: String): Boolean =
 @Composable
 internal fun LibrarySearch(query: String, label: String, onQueryChange: (String) -> Unit, modifier: Modifier = Modifier) {
     val tint = MaterialTheme.colorScheme.onSurfaceVariant
+    val focus = LocalFocusManager.current
     OutlinedTextField(
         value = query,
         onValueChange = { onQueryChange(it.take(120)) },
@@ -161,16 +203,29 @@ internal fun LibrarySearch(query: String, label: String, onQueryChange: (String)
         label = { Text(label) },
         singleLine = true,
         leadingIcon = { Glyph(GlyphShape.SEARCH, tint, 18.dp) },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
         trailingIcon = if (query.isNotEmpty()) ({ GlyphButton(GlyphShape.CLOSE, "Clear search", { onQueryChange("") }) }) else null
     )
 }
 
 @Composable
-private fun PromptRow(prompt: SavedPrompt, onClick: () -> Unit) {
+private fun PromptRow(
+    prompt: SavedPrompt,
+    actionLabel: String,
+    enabled: Boolean = true,
+    status: String? = null,
+    onClick: () -> Unit
+) {
     ListItem(
-        headlineContent = { Text(prompt.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        supportingContent = { Text(prompt.text, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-        modifier = Modifier.clickable(onClick = onClick)
+        headlineContent = { Text(prompt.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        supportingContent = {
+            Column {
+                Text(prompt.text, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (status != null) Text(status, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        modifier = Modifier.clickable(enabled = enabled, onClickLabel = actionLabel, onClick = onClick)
     )
 }
 
@@ -179,8 +234,21 @@ private fun PromptEditor(prompt: SavedPrompt?, viewModel: ChatViewModel, onClose
     var title by rememberSaveable { mutableStateOf(prompt?.title.orEmpty()) }
     var text by rememberSaveable { mutableStateOf(prompt?.text.orEmpty()) }
     var saving by remember { mutableStateOf(false) }
-    var confirmingDelete by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var confirmingDelete by rememberSaveable { mutableStateOf(false) }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    val changed = title != prompt?.title.orEmpty() || text != prompt?.text.orEmpty()
+    val canSave = changed && title.isNotBlank() && text.isNotBlank()
+    val submit: () -> Unit = {
+        saving = true
+        error = null
+        viewModel.editSavedPrompt(prompt?.id, title, text, onClose) { saving = false; error = it }
+    }
+    var confirmingExit by rememberSaveable { mutableStateOf(false) }
+    val requestExit: () -> Unit = {
+        if (!saving) {
+            if (changed) confirmingExit = true else onClose()
+        }
+    }
     if (confirmingDelete && prompt != null) {
         AlertDialog(
             onDismissRequest = { confirmingDelete = false },
@@ -193,7 +261,7 @@ private fun PromptEditor(prompt: SavedPrompt?, viewModel: ChatViewModel, onClose
         )
     } else {
         AlertDialog(
-            onDismissRequest = { if (!saving) onClose() },
+            onDismissRequest = requestExit,
             title = { Text(if (prompt == null) "New saved prompt" else "Edit saved prompt") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -207,19 +275,26 @@ private fun PromptEditor(prompt: SavedPrompt?, viewModel: ChatViewModel, onClose
                             Text("Delete prompt", color = MaterialTheme.colorScheme.error)
                         }
                     }
-                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    error?.let {
+                        Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
+                    }
                 }
             },
             confirmButton = {
                 Button(
-                    onClick = {
-                        saving = true
-                        viewModel.editSavedPrompt(prompt?.id, title, text, onClose) { saving = false; error = it }
-                    },
-                    enabled = !saving && title.isNotBlank() && text.isNotBlank()
+                    onClick = submit,
+                    enabled = !saving && canSave
                 ) { Text(if (saving) "Saving…" else "Save") }
             },
-            dismissButton = { TextButton(onClick = onClose, enabled = !saving) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = requestExit, enabled = !saving) { Text("Cancel") } }
+        )
+    }
+    if (confirmingExit) {
+        UnsavedChangesDialog(
+            message = "Save your changes to this prompt before leaving?",
+            onKeepEditing = { confirmingExit = false },
+            onDiscard = { confirmingExit = false; onClose() },
+            onSave = if (canSave) ({ confirmingExit = false; submit() }) else null
         )
     }
 }

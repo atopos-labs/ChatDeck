@@ -44,6 +44,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -168,7 +171,8 @@ fun RequestActivityScreen(
                     }
                 }
                 exporter.message?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -209,9 +213,14 @@ fun RequestActivityScreen(
             } else if (filtered.isEmpty()) {
                 item("empty") {
                     UsagePanel {
-                        Text("No requests in this range", style = MaterialTheme.typography.titleMedium)
+                        val filteredByModelOrSource = model != null || source != null
+                        Text(when {
+                            entries.isEmpty() -> "No requests recorded yet"
+                            filteredByModelOrSource -> "No matching requests"
+                            else -> "No requests in this range"
+                        }, style = MaterialTheme.typography.titleMedium)
                         Text(if (entries.isEmpty()) "Requests appear here after you send a message or test a provider."
-                            else "Choose another range or reset filters.",
+                            else "Choose another date range or adjust the filters.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -314,8 +323,8 @@ private fun RequestLogRow(entry: RequestActivity, zone: ZoneId, providerLabel: S
         if (entry.status == RequestStatus.ERROR) {
             Text(entry.failure?.label ?: "Reason unavailable", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         }
-        val input = entry.inputTokens?.let(::usageNumber) ?: "—"
-        val output = entry.outputTokens?.let(::usageNumber) ?: "—"
+        val input = entry.inputTokens?.let(::usageNumber) ?: "unavailable"
+        val output = entry.outputTokens?.let(::usageNumber) ?: "unavailable"
         val elapsed = if (entry.elapsedMs < 1000) "${entry.elapsedMs} ms"
         else String.format(Locale.getDefault(), "%.1f s", entry.elapsedMs / 1000.0)
         Text("Input $input · Output $output · $elapsed", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)

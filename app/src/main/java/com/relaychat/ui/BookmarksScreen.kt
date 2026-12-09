@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -17,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.relaychat.data.BookmarkedMessage
@@ -44,7 +46,10 @@ internal fun BookmarksScreen(
                 Text("Bookmark a message from its actions menu to find it here.", Modifier.padding(18.dp))
             }
             if (bookmarks.isNotEmpty() && matching.isEmpty()) item {
-                Text("No matching bookmarks.", Modifier.padding(18.dp))
+                Column(Modifier.padding(horizontal = 18.dp)) {
+                    Text("No matching bookmarks.", style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = { query = "" }) { Text("Clear search") }
+                }
             }
             items(matching, key = { it.messageId }) { bookmark ->
                 ListItem(
@@ -56,7 +61,7 @@ internal fun BookmarksScreen(
                     trailingContent = {
                         GlyphButton(GlyphShape.BOOKMARK, "Remove bookmark", { onRemove(bookmark) }, enabled = canRemove)
                     },
-                    modifier = Modifier.clickable { onOpen(bookmark) }
+                    modifier = Modifier.clickable(role = Role.Button, onClickLabel = "Open bookmarked message") { onOpen(bookmark) }
                 )
             }
         }

@@ -1,8 +1,9 @@
 package com.relaychat.ui
 
 import android.Manifest
-import android.content.pm.PackageManager
+import android.content.Intent
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -24,10 +25,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 
 /** The caller supplies the live request state and cancellation action. */
 @Composable
@@ -47,9 +52,15 @@ fun ActiveTasksPanel(
 ) {
     val context = LocalContext.current
     var notificationsAllowed by remember(context) {
-        mutableStateOf(Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+        mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled())
     }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { notificationsAllowed = it }
+    var notificationPermissionRequested by rememberSaveable { mutableStateOf(false) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        notificationsAllowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        notificationsAllowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
     Column(Modifier.fillMaxSize()) {
         PageHeader("Active tasks", onBack)
         Column(
@@ -66,8 +77,15 @@ fun ActiveTasksPanel(
                 Text("No active tasks", style = MaterialTheme.typography.titleMedium)
                 Text("Replies, title updates, and chat compaction appear here while they’re running.", style = MaterialTheme.typography.bodySmall)
             }
-            if (!notificationsAllowed && Build.VERSION.SDK_INT >= 33) {
-                TextButton(onClick = { permission.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Enable reply notifications") }
+            if (!notificationsAllowed) {
+                val canRequestPermission = Build.VERSION.SDK_INT >= 33 && !notificationPermissionRequested
+                TextButton(onClick = {
+                    if (canRequestPermission) {
+                        notificationPermissionRequested = true
+                        permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                }) { Text(if (canRequestPermission) "Enable reply notifications" else "Notification settings") }
             }
         }
     }

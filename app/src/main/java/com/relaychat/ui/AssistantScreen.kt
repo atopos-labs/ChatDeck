@@ -2,6 +2,7 @@ package com.relaychat.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -37,6 +39,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,6 +62,9 @@ internal fun AssistantsScreen(
     onProviders: () -> Unit
 ) {
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val term = query.trim()
+    val matching = assistants.filter { it.name.contains(term, true) || it.modelLabel.contains(term, true) }
     val editing = assistants.firstOrNull { it.id == editingId }
     if (editingId == "" || editing != null) {
         AssistantEditor(viewModel, editing, onBack = { editingId = null }, onProviders = onProviders)
@@ -63,28 +72,40 @@ internal fun AssistantsScreen(
     }
     Column(Modifier.fillMaxSize()) {
         PageHeader("Assistants", onBack) {
-            TextButton(onClick = { editingId = "" }, enabled = viewModel.ready && !viewModel.busy) {
-                ActionLabel(GlyphShape.PLUS, "New assistant")
+            if (assistants.isNotEmpty()) {
+                GlyphButton(GlyphShape.PLUS, "New assistant", { editingId = "" }, enabled = viewModel.ready && !viewModel.busy)
             }
         }
-        LazyColumn(contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (assistants.isNotEmpty()) {
+            LibrarySearch(query, "Search assistants", { query = it }, Modifier.padding(horizontal = 18.dp, vertical = 8.dp))
+        }
+        LazyColumn(contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp)) {
             if (assistants.isEmpty()) item {
-                Text("Create an assistant to reuse its model, instructions, and settings in new chats.")
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Create an assistant to reuse its model, instructions, and settings in new chats.")
+                    Button(onClick = { editingId = "" }, enabled = viewModel.ready && !viewModel.busy) { Text("New assistant") }
+                }
+            } else if (matching.isEmpty()) item {
+                Text("No matching assistants.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            items(assistants, key = { it.id }) { profile ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    AssistantMark(profile)
+            items(matching, key = { it.id }) { profile ->
+                Row(
+                    Modifier.fillMaxWidth().clickable(enabled = !viewModel.busy, onClickLabel = "Edit assistant") {
+                        editingId = profile.id
+                    }.heightIn(min = 56.dp).padding(vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(Modifier.clearAndSetSemantics {}) { AssistantMark(profile) }
                     Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                         Text(profile.name, style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            if (profile.archived) "Archived" else profile.modelLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Text(profile.modelLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (profile.archived) {
+                            Text("Archived", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
-                    TextButton(onClick = { editingId = profile.id }, enabled = !viewModel.busy) { Text("Edit") }
+                    Glyph(GlyphShape.RIGHT, MaterialTheme.colorScheme.onSurfaceVariant, 16.dp)
                 }
-                HorizontalDivider(Modifier.padding(top = 8.dp))
+                HorizontalDivider()
             }
         }
     }
@@ -151,8 +172,21 @@ private fun AssistantEditor(
             verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
             OutlinedTextField(name, { name = it.take(80) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Name") })
-            TextButton(onClick = { choosingModel = true }) {
-                Text(selected?.let { "${it.label} · ${it.provider.label}" } ?: "Choose model")
+            OutlinedButton(
+                onClick = { choosingModel = true },
+                enabled = !saving,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Model", style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        selected?.let { "${it.label} · ${it.provider.label}" }
+                            ?: modelLabel?.let { "$it · Provider unavailable" }
+                            ?: "Choose a model",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+                Glyph(GlyphShape.RIGHT, MaterialTheme.colorScheme.onSurfaceVariant, 16.dp)
             }
             OutlinedTextField(avatar, { avatar = it.take(16) }, Modifier.fillMaxWidth(), singleLine = true,
                 label = { Text("Avatar emoji or initials") })
@@ -164,7 +198,9 @@ private fun AssistantEditor(
             }
             HorizontalDivider()
             GenerationFields(generation)
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            error?.let {
+                Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
+            }
         }
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),

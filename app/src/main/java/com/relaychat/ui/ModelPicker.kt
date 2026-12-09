@@ -53,7 +53,10 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -322,12 +325,7 @@ fun ModelPicker(
         ) {
             if (allFavorites) {
                 item("favorites-search") {
-                    OutlinedTextField(
-                        allFavoritesSearch, { allFavoritesSearch = it.take(100) }, Modifier.fillMaxWidth(),
-                        label = { Text("Search favorites") }, singleLine = true,
-                        leadingIcon = { Glyph(GlyphShape.SEARCH, colors.onSurfaceVariant, 18.dp) },
-                        shape = RoundedCornerShape(11.dp)
-                    )
+                    LibrarySearch(allFavoritesSearch, "Search favorites", { allFavoritesSearch = it.take(100) })
                 }
                 item("favorites-filters") {
                     ModelFilterChips(allFavoritesFilters, lowestPrice, { lowestPrice = it }, showFavorites = false) {
@@ -343,8 +341,8 @@ fun ModelPicker(
                             allFavoritesSearch.isNotBlank() -> "No favorites match your search."
                             else -> "No favorites support these attachments."
                         },
-                        canClear = allFavoritesFilters != 0,
-                        onClear = { allFavoritesFilters = 0 }
+                        canClear = allFavoritesFilters != 0 || allFavoritesSearch.isNotBlank(),
+                        onClear = { allFavoritesFilters = 0; allFavoritesSearch = "" }
                     )
                 }
                 return@LazyColumn
@@ -388,12 +386,7 @@ fun ModelPicker(
                     }
                     item("search") {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(
-                                value = search, onValueChange = { search = it.take(100) }, modifier = Modifier.weight(1f),
-                                singleLine = true, label = { Text("Search models") },
-                                leadingIcon = { Glyph(GlyphShape.SEARCH, colors.onSurfaceVariant, 18.dp) },
-                                shape = RoundedCornerShape(11.dp)
-                            )
+                            LibrarySearch(search, "Search models", { search = it.take(100) }, Modifier.weight(1f))
                             GlyphButton(GlyphShape.RETRY, "Refresh models", { refresh() }, enabled = !loading)
                         }
                     }
@@ -402,14 +395,14 @@ fun ModelPicker(
                     }
                     if (favoriteIds.isNotEmpty()) item("favorites") {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            if (!lowestPrice) Text("Favorites", style = MaterialTheme.typography.titleMedium)
+                            if (!lowestPrice) Text("Favorites", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
                             else Spacer(Modifier.weight(1f))
                             TextButton(onClick = { manageFavorites = true }, enabled = !savingFavorites) { Text("Manage favorites") }
                         }
                     }
                     if (!lowestPrice) items(sections.favorites, key = { "model:" + it.id }) { renderModel(it) }
                     if (!lowestPrice && sections.recent.isNotEmpty()) {
-                        item("recent") { Text("Recent models", style = MaterialTheme.typography.titleMedium) }
+                        item("recent") { Text("Recent models", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium) }
                         items(sections.recent, key = { "model:" + it.id }) { renderModel(it) }
                     }
                     if (loading) {
@@ -423,7 +416,7 @@ fun ModelPicker(
                     } else if (modelError != null) {
                         item("error") {
                             Column {
-                                Text(modelError, color = colors.error, style = MaterialTheme.typography.bodyMedium)
+                                Text(modelError, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = colors.error, style = MaterialTheme.typography.bodyMedium)
                                 TextButton(onClick = { refresh() }) { Text("Reload models") }
                             }
                         }
@@ -438,8 +431,8 @@ fun ModelPicker(
                                     requiredInputs.isNotEmpty() -> "No compatible models listed. Try another provider."
                                     else -> "No models are listed for this key."
                                 },
-                                canClear = modelFilters != 0,
-                                onClear = { modelFilters = 0 }
+                                canClear = modelFilters != 0 || query.isNotEmpty(),
+                                onClear = { modelFilters = 0; search = "" }
                             )
                         }
                     }
@@ -585,7 +578,7 @@ private fun ModelFilterChips(
 private fun ModelFilterEmptyState(message: String, canClear: Boolean, onClear: () -> Unit) {
     Column {
         Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (canClear) TextButton(onClick = onClear) { Text("Clear filters") }
+        if (canClear) TextButton(onClick = onClear) { Text("Clear search and filters") }
     }
 }
 

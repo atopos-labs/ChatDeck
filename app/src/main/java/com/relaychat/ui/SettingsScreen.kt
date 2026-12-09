@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,8 +55,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -89,14 +93,15 @@ internal fun SettingsForm(
 ) {
     val leave = rememberSettingsExit(changed, saving, onBack, onSave)
     BackHandler(changed || saving, onBack = leave)
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         PageHeader(title, onBack = leave) {
             TextButton(onClick = onSave, enabled = changed && !saving) {
                 Text(if (saving) "Saving…" else "Save")
             }
         }
         Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
+            Modifier.weight(1f).widthIn(max = 640.dp).fillMaxWidth()
+                .verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
             content = content
         )
@@ -163,13 +168,13 @@ fun SettingsScreen(
     onRequestActivity: () -> Unit,
     onActiveTasks: () -> Unit
 ) {
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         PageHeader("Settings", onBack)
-        LazyColumn(contentPadding = PaddingValues(vertical = 12.dp)) {
+        LazyColumn(Modifier.widthIn(max = 720.dp).fillMaxWidth(), contentPadding = PaddingValues(vertical = 12.dp)) {
             item { SettingsHeading("Chat") }
             item { SettingsRow(GlyphShape.APPEARANCE, "Appearance", "Theme, fonts, and text size", onAppearance) }
             item { SettingsRow(GlyphShape.DECK, "Assistants", "Profiles and reply defaults", onAssistants) }
-            item { SettingsRow(GlyphShape.CHAT, "Saved prompts", "Reusable text for the composer", onSavedPrompts) }
+            item { SettingsRow(GlyphShape.PROMPT, "Saved prompts", "Reusable text for the composer", onSavedPrompts) }
             item { SettingsRow(GlyphShape.SPEECH, "Speech", "Voice, playback speed, and autoplay", onSpeech) }
             item { SettingsHeading("Connections") }
             item { SettingsRow(GlyphShape.KEY, "Providers", "API keys and custom endpoints", onProviders) }
@@ -181,6 +186,21 @@ fun SettingsScreen(
             item { SettingsRow(GlyphShape.RETRY, "Active tasks", "Progress for running requests", onActiveTasks) }
         }
     }
+}
+
+@Composable
+internal fun SettingsSectionTitle(title: String) {
+    Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+}
+
+@Composable
+internal fun SettingsStatus(message: String, isError: Boolean = false) {
+    Text(
+        message,
+        Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodySmall
+    )
 }
 
 @Composable
@@ -201,7 +221,7 @@ private fun SettingsRow(glyph: GlyphShape, label: String, summary: String, onCli
         supportingContent = { Text(summary, style = MaterialTheme.typography.bodySmall) },
         leadingContent = { Glyph(glyph, colors.primary) },
         trailingContent = { Glyph(GlyphShape.RIGHT, colors.onSurfaceVariant, 16.dp) },
-        modifier = Modifier.clickable(onClick = onClick),
+        modifier = Modifier.clickable(role = Role.Button, onClick = onClick),
         colors = ListItemDefaults.colors(containerColor = colors.background)
     )
 }
@@ -212,8 +232,8 @@ fun ProviderSettingsScreen(viewModel: ChatViewModel, onBack: () -> Unit, onBrows
     var editor by rememberSaveable { mutableStateOf<Provider?>(null) }
     var removal by rememberSaveable { mutableStateOf<Provider?>(null) }
     var requestOptions by rememberSaveable { mutableStateOf<Provider?>(null) }
-    var addingCustom by remember { mutableStateOf(false) }
-    var customEditor by remember { mutableStateOf<String?>(null) }
+    var addingCustom by rememberSaveable { mutableStateOf(false) }
+    var customEditor by rememberSaveable { mutableStateOf<String?>(null) }
     var providerSearch by rememberSaveable { mutableStateOf("") }
     val matches = remember(providerSearch) {
         keyProviders.filter { it.label.contains(providerSearch.trim(), ignoreCase = true) }
@@ -227,20 +247,22 @@ fun ProviderSettingsScreen(viewModel: ChatViewModel, onBack: () -> Unit, onBrows
         editor = it
     }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         PageHeader("Providers", onBack)
         LazyColumn(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).widthIn(max = 720.dp).fillMaxWidth(),
             contentPadding = PaddingValues(18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item("search") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Add an API key to get live replies from a provider.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.onSurfaceVariant
-                    )
+                    if (viewModel.configured.isEmpty()) {
+                        Text(
+                            "Add an API key to get live replies from a provider.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSurfaceVariant
+                        )
+                    }
                     OutlinedTextField(
                         providerSearch, { providerSearch = it.take(80) },
                         Modifier.fillMaxWidth(),
@@ -259,9 +281,14 @@ fun ProviderSettingsScreen(viewModel: ChatViewModel, onBack: () -> Unit, onBrows
                     )
                 }
             }
+            if (saved.isNotEmpty()) {
+                item("saved") {
+                    ProviderKeyGroup("Your providers", saved, viewModel, editKey, { removal = it }, { requestOptions = it }, onBrowseModels)
+                }
+            }
             item("custom") {
                 Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Text("Custom providers", style = MaterialTheme.typography.titleMedium)
+                    SettingsSectionTitle("Custom providers")
                     customMatches.forEach { provider ->
                         ProviderRow(provider, if (provider.enabled) provider.baseUrl else "Disabled") {
                             BrowseProviderModels(provider, onBrowseModels)
@@ -273,18 +300,15 @@ fun ProviderSettingsScreen(viewModel: ChatViewModel, onBack: () -> Unit, onBrows
                     }
                 }
             }
-            if (saved.isNotEmpty()) {
-                item("saved") {
-                    ProviderKeyGroup("Your providers", saved, viewModel, editKey, { removal = it }, { requestOptions = it }, onBrowseModels)
-                }
-            }
             if (more.isNotEmpty()) {
                 item("more") {
                     ProviderKeyGroup("More providers", more, viewModel, editKey, { removal = it }, { requestOptions = it }, onBrowseModels)
                 }
             }
             if (matches.isEmpty() && customMatches.isEmpty()) {
-                item("empty") { Text("No matching providers.", color = colors.onSurfaceVariant) }
+                item("empty") {
+                    SettingsStatus("No providers match your search.")
+                }
             }
         }
     }
@@ -304,7 +328,7 @@ fun ProviderSettingsScreen(viewModel: ChatViewModel, onBack: () -> Unit, onBrows
             text = { Text("Add a key again to send new messages to this provider.") },
             confirmButton = {
                 TextButton(onClick = { viewModel.removeKey(provider); removal = null }) {
-                    Text("Save removal", color = colors.error)
+                    Text("Remove key", color = colors.error)
                 }
             },
             dismissButton = { TextButton(onClick = { removal = null }) { Text("Cancel") } }
@@ -324,7 +348,7 @@ private fun ProviderKeyGroup(
 ) {
     val colors = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Text(title, style = MaterialTheme.typography.titleMedium)
+        SettingsSectionTitle(title)
         Surface(
             color = colors.surface,
             border = BorderStroke(1.dp, colors.outline),
@@ -367,10 +391,17 @@ private fun ProviderKeyRow(
         BrowseProviderModels(provider, onBrowseModels, enabled = !editing)
         when {
             editing -> {
-                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                Spacer(Modifier.width(12.dp))
+                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(
+                        Modifier.size(20.dp).semantics { contentDescription = "Connecting to ${provider.label}" },
+                        strokeWidth = 2.dp
+                    )
+                }
             }
-            !connected -> TextButton(onClick = onEdit, modifier = Modifier.heightIn(min = 48.dp)) { Text("Add key") }
+            !connected -> TextButton(
+                onClick = onEdit,
+                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Add ${provider.label} key" }
+            ) { Text("Add key") }
             else -> {
                 Box {
                     GlyphButton(GlyphShape.MORE, "Manage ${provider.label} key", { menu = true })
@@ -394,6 +425,7 @@ private fun ProviderKeyRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProviderRow(
     provider: ProviderProfile,
@@ -402,11 +434,11 @@ private fun ProviderRow(
     actions: @Composable () -> Unit
 ) {
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        val compact = maxWidth / LocalDensity.current.fontScale < 270.dp
+        val compact = maxWidth / LocalDensity.current.fontScale < 320.dp
         if (compact) {
             Column(Modifier.padding(top = 8.dp)) {
                 ProviderIdentity(provider, status, Modifier.fillMaxWidth())
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     actions()
                 }
             }
@@ -502,9 +534,7 @@ private fun KeyDialog(
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
                 )
-                viewModel.keyError?.let {
-                    Text(it, color = colors.error, style = MaterialTheme.typography.bodySmall)
-                }
+                viewModel.keyError?.let { SettingsStatus(it, isError = true) }
                 key(input) {
                     ConnectionTest(enabled = !saving && !loading && (replacing || input.isNotBlank())) {
                         viewModel.providerSettings.testBuiltIn(provider, input)

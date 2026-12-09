@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
@@ -92,6 +94,7 @@ internal fun UsageSpendSummary(
         if (!refresh.running && refresh.failed.isNotEmpty()) {
             val names = refresh.failed.joinToString { it.label }
             Text("Couldn’t update $names. Using saved prices where available.", style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = onRefresh) { Text("Retry price lookup") }
         }
         SpendCoverage(estimate)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -267,7 +270,7 @@ private fun ModelRatesEditor(
         onDismissRequest = onDismiss,
         title = { Text("Override model price") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(label)
                 Text("USD per million tokens. Enter 0 for a free rate.")
                 SpendField("Input tokens", input, { input = it })
@@ -294,7 +297,7 @@ private fun BudgetEditor(existing: BigDecimal?, onDismiss: () -> Unit, onSave: (
         onDismissRequest = onDismiss,
         title = { Text("Daily budget alert") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Get one alert per day when estimated spend reaches this amount. Requests continue normally.")
                 SpendField("Daily budget (USD)", amount, { amount = it }, isBudget = true)
                 if (existing != null) TextButton(onClick = { onSave(null) }) { Text("Turn off") }

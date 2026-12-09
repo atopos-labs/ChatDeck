@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -49,6 +50,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -70,7 +74,8 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onBack: () -> Unit) {
     val studio = viewModel.imageStudio
-    val history by studio.history.collectAsStateWithLifecycle(initialValue = emptyList())
+    val loadedHistory by studio.history.collectAsStateWithLifecycle(initialValue = null)
+    val history = loadedHistory.orEmpty()
     val models = studio.models(viewModel.configured, viewModel.models)
     val scope = rememberCoroutineScope()
     var prompt by rememberSaveable { mutableStateOf("") }
@@ -81,10 +86,13 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
     var inHistory by rememberSaveable { mutableStateOf(false) }
     var modelPicker by rememberSaveable { mutableStateOf(false) }
     var previewId by rememberSaveable { mutableStateOf<String?>(null) }
+    var reuseEdits by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var selectionMode by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
-    var deleting by remember { mutableStateOf(emptyList<ImageCreation>()) }
+    var deleteIds by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    var deleting by remember { mutableStateOf(false) }
     var pendingExport by rememberSaveable { mutableStateOf<String?>(null) }
+    var exportDestination by rememberSaveable { mutableStateOf<String?>(null) }
     var actionNotice by remember { mutableStateOf<String?>(null) }
     val target = models.firstOrNull { it.key == modelKey } ?: models.firstOrNull()
     val configured = viewModel.configured
@@ -94,6 +102,7 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
     LaunchedEffect(studio.created?.id) {
         studio.created?.let { image ->
             inHistory = true
+            reuseEdits = null
             previewId = image.id
             studio.acknowledgeImage()
         }
@@ -104,17 +113,29 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
         if (combined.size > MAX_IMAGE_REFERENCES) actionNotice = "Add up to $MAX_IMAGE_REFERENCES reference images."
     }
     val document = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val image = history.firstOrNull { it.id == pendingExport }
         val destination = result.data?.data
-        pendingExport = null
-        if (result.resultCode == Activity.RESULT_OK && image != null && destination != null) scope.launch {
-            try {
-                studio.saveCopy(image, destination)
+        if (result.resultCode == Activity.RESULT_OK && destination != null) {
+            exportDestination = destination.toString()
+        } else pendingExport = null
+    }
+    LaunchedEffect(exportDestination, loadedHistory != null) {
+        val destination = exportDestination ?: return@LaunchedEffect
+        val images = loadedHistory ?: return@LaunchedEffect
+        val image = images.firstOrNull { it.id == pendingExport }
+        try {
+            if (image == null) {
+                actionNotice = "The saved image is unavailable."
+            } else {
+                studio.saveCopy(image, Uri.parse(destination))
                 actionNotice = "Image saved."
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) { actionNotice = "Could not save the image." }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            actionNotice = "Could not save the image."
         }
+        pendingExport = null
+        exportDestination = null
     }
     fun saveImage(image: ImageCreation) {
         pendingExport = image.id
@@ -138,26 +159,49 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
         previewId = null
     }
 
+    fun requestReuse(image: ImageCreation, edit: Boolean) {
+        if ((prompt.isNotBlank() && (edit || prompt != image.prompt)) || references.isNotEmpty()) {
+            reuseEdits = edit
+        } else reuse(image, edit)
+    }
+
+    fun leaveSelection() {
+        selectionMode = false
+        selected = arrayListOf()
+    }
+    val back = {
+        if (inHistory && selectionMode) leaveSelection() else onBack()
+    }
+    BackHandler(inHistory && selectionMode, onBack = back)
     Column(Modifier.fillMaxSize().imePadding()) {
-        PageHeader("Images", onBack)
+        PageHeader("Images", back)
         TabRow(selectedTabIndex = if (inHistory) 1 else 0) {
-            Tab(selected = !inHistory, onClick = { inHistory = false }, text = { Text("Create") })
+            Tab(selected = !inHistory, onClick = { leaveSelection(); inHistory = false }, text = { Text("Create") })
             Tab(selected = inHistory, onClick = { inHistory = true }, text = { Text("History") })
         }
         actionNotice?.takeIf { previewId == null }?.let { notice ->
             Row(Modifier.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(notice, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                Text(notice, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall)
                 GlyphButton(GlyphShape.CLOSE, "Dismiss image notice", { actionNotice = null })
             }
         }
         if (inHistory) {
-            if (history.isEmpty()) Text("No images yet.", Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
-            else {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            if (deleting) ReplyDots("Deleting images")
+            if (loadedHistory == null) {
+                ReplyDots("Loading images")
+            } else if (history.isEmpty()) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("No images yet", style = MaterialTheme.typography.titleMedium)
+                    Text("Images you generate appear here.", style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = { leaveSelection(); inHistory = false }) { Text("Create an image") }
+                }
+            } else {
+                FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { selectionMode = !selectionMode; selected = arrayListOf() }) {
                         Text(if (selectionMode) "Cancel selection" else "Select images")
                     }
-                    if (selectionMode) TextButton(enabled = selected.isNotEmpty(), onClick = { deleting = history.filter { it.id in selected } }) {
+                    if (selectionMode) TextButton(enabled = !deleting && selected.any { id -> history.any { it.id == id } },
+                        onClick = { deleteIds = ArrayList(selected) }) {
                         Text("Delete (${selected.size})")
                     }
                 }
@@ -167,7 +211,10 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
                         val marked = image.id in selected
                         Surface(onClick = {
                             if (selectionMode) selected = ArrayList(if (marked) selected.filterNot { it == image.id } else selected + image.id)
-                            else previewId = image.id
+                            else {
+                                reuseEdits = null
+                                previewId = image.id
+                            }
                         }, shape = MaterialTheme.shapes.medium,
                             color = if (marked) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant) {
                             Column {
@@ -192,7 +239,7 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
                     studio.catalogError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 } else {
                     TextButton(enabled = !studio.running, onClick = { modelPicker = true }) {
-                        Text("${target.model.label} · ${target.model.provider.label}")
+                        Text("Model: ${target.model.label} · ${target.model.provider.label}")
                     }
                 }
                 OutlinedTextField(prompt, { prompt = it.take(8000) }, Modifier.fillMaxWidth(), enabled = !studio.running,
@@ -218,6 +265,10 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
                                 { references = ArrayList(references.filterNot { it == uri }) }, enabled = !studio.running)
                         }
                     }
+                    if (references.isNotEmpty() && target?.edits == false) {
+                        Text("Choose a model that supports edits or remove the reference images.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
                     TextButton(enabled = target?.edits == true && references.size < MAX_IMAGE_REFERENCES && !studio.running, onClick = {
                         try { pickReferences.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
                         catch (_: Exception) { actionNotice = "Could not open the photo library." }
@@ -239,37 +290,65 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
         modelKey = it.key
         modelPicker = false
     }
-    history.firstOrNull { it.id == previewId }?.let { image ->
+    val preview = history.firstOrNull { it.id == previewId }
+    preview?.takeIf { deleteIds.isEmpty() && !deleting && reuseEdits == null }?.let { image ->
         AlertDialog(onDismissRequest = { previewId = null }, title = { Text("Image preview") }, text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 StoredImage(studio, image, 800, Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 340.dp), ContentScale.Fit)
                 Text("${image.width} × ${image.height} · ${image.modelLabel}", style = MaterialTheme.typography.labelMedium)
                 Text(image.prompt, style = MaterialTheme.typography.bodyMedium)
-                actionNotice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                val canEdit = models.any { it.edits }
+                if (!canEdit) Text("Editing requires a model that supports image edits.", style = MaterialTheme.typography.bodySmall)
+                actionNotice?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall) }
                 FlowRow {
-                    TextButton(onClick = { saveImage(image) }) { Text("Save image") }
+                    TextButton(enabled = pendingExport == null, onClick = { saveImage(image) }) { Text("Save image") }
                     TextButton(onClick = { runCatching { studio.share(image) }.onFailure { actionNotice = "Could not share the image." } }) { Text("Share") }
-                    TextButton(onClick = { reuse(image, false) }) { Text("Use prompt") }
-                    TextButton(onClick = { reuse(image, true) }) { Text("Edit this image") }
-                    TextButton(onClick = { previewId = null; deleting = listOf(image) }) { Text("Delete") }
+                    TextButton(enabled = !studio.running, onClick = { requestReuse(image, false) }) { Text("Use prompt") }
+                    TextButton(enabled = !studio.running && canEdit, onClick = { requestReuse(image, true) }) { Text("Edit this image") }
+                    TextButton(enabled = !deleting, onClick = { deleteIds = arrayListOf(image.id) }) { Text("Delete") }
                 }
             }
         }, confirmButton = { TextButton(onClick = { previewId = null }) { Text("Done") } })
     }
-    if (deleting.isNotEmpty()) AlertDialog(onDismissRequest = { deleting = emptyList() },
-        title = { Text(if (deleting.size == 1) "Delete this image?" else "Delete ${deleting.size} images?") },
-        confirmButton = { TextButton(onClick = {
-            val images = deleting
-            deleting = emptyList()
-            scope.launch {
-                try {
-                    studio.delete(images)
-                    selectionMode = false
-                    selected = arrayListOf()
-                } catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { actionNotice = "Could not delete the selected images." }
-            }
-        }) { Text("Delete") } }, dismissButton = { TextButton(onClick = { deleting = emptyList() }) { Text("Cancel") } })
+    val edit = reuseEdits
+    if (preview != null && edit != null) {
+        AlertDialog(onDismissRequest = { reuseEdits = null }, title = { Text("Replace your image draft?") },
+            text = { Text("This replaces the prompt and reference images in Create.") },
+            confirmButton = {
+                TextButton(onClick = { reuseEdits = null; reuse(preview, edit) }) { Text("Replace draft") }
+            },
+            dismissButton = { TextButton(onClick = { reuseEdits = null }) { Text("Cancel") } })
+    }
+    val imagesToDelete = history.filter { it.id in deleteIds }
+    if (deleteIds.isNotEmpty() && loadedHistory != null) AlertDialog(onDismissRequest = { deleteIds = arrayListOf() },
+        title = {
+            Text(when (imagesToDelete.size) {
+                0 -> "Images unavailable"
+                1 -> "Delete this image?"
+                else -> "Delete ${imagesToDelete.size} images?"
+            })
+        },
+        text = { Text(if (imagesToDelete.isEmpty()) "The selected images are no longer in History." else "This removes the selected images from History.") },
+        confirmButton = {
+            TextButton(enabled = !deleting && imagesToDelete.isNotEmpty(), onClick = {
+                deleteIds = arrayListOf()
+                deleting = true
+                scope.launch {
+                    try {
+                        studio.delete(imagesToDelete)
+                        if (imagesToDelete.any { it.id == previewId }) previewId = null
+                        leaveSelection()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        actionNotice = "Could not delete the selected images."
+                    } finally {
+                        deleting = false
+                    }
+                }
+            }) { Text("Delete") }
+        },
+        dismissButton = { TextButton(onClick = { deleteIds = arrayListOf() }) { Text("Cancel") } })
 }
 
 @Composable
@@ -278,6 +357,12 @@ private fun StudioModelDialog(
     onDismiss: () -> Unit, onSelect: (StudioModel) -> Unit
 ) {
     var query by rememberSaveable { mutableStateOf("") }
+    val matches = remember(models, query) {
+        val term = query.trim()
+        models.filter {
+            "${it.model.label} ${it.model.id} ${it.model.provider.label}".contains(term, ignoreCase = true)
+        }
+    }
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Image model") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             LibrarySearch(query, "Search image models", { query = it.take(120) })
@@ -285,10 +370,13 @@ private fun StudioModelDialog(
                 Text(if (studio.loadingCatalog) "Loading image models…" else "Refresh image models")
             } }
             studio.catalogError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (matches.isEmpty() && !studio.loadingCatalog) {
+                Text(if (query.isBlank()) "No image models available." else "No matching image models.")
+            }
             LazyColumn(Modifier.heightIn(max = 320.dp)) {
-                items(models.filter { query.isBlank() || "${it.model.label} ${it.model.id} ${it.model.provider.label}".contains(query.trim(), true) },
-                    key = StudioModel::key) { item ->
-                    Surface(onClick = { onSelect(item) }, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small,
+                items(matches, key = StudioModel::key) { item ->
+                    Surface(selected = item.key == selectedKey, onClick = { onSelect(item) },
+                        modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small,
                         color = if (item.key == selectedKey) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface) {
                         Column(Modifier.padding(10.dp)) {
                             Text(item.model.label, style = MaterialTheme.typography.titleSmall)
@@ -304,8 +392,16 @@ private fun StudioModelDialog(
 
 @Composable
 private fun StoredImage(studio: ImageStudio, entry: ImageCreation, maxSide: Int, modifier: Modifier, contentScale: ContentScale) {
-    val bitmap by produceState<Bitmap?>(null, entry.id, maxSide) { value = studio.preview(entry, maxSide) }
-    val decoded = bitmap
-    if (decoded != null) Image(decoded.asImageBitmap(), "Generated image", modifier, contentScale = contentScale)
-    else Surface(modifier = modifier, color = MaterialTheme.colorScheme.surfaceVariant) {}
+    val image by produceState<Pair<Boolean, Bitmap?>>(false to null, entry.id, maxSide) {
+        value = true to studio.preview(entry, maxSide)
+    }
+    val (loaded, decoded) = image
+    if (decoded != null) Image(decoded.asImageBitmap(), null, modifier, contentScale = contentScale)
+    else Surface(modifier = modifier, color = MaterialTheme.colorScheme.surfaceVariant) {
+        if (loaded) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Image unavailable", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
 }

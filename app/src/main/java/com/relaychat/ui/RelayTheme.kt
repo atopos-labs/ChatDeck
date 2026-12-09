@@ -10,6 +10,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -28,14 +31,14 @@ import androidx.compose.ui.unit.sp
 private val sendBlue = Color(0xFF2C67C5)
 
 private val light = lightColorScheme(
-    primary = Color(0xFF424449),
+    primary = Color(0xFF284E72),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFE7E7EB),
-    onPrimaryContainer = Color(0xFF171719),
+    primaryContainer = Color(0xFFDFE9F2),
+    onPrimaryContainer = Color(0xFF132E46),
     secondary = sendBlue,
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFE7E7EB),
-    onSecondaryContainer = Color(0xFF171719),
+    secondaryContainer = Color(0xFFD9E8FF),
+    onSecondaryContainer = Color(0xFF143763),
     tertiaryContainer = Color(0xFFE1F1E6),
     onTertiaryContainer = Color(0xFF244C39),
     background = Color(0xFFFCFCFD),
@@ -60,14 +63,14 @@ private val light = lightColorScheme(
 )
 
 private val nearBlack = darkColorScheme(
-    primary = Color(0xFFD5D6DA),
-    onPrimary = Color(0xFF141415),
-    primaryContainer = Color(0xFF2A2A2D),
-    onPrimaryContainer = Color(0xFFE8E8EB),
-    secondary = sendBlue,
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFF2A2A2D),
-    onSecondaryContainer = Color(0xFFE8E8EB),
+    primary = Color(0xFFB3CFE8),
+    onPrimary = Color(0xFF112E47),
+    primaryContainer = Color(0xFF253A4B),
+    onPrimaryContainer = Color(0xFFDCEBFA),
+    secondary = Color(0xFFA5C9FF),
+    onSecondary = Color(0xFF112F51),
+    secondaryContainer = Color(0xFF253E61),
+    onSecondaryContainer = Color(0xFFD5E7FF),
     tertiaryContainer = Color(0xFF243B33),
     onTertiaryContainer = Color(0xFFBAE9CF),
     background = Color(0xFF101112),
@@ -164,7 +167,8 @@ enum class GlyphShape(val commands: String) {
 
 @Composable
 fun Glyph(shape: GlyphShape, tint: Color, size: Dp = 20.dp, description: String? = null, filled: Boolean = false) {
-    val modifier = Modifier.size(size).then(
+    val mirror = LocalLayoutDirection.current == LayoutDirection.Rtl && (shape == GlyphShape.BACK || shape == GlyphShape.RIGHT)
+    val modifier = Modifier.size(size).then(if (mirror) Modifier.scale(-1f, 1f) else Modifier).then(
         if (description == null) Modifier else Modifier.semantics { contentDescription = description }
     )
     val path = remember(shape) { PathParser().parsePathString(shape.commands).toPath() }

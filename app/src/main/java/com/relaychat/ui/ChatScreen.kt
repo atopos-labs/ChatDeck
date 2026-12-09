@@ -78,6 +78,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -176,7 +177,7 @@ internal fun ChatScreen(
     val focus = LocalFocusManager.current
     val colors = MaterialTheme.colorScheme
     val canReply = model != null && !needsKey
-    val messageChatId = messages.firstOrNull()?.conversationId
+    val messageChatId = privateSession?.id ?: chatId
     var editingId by rememberSaveable(messageChatId) { mutableStateOf<String?>(null) }
     var deletingId by rememberSaveable(messageChatId) { mutableStateOf<String?>(null) }
     var exportOpen by rememberSaveable(messageChatId) { mutableStateOf(false) }
@@ -267,7 +268,7 @@ internal fun ChatScreen(
                 loadingChat -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     ReplyDots("Loading chat")
                 }
-                messages.isEmpty() -> Welcome(model != null, hasApiKeys, privateSession != null, onSettings)
+                messages.isEmpty() -> Welcome(model != null, hasApiKeys, privateSession != null)
                 else -> key(messageChatId) {
                     ConversationThread(
                         messages, if (finding) currentMatch?.id else localTarget ?: searchTargetMessageId,
@@ -308,6 +309,7 @@ internal fun ChatScreen(
             canAttach = !loadingChat && !busy && !importingAttachment,
             setupAction = when {
                 loadingChat -> null
+                model == null && !hasApiKeys -> "Add API key" to onSettings
                 model == null -> "Choose model" to onPickModel
                 needsKey -> (if (model.provider.enabled) "Add key" else "Enable provider") to onSettings
                 else -> null
@@ -405,24 +407,41 @@ private fun ChatHeader(
     onExport: (() -> Unit)?
 ) {
     val colors = MaterialTheme.colorScheme
+    var actionsOpen by remember { mutableStateOf(false) }
     Column {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            GlyphButton(GlyphShape.MENU, "Open chat history", onOpenDrawer)
-            if (onEndPrivateChat != null) Glyph(GlyphShape.LOCK, colors.primary, 18.dp)
-            Text(
-                title ?: stringResource(R.string.app_name),
-                Modifier.weight(1f).padding(horizontal = 6.dp).semantics { heading() },
-                style = MaterialTheme.typography.titleLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (onFind != null) GlyphButton(GlyphShape.SEARCH, "Find in chat", onFind)
-            if (onExport != null) GlyphButton(GlyphShape.EXPORT, "Export chat", onExport)
-            if (onEndPrivateChat != null) GlyphButton(GlyphShape.CLOSE, "End private chat", onEndPrivateChat)
-            else if (title != null) GlyphButton(GlyphShape.PLUS, "New chat", onNewChat, enabled = !busy)
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+            val compact = maxWidth / LocalDensity.current.fontScale < 400.dp
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 58.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                GlyphButton(GlyphShape.MENU, "Open chat history", onOpenDrawer)
+                if (onEndPrivateChat != null) Glyph(GlyphShape.LOCK, colors.primary, 18.dp, "Private chat")
+                Text(
+                    title ?: stringResource(R.string.app_name),
+                    Modifier.weight(1f).padding(horizontal = 6.dp).semantics { heading() },
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (onFind != null) GlyphButton(GlyphShape.SEARCH, "Find in chat", onFind)
+                if (compact && onExport != null) {
+                    Box {
+                        GlyphButton(GlyphShape.MORE, "More chat actions", { actionsOpen = true })
+                        DropdownMenu(actionsOpen, onDismissRequest = { actionsOpen = false }) {
+                            DropdownMenuItem(text = { Text("Export chat") }, onClick = { actionsOpen = false; onExport() })
+                            if (title != null) {
+                                DropdownMenuItem(text = { Text("New chat") }, enabled = !busy,
+                                    onClick = { actionsOpen = false; onNewChat() })
+                            }
+                        }
+                    }
+                } else {
+                    if (onExport != null) GlyphButton(GlyphShape.EXPORT, "Export chat", onExport)
+                    if (onEndPrivateChat != null) GlyphButton(GlyphShape.CLOSE, "End private chat", onEndPrivateChat)
+                    else if (title != null) GlyphButton(GlyphShape.PLUS, "New chat", onNewChat, enabled = !busy)
+                }
+            }
         }
         HorizontalDivider(color = colors.outlineVariant)
     }
@@ -472,7 +491,7 @@ private fun ModelControl(model: ChatModel?, enabled: Boolean, modifier: Modifier
 }
 
 @Composable
-private fun Welcome(hasModel: Boolean, hasApiKeys: Boolean, privateChat: Boolean, onSettings: () -> Unit) {
+private fun Welcome(hasModel: Boolean, hasApiKeys: Boolean, privateChat: Boolean) {
     val colors = MaterialTheme.colorScheme
     val needsSetup = !hasModel && !hasApiKeys
     Column(
@@ -501,16 +520,6 @@ private fun Welcome(hasModel: Boolean, hasApiKeys: Boolean, privateChat: Boolean
             style = MaterialTheme.typography.bodyMedium,
             color = colors.onSurfaceVariant
         )
-        if (needsSetup) {
-            Spacer(Modifier.height(14.dp))
-            Button(
-                onClick = onSettings,
-                modifier = Modifier.heightIn(min = 48.dp),
-                shape = RoundedCornerShape(11.dp)
-            ) {
-                ActionLabel(GlyphShape.KEY, "Add API key")
-            }
-        }
     }
 }
 
@@ -562,8 +571,8 @@ private fun Composer(
         else -> null
     }
     var focused by remember { mutableStateOf(false) }
-    var promptsOpen by rememberSaveable { mutableStateOf(false) }
-    var reviewingAttachments by rememberSaveable { mutableStateOf(false) }
+    var promptsOpen by rememberSaveable(chatId, privateSession?.id) { mutableStateOf(false) }
+    var reviewingAttachments by rememberSaveable(chatId, privateSession?.id) { mutableStateOf(false) }
     Column {
         HorizontalDivider(color = colors.outlineVariant)
         if (attachments.isNotEmpty() || importingAttachment) {
@@ -623,7 +632,7 @@ private fun Composer(
                 FlowRow(
                     Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
+                    FlowRow(Modifier.align(Alignment.CenterVertically)) {
                         key(privateSession?.id) {
                             AttachMenu(canAttach, chatId, privateSession?.id, onAttach, privateSession?.cameraDirectory)
                         }
@@ -702,7 +711,8 @@ private fun Composer(
             onManage = { promptsOpen = false; onManagePrompts() },
             onDismiss = { promptsOpen = false },
             useLabel = "Insert into draft",
-            maxLength = (ChatViewModel.MAX_PROMPT_CHARS - used).coerceAtLeast(0)
+            maxLength = (ChatViewModel.MAX_PROMPT_CHARS - used).coerceAtLeast(0),
+            privateChat = privateSession != null
         )
     }
 }

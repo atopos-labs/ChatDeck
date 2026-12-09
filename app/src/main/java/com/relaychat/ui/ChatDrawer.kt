@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -47,11 +49,15 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -204,6 +210,8 @@ fun ChatDrawer(
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
                 leadingIcon = { Glyph(GlyphShape.SEARCH, colors.onSurfaceVariant) },
                 trailingIcon = if (search.isNotEmpty()) {
                     { GlyphButton(GlyphShape.CLOSE, "Clear search", { search = "" }) }
@@ -293,6 +301,13 @@ fun ChatDrawer(
                         }
                     }
                 }
+                if (assistantFilter != null) {
+                    val filterName = if (assistantId == null) "No assistant" else assistantsById[assistantId]?.name ?: "Unavailable assistant"
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Assistant: $filterName", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        GlyphButton(GlyphShape.CLOSE, "Clear assistant filter", { assistantFilter = null })
+                    }
+                }
                 if (selectMode) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = { selected = matchingTitleIds }, enabled = matchingTitleIds.isNotEmpty()) { Text("Select matches") }
@@ -321,19 +336,29 @@ fun ChatDrawer(
         }
         if (titleMatches.isEmpty() && messageMatches.isNullOrEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    when {
-                        query.isEmpty() && showArchived && conversations.none { it.archived } -> "No archived chats."
-                        query.isEmpty() && !showArchived && conversations.none { !it.archived } -> "No chats yet."
-                        query.isEmpty() -> if (folderFilter != null) "No chats match in this folder." else "No chats match these filters."
-                        messageMatches == null -> "Searching chats…"
-                        selectMode -> "No matching chat titles."
-                        folderFilter != null -> "No matches in this folder."
-                        else -> "No matching chats or messages."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.onSurfaceVariant
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                ) {
+                    Text(
+                        when {
+                            query.isEmpty() && showArchived && conversations.none { it.archived } -> "No archived chats."
+                            query.isEmpty() && !showArchived && conversations.none { !it.archived } -> "No chats yet."
+                            query.isEmpty() -> if (folderFilter != null) "No chats match in this folder." else "No chats match these filters."
+                            messageMatches == null -> "Searching chats…"
+                            selectMode -> "No matching chat titles."
+                            folderFilter != null -> "No matches in this folder."
+                            else -> "No matching chats or messages."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurfaceVariant
+                    )
+                    if (messageMatches != null && (search.isNotEmpty() || folderFilter != null || assistantFilter != null)) {
+                        TextButton(onClick = { search = ""; folderFilter = null; assistantFilter = null }) {
+                            Text("Clear search and filters")
+                        }
+                    }
+                }
             }
         } else {
             LazyColumn(
@@ -372,7 +397,7 @@ fun ChatDrawer(
                             if (selectMode) selected = if (chat.id in visibleSelectedIds) visibleSelectedIds - chat.id else visibleSelectedIds + chat.id
                             else { focus.clearFocus(); onOpen(chat.id) }
                         },
-                        selected = selectMode && chat.id in visibleSelectedIds,
+                        checked = selectMode && chat.id in visibleSelectedIds,
                         selectMode = selectMode,
                         onMove = { moveChat = chat.id },
                         onPinToggle = { onSetPinned(chat.id, !chat.pinned) },
@@ -402,14 +427,14 @@ fun ChatDrawer(
                         onClick = { focus.clearFocus(); onBookmarks() },
                         modifier = Modifier.weight(1f).heightIn(min = 56.dp)
                     ) {
-                        if (textOnly) Text("Bookmarks", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (textOnly) Text("Bookmarks")
                         else ActionLabel(GlyphShape.BOOKMARK, "Bookmarks")
                     }
                     TextButton(
                         onClick = { focus.clearFocus(); onSettings() },
                         modifier = Modifier.weight(1f).heightIn(min = 56.dp)
                     ) {
-                        if (textOnly) Text("Settings", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (textOnly) Text("Settings")
                         else ActionLabel(GlyphShape.SETTINGS, "Settings")
                     }
                 }
@@ -575,7 +600,7 @@ private fun HistoryRow(
     active: Boolean,
     busy: Boolean,
     onOpen: () -> Unit,
-    selected: Boolean,
+    checked: Boolean,
     selectMode: Boolean,
     onMove: () -> Unit,
     onPinToggle: () -> Unit,
@@ -589,6 +614,7 @@ private fun HistoryRow(
     var menu by remember { mutableStateOf(false) }
     Surface(
         onClick = onOpen,
+        modifier = Modifier.semantics { selected = if (selectMode) checked else active },
         color = if (active) colors.primaryContainer else Color.Transparent,
         shape = RoundedCornerShape(11.dp)
     ) {
@@ -596,7 +622,7 @@ private fun HistoryRow(
             Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(start = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (selectMode) Checkbox(checked = selected, onCheckedChange = { onOpen() })
+            if (selectMode) Checkbox(checked = checked, onCheckedChange = null, modifier = Modifier.padding(end = 8.dp))
             Glyph(
                 if (chat.pinned) GlyphShape.PIN else GlyphShape.CHAT,
                 if (active || chat.pinned) colors.primary else colors.onSurfaceVariant,
@@ -621,7 +647,7 @@ private fun HistoryRow(
                 )
             }
             if (!selectMode) Box {
-                GlyphButton(GlyphShape.MORE, "Chat options", { menu = true })
+                GlyphButton(GlyphShape.MORE, "Options for ${chat.title}", { menu = true })
                 DropdownMenu(menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(
                         text = { Text(if (chat.pinned) "Unpin chat" else "Pin chat") },

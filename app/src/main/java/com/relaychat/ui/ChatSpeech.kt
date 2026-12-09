@@ -18,6 +18,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -215,6 +218,7 @@ internal fun SpeechSettings(controller: ChatSpeechController, onBack: () -> Unit
             }
         }
     }) {
+        SettingsSectionTitle("Playback")
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 .toggleable(autoRead, enabled = !saving, role = Role.Checkbox, onValueChange = { autoRead = it }),
@@ -224,16 +228,38 @@ internal fun SpeechSettings(controller: ChatSpeechController, onBack: () -> Unit
             Checkbox(checked = autoRead, onCheckedChange = null, enabled = !saving)
             Text("Automatically read new replies")
         }
-        Text("Speech rate: ${String.format(Locale.ROOT, "%.1f", rate)}x")
-        Slider(value = rate, onValueChange = { rate = it }, valueRange = 0.5f..2f, enabled = !saving)
+        val rateLabel = String.format(Locale.getDefault(), "%.1f×", rate)
+        Text("Playback speed · $rateLabel", style = MaterialTheme.typography.bodyMedium)
+        Slider(
+            value = rate,
+            onValueChange = { rate = it },
+            modifier = Modifier.semantics {
+                contentDescription = "Playback speed"
+                stateDescription = rateLabel
+            },
+            valueRange = 0.5f..2f,
+            enabled = !saving
+        )
+        HorizontalDivider()
+        SettingsSectionTitle("Voice")
+        val voices = controller.voices
+        val voiceLabel = voices.firstOrNull { it.first == voice }?.second
+            ?: if (voice.isEmpty()) "Default voice" else "Saved voice unavailable"
         Box {
-            TextButton(onClick = { expanded = true }, enabled = !saving) {
-                Text(controller.voices.firstOrNull { it.first == voice }?.second ?: "Default voice")
+            OutlinedButton(onClick = { expanded = true }, enabled = !saving, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(voiceLabel, Modifier.weight(1f, fill = false))
+                Spacer(Modifier.width(8.dp))
+                Glyph(GlyphShape.DOWN, LocalContentColor.current, 16.dp)
             }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                DropdownMenuItem(text = { Text("Default voice") }, onClick = { voice = ""; expanded = false })
-                controller.voices.forEach { (name, label) ->
-                    DropdownMenuItem(text = { Text(label) }, onClick = { voice = name; expanded = false })
+                (listOf("" to "Default voice") + voices).forEach { (name, label) ->
+                    DropdownMenuItem(
+                        text = { Text(label) },
+                        trailingIcon = if (name == voice) {
+                            { Glyph(GlyphShape.CHECK, MaterialTheme.colorScheme.primary, 16.dp, "Selected") }
+                        } else null,
+                        onClick = { voice = name; expanded = false }
+                    )
                 }
             }
         }
@@ -243,7 +269,7 @@ internal fun SpeechSettings(controller: ChatSpeechController, onBack: () -> Unit
             ActionLabel(if (controller.previewing) GlyphShape.STOP else GlyphShape.SPEECH,
                 if (controller.previewing) "Stop preview" else "Preview voice")
         }
-        if (saveError) Text("Could not save speech settings.", color = MaterialTheme.colorScheme.error)
-        controller.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        if (saveError) SettingsStatus("Could not save speech settings.", isError = true)
+        controller.error?.let { SettingsStatus(it, isError = true) }
     }
 }

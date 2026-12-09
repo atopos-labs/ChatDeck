@@ -18,7 +18,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -27,10 +30,12 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,6 +44,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -64,11 +73,18 @@ fun BackupScreen(onBack: () -> Unit, viewModel: BackupViewModel = viewModel()) {
         uri?.let(viewModel::reviewRestore)
     }
     val working = viewModel.working
+    val scroll = rememberScrollState()
+    LaunchedEffect(working, viewModel.error, viewModel.exportResult, viewModel.restoreResult) {
+        if (working || viewModel.error != null || viewModel.exportResult != null || viewModel.restoreResult != null) {
+            scroll.animateScrollTo(0)
+        }
+    }
 
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         PageHeader("Back up & restore", onBack)
         Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(18.dp),
+            Modifier.weight(1f).widthIn(max = 720.dp).fillMaxWidth()
+                .verticalScroll(scroll).padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
@@ -78,6 +94,25 @@ fun BackupScreen(onBack: () -> Unit, viewModel: BackupViewModel = viewModel()) {
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant
             )
+            if (working) {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                    SettingsStatus(
+                        when (viewModel.operation) {
+                            BackupOperation.REVIEW -> "Reviewing backup…"
+                            BackupOperation.RESTORE -> "Restoring backup…"
+                            else -> "Creating backup…"
+                        }
+                    )
+                }
+            }
+            viewModel.error?.let { message -> BackupErrorCard(message, viewModel::clearFeedback) }
+            viewModel.exportResult?.let { result -> BackupExportCard(result, viewModel::clearFeedback) }
+            viewModel.restoreResult?.let { result -> RestoreResultCard(result, viewModel::clearFeedback) }
             BackupActionCard(
                 title = "Create a backup",
                 body = "Saves chat history as an unencrypted ZIP. Choose a location you trust.",
@@ -94,27 +129,6 @@ fun BackupScreen(onBack: () -> Unit, viewModel: BackupViewModel = viewModel()) {
                 filled = false,
                 onClick = { openBackup.launch(backupMimeTypes) }
             )
-            if (working) {
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    Text(
-                        when (viewModel.operation) {
-                            BackupOperation.REVIEW -> "Reviewing backup…"
-                            BackupOperation.RESTORE -> "Restoring backup…"
-                            else -> "Creating backup…"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.onSurfaceVariant
-                    )
-                }
-            }
-            viewModel.error?.let { message -> BackupErrorCard(message, viewModel::clearFeedback) }
-            viewModel.exportResult?.let { result -> BackupExportCard(result, viewModel::clearFeedback) }
-            viewModel.restoreResult?.let { result -> RestoreResultCard(result, viewModel::clearFeedback) }
             BackupReminderSettings(viewModel.reminderFrequency, viewModel.lastBackupAt, !working, viewModel::saveReminder)
             Spacer(Modifier.height(2.dp))
             Text(
@@ -188,12 +202,24 @@ private fun BackupReminderSettings(
         shape = RoundedCornerShape(13.dp)
     ) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Backup reminders", style = MaterialTheme.typography.titleMedium)
+            SettingsSectionTitle("Backup reminders")
             val lastBackup = if (lastBackupAt == 0L) "No backup created yet" else {
                 "Last backup ${DateUtils.getRelativeTimeSpanString(lastBackupAt)}"
             }
             Text(lastBackup, style = MaterialTheme.typography.bodySmall)
-            SettingChoice("Frequency", draft.label, BackupFrequency.entries.map { it.label to it }) { draft = it }
+            Column(Modifier.selectableGroup()) {
+                BackupFrequency.entries.forEach { interval ->
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .selectable(draft == interval, enabled = enabled, role = Role.RadioButton) { draft = interval },
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(selected = draft == interval, onClick = null, enabled = enabled)
+                        Text(interval.label)
+                    }
+                }
+            }
             OutlinedButton(
                 onClick = {
                     if (onSave(draft) && draft != BackupFrequency.OFF && !allowed && Build.VERSION.SDK_INT >= 33) {
@@ -230,7 +256,7 @@ private fun BackupActionCard(
         shape = RoundedCornerShape(13.dp)
     ) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
+            SettingsSectionTitle(title)
             Text(body, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             if (filled) {
                 Button(
@@ -402,7 +428,7 @@ private fun BackupResultCard(
         shape = RoundedCornerShape(13.dp)
     ) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
+            Text(title, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.titleMedium)
             content()
             TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Dismiss") }
         }
@@ -418,8 +444,8 @@ private fun BackupErrorCard(message: String, onDismiss: () -> Unit) {
         shape = RoundedCornerShape(13.dp)
     ) {
         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Couldn’t finish", style = MaterialTheme.typography.titleMedium)
-            Text(message, style = MaterialTheme.typography.bodyMedium)
+            SettingsSectionTitle("Couldn’t finish")
+            Text(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodyMedium)
             TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("Dismiss") }
         }
     }

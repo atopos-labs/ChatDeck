@@ -21,6 +21,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -135,6 +136,7 @@ private fun UsageTotal(label: String, value: String, detail: String, modifier: M
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UsageTimelineChart(buckets: List<UsageBucket>, window: UsageWindow, metric: UsageMetric, seriesColors: List<Color>) {
     val colors = MaterialTheme.colorScheme
@@ -143,7 +145,8 @@ private fun UsageTimelineChart(buckets: List<UsageBucket>, window: UsageWindow, 
     val step = 10.0.pow(floor(log10(peak / 2)))
     val yMax = ceil(peak / (step * 2)) * step * 2
     var selectedIndex by rememberSaveable(window.start.toEpochDay(), window.end.toEpochDay()) { mutableStateOf<Int?>(null) }
-    val selected = selectedIndex ?: buckets.indexOfLast { it.summary.usage.requests > 0 }.coerceAtLeast(0)
+    val selected = selectedIndex?.takeIf { it in buckets.indices }
+        ?: buckets.indexOfLast { it.summary.usage.requests > 0 }.coerceAtLeast(0)
     val selectedBucket = buckets.getOrNull(selected) ?: return
     val chartHeight = 138.dp
     val axisLabel = MaterialTheme.typography.labelSmall
@@ -200,6 +203,10 @@ private fun UsageTimelineChart(buckets: List<UsageBucket>, window: UsageWindow, 
             Column(Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(selectedBucket.label(), style = MaterialTheme.typography.titleSmall)
                 Text(selectedBucket.detail(metric), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(enabled = selected > 0, onClick = { selectedIndex = selected - 1 }) { Text("Previous interval") }
+                    TextButton(enabled = selected < buckets.lastIndex, onClick = { selectedIndex = selected + 1 }) { Text("Next interval") }
+                }
             }
         }
     }

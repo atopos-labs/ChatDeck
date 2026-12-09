@@ -1,5 +1,7 @@
 package com.relaychat.ui
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -73,7 +75,7 @@ internal fun ChatContextMeter(
             onDismissRequest = close,
             title = { Text(if (canCompact) "Compact chat" else "Chat context") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (compaction != null) {
                         Text("Estimated text tokens before compaction ${numbers.format(before)}")
                         Text("Estimated text tokens after compaction ${numbers.format(after)}")

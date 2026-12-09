@@ -14,10 +14,13 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
@@ -38,6 +41,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -210,9 +216,13 @@ internal fun ChatAppearanceSettings(state: ChatAppearanceState, theme: Appearanc
         }
     }) {
         ThemeChoices(selectedTheme, enabled = !saving) { selectedTheme = it }
-        Text("Chat text size ($textSizeSp sp)", style = MaterialTheme.typography.titleMedium)
+        SettingsSectionTitle("Chat text size")
         Slider(
             value = textSizeSp.toFloat(), onValueChange = { textSizeSp = it.roundToInt() },
+            modifier = Modifier.semantics {
+                contentDescription = "Chat text size"
+                stateDescription = "$textSizeSp sp"
+            },
             valueRange = MIN_CHAT_TEXT_SIZE_SP.toFloat()..MAX_CHAT_TEXT_SIZE_SP.toFloat(),
             steps = MAX_CHAT_TEXT_SIZE_SP - MIN_CHAT_TEXT_SIZE_SP - 1,
             enabled = !saving
@@ -235,7 +245,7 @@ internal fun ChatAppearanceSettings(state: ChatAppearanceState, theme: Appearanc
             AppearanceMode.DARK -> true
             AppearanceMode.SYSTEM -> isSystemInDarkTheme()
         }
-        Text("Preview", style = MaterialTheme.typography.titleMedium)
+        SettingsSectionTitle("Preview · $textSizeSp sp")
         RelayTheme(previewDark) {
             val colors = MaterialTheme.colorScheme
             val sampleStyle = chatContentStyle(textSizeSp, importedPreview?.getOrNull() ?: savedPreviewFont)
@@ -250,43 +260,54 @@ internal fun ChatAppearanceSettings(state: ChatAppearanceState, theme: Appearanc
             }
         }
         if (importUri != null && importedPreview?.isFailure == true) {
-            Text("This font couldn’t be previewed. Choose a valid font file under 20 MB.", color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall)
+            SettingsStatus("This font couldn’t be previewed. Choose a valid font file under 20 MB.", isError = true)
         }
-        Text("Chat font", style = MaterialTheme.typography.titleMedium)
+        SettingsSectionTitle("Chat font")
         Column(Modifier.selectableGroup()) {
             for (font in ChatFont.entries) {
                 if (font == ChatFont.IMPORTED && saved.fontPath.isEmpty() && pendingFont == null) continue
                 Row(
-                    Modifier.fillMaxWidth().selectable(fontChoice == font, enabled = !saving, role = Role.RadioButton) {
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .selectable(fontChoice == font, enabled = !saving, role = Role.RadioButton) {
                         fontChoice = font
                     }.padding(vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     RadioButton(selected = fontChoice == font, onClick = null, enabled = !saving)
-                    Text(font.name.lowercase().replaceFirstChar { it.uppercase() })
+                    Text(when (font) {
+                        ChatFont.SYSTEM -> "System default"
+                        ChatFont.SERIF -> "Serif"
+                        ChatFont.MONOSPACE -> "Monospace"
+                        ChatFont.IMPORTED -> "Imported font"
+                    })
                 }
             }
         }
         TextButton(enabled = !saving, onClick = { picker.launch(arrayOf("font/*", "application/octet-stream")) }) { Text("Import font") }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        HorizontalDivider()
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .toggleable(keepPrompt, enabled = !saving, role = Role.Switch) { keepPrompt = it },
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text("Keep the prompt at the top after sending", Modifier.weight(1f))
-            Switch(keepPrompt, onCheckedChange = { keepPrompt = it }, enabled = !saving)
+            Switch(keepPrompt, onCheckedChange = null, enabled = !saving)
         }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        error?.let { SettingsStatus(it, isError = true) }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ThemeChoices(selected: AppearanceMode, enabled: Boolean, onSelect: (AppearanceMode) -> Unit) {
-    Text("Theme", style = MaterialTheme.typography.titleMedium)
+    SettingsSectionTitle("Theme")
     FlowRow(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
         for (option in AppearanceMode.entries) {
             val label = option.name.lowercase().replaceFirstChar { it.uppercase() }
             Row(
-                Modifier.selectable(option == selected, enabled = enabled, role = Role.RadioButton) { onSelect(option) }
+                Modifier.heightIn(min = 48.dp).selectable(option == selected, enabled = enabled, role = Role.RadioButton) { onSelect(option) }
                     .padding(vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
