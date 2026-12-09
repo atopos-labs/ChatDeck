@@ -4,7 +4,6 @@ import android.text.format.DateUtils
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -28,7 +27,6 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -50,6 +48,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
@@ -58,6 +58,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -172,6 +173,8 @@ fun ChatDrawer(
                 Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp, top = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                BrandMark(32.dp)
+                Spacer(Modifier.width(10.dp))
                 Text(
                     "Chats", Modifier.weight(1f).semantics { heading() },
                     style = MaterialTheme.typography.titleLarge
@@ -181,24 +184,25 @@ fun ChatDrawer(
         }
         Column(Modifier.padding(horizontal = 14.dp)) {
             if (!keyboardVisible) {
-                Button(
-                    onClick = {
-                        focus.clearFocus()
-                        onNewChat()
-                    },
-                    enabled = !busy,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(11.dp)
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ActionLabel(GlyphShape.PLUS, "New chat")
-                }
-                OutlinedButton(
-                    onClick = { focus.clearFocus(); onNewPrivateChat?.invoke() },
-                    enabled = onNewPrivateChat != null,
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp).heightIn(min = 48.dp),
-                    shape = RoundedCornerShape(11.dp)
-                ) {
-                    ActionLabel(GlyphShape.LOCK, "New private chat")
+                    Button(
+                        onClick = { focus.clearFocus(); onNewChat() },
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                        shape = MaterialTheme.shapes.medium
+                    ) {
+                        ActionLabel(GlyphShape.PLUS, "New chat")
+                    }
+                    Surface(shape = MaterialTheme.shapes.medium, color = colors.primaryContainer) {
+                        GlyphButton(
+                            GlyphShape.LOCK, "New private chat", { focus.clearFocus(); onNewPrivateChat?.invoke() },
+                            enabled = onNewPrivateChat != null, tint = colors.onPrimaryContainer
+                        )
+                    }
                 }
             }
             OutlinedTextField(
@@ -220,7 +224,7 @@ fun ChatDrawer(
                 trailingIcon = if (search.isNotEmpty()) {
                     { GlyphButton(GlyphShape.CLOSE, "Clear search", { search = "" }) }
                 } else null,
-                shape = RoundedCornerShape(11.dp)
+                shape = MaterialTheme.shapes.medium
             )
             if (!keyboardVisible) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -416,15 +420,22 @@ fun ChatDrawer(
             }
         }
         if (!keyboardVisible) {
-            HorizontalDivider(color = colors.outlineVariant)
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val showLabels = maxWidth / density.fontScale >= 296.dp
-                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly) {
-                    DrawerDestination(GlyphShape.IMAGE, "Images", "Images", showLabels) { focus.clearFocus(); onImages() }
-                    DrawerDestination(GlyphShape.CALENDAR, "Schedules", "Scheduled prompts", showLabels) { focus.clearFocus(); onScheduledPrompts() }
-                    DrawerDestination(GlyphShape.BOOKMARK, "Bookmarks", "Bookmarks", showLabels) { focus.clearFocus(); onBookmarks() }
-                    DrawerDestination(GlyphShape.SETTINGS, "Settings", "Settings", showLabels) { focus.clearFocus(); onSettings() }
+            Surface(
+                Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 8.dp),
+                shape = MaterialTheme.shapes.large, color = colors.surfaceContainer,
+                border = BorderStroke(1.dp, colors.outlineVariant)
+            ) {
+                Column(Modifier.padding(4.dp)) {
+                    Row(Modifier.fillMaxWidth()) {
+                        DrawerDestination(GlyphShape.IMAGE, "Images", compactWidth, Modifier.weight(1f)) { focus.clearFocus(); onImages() }
+                        DrawerDestination(GlyphShape.CALENDAR, "Schedules", compactWidth, Modifier.weight(1f), "Scheduled prompts") {
+                            focus.clearFocus(); onScheduledPrompts()
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth()) {
+                        DrawerDestination(GlyphShape.BOOKMARK, "Bookmarks", compactWidth, Modifier.weight(1f)) { focus.clearFocus(); onBookmarks() }
+                        DrawerDestination(GlyphShape.SETTINGS, "Settings", compactWidth, Modifier.weight(1f)) { focus.clearFocus(); onSettings() }
+                    }
                 }
             }
         }
@@ -685,15 +696,40 @@ private fun HistoryRow(
 }
 
 @Composable
-private fun DrawerDestination(icon: GlyphShape, label: String, description: String, showLabel: Boolean, onClick: () -> Unit) {
-    if (showLabel) {
-        TextButton(onClick = onClick, contentPadding = PaddingValues(horizontal = 3.dp)) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Glyph(icon, MaterialTheme.colorScheme.primary, 20.dp)
-                Text(label, style = MaterialTheme.typography.labelSmall)
-            }
+private fun DrawerDestination(
+    icon: GlyphShape,
+    label: String,
+    stacked: Boolean,
+    modifier: Modifier = Modifier,
+    description: String = label,
+    onClick: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val contents: @Composable () -> Unit = {
+        Glyph(icon, colors.primary, 17.dp)
+        Text(
+            label,
+            Modifier.clearAndSetSemantics { contentDescription = description },
+            style = if (stacked) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
+            color = colors.onSurface,
+            textAlign = if (stacked) TextAlign.Center else TextAlign.Start
+        )
+    }
+    TextButton(
+        onClick = onClick, modifier = modifier.heightIn(min = 48.dp),
+        contentPadding = PaddingValues(horizontal = if (stacked) 4.dp else 8.dp, vertical = 8.dp),
+        shape = MaterialTheme.shapes.medium
+    ) {
+        if (stacked) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) { contents() }
+        } else {
+            Row(
+                Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) { contents() }
         }
-    } else {
-        GlyphButton(icon, description, onClick, tint = MaterialTheme.colorScheme.primary)
     }
 }

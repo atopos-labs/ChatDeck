@@ -673,8 +673,9 @@ private fun ModelRow(
     Surface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth().semantics { selected = isSelected },
-        color = if (isSelected) selectionColor.copy(alpha = 0.10f).compositeOver(colors.surface) else colors.surface,
-        shape = RoundedCornerShape(12.dp),
+        color = if (isSelected) selectionColor.copy(alpha = 0.10f).compositeOver(colors.surfaceContainerLowest)
+        else colors.surfaceContainerLowest,
+        shape = MaterialTheme.shapes.medium,
         border = if (isSelected) BorderStroke(1.5.dp, selectionColor) else BorderStroke(1.dp, colors.outlineVariant)
     ) {
         Column {

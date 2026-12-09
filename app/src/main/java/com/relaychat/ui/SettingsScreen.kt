@@ -171,22 +171,38 @@ fun SettingsScreen(
 ) {
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         PageHeader("Settings", onBack)
-        LazyColumn(Modifier.widthIn(max = 720.dp).fillMaxWidth(), contentPadding = PaddingValues(vertical = 12.dp)) {
-            item { SettingsHeading("Chat") }
-            item { SettingsRow(GlyphShape.APPEARANCE, "Appearance", "Theme, fonts, and text size", onAppearance) }
-            item { SettingsRow(GlyphShape.DECK, "Assistants", "Profiles and reply defaults", onAssistants) }
-            item { SettingsRow(GlyphShape.PROMPT, "Saved prompts", "Reusable text for the composer", onSavedPrompts) }
-            item { SettingsRow(GlyphShape.SPEECH, "Speech", "Voice, playback speed, and autoplay", onSpeech) }
-            item { SettingsHeading("Connections") }
-            item { SettingsRow(GlyphShape.KEY, "Providers", "API keys and custom endpoints", onProviders) }
-            item { SettingsRow(GlyphShape.LAYERS, "Models", "Capabilities, limits, and favorites", onModels) }
-            item { SettingsRow(GlyphShape.SEARCH, "Web search", "Tavily API key", onWebSearch) }
-            item { SettingsHeading("Data and activity") }
-            item { SettingsRow(GlyphShape.BACKUP, "Back up & restore", "Local ZIP backups", onBackup) }
-            item { SettingsRow(GlyphShape.ACTIVITY, "Usage & request log", "Token totals, spend estimates, and recent requests", onRequestActivity) }
-            item { SettingsRow(GlyphShape.RETRY, "Active tasks", "Progress for running requests", onActiveTasks) }
-            item { SettingsHeading("App") }
-            item { SettingsRow(GlyphShape.DECK, "About", "Version, privacy, and support", onAbout) }
+        LazyColumn(
+            Modifier.widthIn(max = 600.dp).fillMaxWidth(),
+            contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 22.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            item("chat") {
+                SettingsGroup("Chat") {
+                    SettingsRow(GlyphShape.APPEARANCE, "Appearance", "Theme, fonts, and text size", onAppearance)
+                    SettingsRow(GlyphShape.DECK, "Assistants", "Profiles and reply defaults", onAssistants)
+                    SettingsRow(GlyphShape.PROMPT, "Saved prompts", "Reusable text for the composer", onSavedPrompts)
+                    SettingsRow(GlyphShape.SPEECH, "Speech", "Voice, playback speed, and autoplay", onSpeech)
+                }
+            }
+            item("connections") {
+                SettingsGroup("Connections") {
+                    SettingsRow(GlyphShape.KEY, "Providers", "API keys and custom endpoints", onProviders)
+                    SettingsRow(GlyphShape.LAYERS, "Models", "Capabilities, limits, and favorites", onModels)
+                    SettingsRow(GlyphShape.SEARCH, "Web search", "Tavily API key", onWebSearch)
+                }
+            }
+            item("data") {
+                SettingsGroup("Data and activity") {
+                    SettingsRow(GlyphShape.BACKUP, "Back up & restore", "Local ZIP backups", onBackup)
+                    SettingsRow(GlyphShape.ACTIVITY, "Usage & request log", "Token totals, spend, and requests", onRequestActivity)
+                    SettingsRow(GlyphShape.RETRY, "Active tasks", "Progress for running requests", onActiveTasks)
+                }
+            }
+            item("about") {
+                SettingsGroup("App") {
+                    SettingsRow(GlyphShape.DECK, "About", "Version, privacy, and support", onAbout)
+                }
+            }
         }
     }
 }
@@ -207,13 +223,20 @@ internal fun SettingsStatus(message: String, isError: Boolean = false) {
 }
 
 @Composable
-private fun SettingsHeading(label: String) {
-    Text(
-        label,
-        Modifier.padding(start = 16.dp, top = 16.dp, bottom = 3.dp).semantics { heading() },
-        color = MaterialTheme.colorScheme.primary,
-        style = MaterialTheme.typography.labelLarge
-    )
+private fun SettingsGroup(label: String, content: @Composable ColumnScope.() -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            label, Modifier.padding(start = 5.dp).semantics { heading() },
+            color = colors.primary, style = MaterialTheme.typography.titleSmall
+        )
+        Surface(
+            Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
+            color = colors.outlineVariant, border = BorderStroke(1.dp, colors.outlineVariant)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp), content = content)
+        }
+    }
 }
 
 @Composable
@@ -224,14 +247,14 @@ private fun SettingsRow(glyph: GlyphShape, label: String, summary: String, onCli
         supportingContent = { Text(summary, style = MaterialTheme.typography.bodySmall) },
         leadingContent = {
             Surface(shape = RoundedCornerShape(12.dp), color = colors.primaryContainer) {
-                Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {
-                    Glyph(glyph, colors.onPrimaryContainer, 21.dp)
+                Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                    Glyph(glyph, colors.onPrimaryContainer, 18.dp)
                 }
             }
         },
         trailingContent = { Glyph(GlyphShape.RIGHT, colors.onSurfaceVariant, 16.dp) },
         modifier = Modifier.clickable(role = Role.Button, onClick = onClick),
-        colors = ListItemDefaults.colors(containerColor = colors.background)
+        colors = ListItemDefaults.colors(containerColor = colors.surfaceContainerLowest)
     )
 }
 

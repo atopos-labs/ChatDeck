@@ -47,6 +47,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -62,8 +63,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconToggleButton
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -86,8 +85,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -99,9 +100,11 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.widget.TextViewCompat
 import com.relaychat.ChatViewModel
@@ -126,6 +129,7 @@ import com.relaychat.data.supportsAttachmentInput
 import io.noties.markwon.AbstractMarkwonPlugin
 import io.noties.markwon.Markwon
 import io.noties.markwon.MarkwonConfiguration
+import io.noties.markwon.core.MarkwonTheme
 import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
 import io.noties.markwon.ext.tables.TablePlugin
 
@@ -245,22 +249,23 @@ internal fun ChatScreen(
             )
         } else {
             ChatHeader(
-                title, busy, onOpenDrawer, onNewChat, onEndPrivateChat,
+                title = title,
+                busy = busy,
+                onOpenDrawer = onOpenDrawer,
+                onNewChat = onNewChat,
+                onEndPrivateChat = onEndPrivateChat,
                 onFind = ({ findQuery = "" }).takeIf { !loadingChat && messages.isNotEmpty() },
-                onExport = ({ exportOpen = true }).takeIf { privateSession == null && !busy && !loadingChat && messages.isNotEmpty() }
+                onExport = ({ exportOpen = true }).takeIf { privateSession == null && !busy && !loadingChat && messages.isNotEmpty() },
+                modelControl = {
+                    ModelControl(model, !busy && !loadingChat) {
+                        focus.clearFocus()
+                        onPickModel()
+                    }
+                },
+                assistantControl = assistantControl
             )
         }
         if (!finding) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = 18.dp, end = 10.dp, top = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ModelControl(model, !busy && !loadingChat, Modifier.weight(1f)) {
-                    focus.clearFocus()
-                    onPickModel()
-                }
-                assistantControl()
-            }
             ChatContextMeter(privateSession?.id ?: chatId, contextLimit,
                 messages, draft, attachments, systemPrompt, compaction, compacting, fullContextNextSend, !busy && !loadingChat && !importingAttachment,
                 onCompactChat, onToggleFullContext)
@@ -421,100 +426,111 @@ private fun ChatHeader(
     onNewChat: () -> Unit,
     onEndPrivateChat: (() -> Unit)?,
     onFind: (() -> Unit)?,
-    onExport: (() -> Unit)?
+    onExport: (() -> Unit)?,
+    modelControl: @Composable () -> Unit,
+    assistantControl: @Composable () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     var actionsOpen by remember { mutableStateOf(false) }
-    Column {
-        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-            val compact = maxWidth / LocalDensity.current.fontScale < 400.dp
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 58.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                GlyphButton(GlyphShape.MENU, "Open chat history", onOpenDrawer)
-                if (onEndPrivateChat != null) Glyph(GlyphShape.LOCK, colors.primary, 18.dp, "Private chat")
+    val directFind = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale >= 360
+    Row(
+        Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        GlyphButton(GlyphShape.MENU, "Open chat history", onOpenDrawer, tint = colors.onSurface)
+        Column(Modifier.weight(1f).padding(start = 6.dp, end = 4.dp, top = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (onEndPrivateChat != null) Glyph(GlyphShape.LOCK, colors.primary, 16.dp)
                 Text(
                     title ?: stringResource(R.string.app_name),
-                    Modifier.weight(1f).padding(horizontal = 6.dp).semantics { heading() },
+                    Modifier.semantics { heading() },
                     style = MaterialTheme.typography.titleLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (onFind != null) GlyphButton(GlyphShape.SEARCH, "Find in chat", onFind)
-                if (compact && onExport != null) {
-                    Box {
-                        GlyphButton(GlyphShape.MORE, "More chat actions", { actionsOpen = true })
-                        DropdownMenu(actionsOpen, onDismissRequest = { actionsOpen = false }) {
-                            ActionMenuItem(GlyphShape.EXPORT, "Export chat", onClick = { actionsOpen = false; onExport() })
-                            if (title != null) {
-                                ActionMenuItem(GlyphShape.PLUS, "New chat", enabled = !busy,
-                                    onClick = { actionsOpen = false; onNewChat() })
-                            }
-                        }
+            }
+            modelControl()
+        }
+        if (directFind && onFind != null) GlyphButton(GlyphShape.SEARCH, "Find in chat", onFind)
+        assistantControl()
+        if (onEndPrivateChat != null) {
+            GlyphButton(GlyphShape.CLOSE, "End private chat", onEndPrivateChat)
+        }
+        if ((onFind != null && !directFind) || onExport != null || (title != null && onEndPrivateChat == null)) {
+            Box {
+                GlyphButton(GlyphShape.MORE, "More chat actions", { actionsOpen = true })
+                DropdownMenu(actionsOpen, onDismissRequest = { actionsOpen = false }) {
+                    if (onFind != null && !directFind) {
+                        ActionMenuItem(GlyphShape.SEARCH, "Find in chat", onClick = { actionsOpen = false; onFind() })
                     }
-                } else {
-                    if (onExport != null) GlyphButton(GlyphShape.EXPORT, "Export chat", onExport)
-                    if (onEndPrivateChat != null) GlyphButton(GlyphShape.CLOSE, "End private chat", onEndPrivateChat)
-                    else if (title != null) GlyphButton(GlyphShape.PLUS, "New chat", onNewChat, enabled = !busy)
+                    if (onExport != null) {
+                        ActionMenuItem(GlyphShape.EXPORT, "Export chat", onClick = { actionsOpen = false; onExport() })
+                    }
+                    if (title != null && onEndPrivateChat == null) {
+                        ActionMenuItem(GlyphShape.PLUS, "New chat", enabled = !busy,
+                            onClick = { actionsOpen = false; onNewChat() })
+                    }
                 }
             }
         }
-        HorizontalDivider(color = colors.outlineVariant)
     }
 }
 
 @Composable
-private fun ModelControl(model: ChatModel?, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun ModelControl(model: ChatModel?, enabled: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val tint = if (enabled) colors.primary else colors.onSurfaceVariant
     Surface(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.semantics {
+        modifier = Modifier.semantics {
             if (model != null) contentDescription = "${model.label}, ${model.provider.label}. Change model"
         },
-        shape = RoundedCornerShape(12.dp),
-        color = colors.surface,
-        border = BorderStroke(1.dp, colors.outline)
+        color = colors.background,
+        shape = MaterialTheme.shapes.small
     ) {
         Row(
-            Modifier.heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 5.dp),
+            Modifier.heightIn(min = 48.dp).padding(end = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val compact = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 295
             if (model == null) {
-                Text("Choose a model", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleMedium)
+                Text("Choose a model", Modifier.weight(1f, fill = false), maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium, color = tint)
             } else {
-                Box(Modifier.clearAndSetSemantics {}) { ProviderMark(model.provider, 24.dp) }
-                val style = MaterialTheme.typography.titleMedium
-                BoxWithConstraints(Modifier.weight(1f)) {
+                Glyph(GlyphShape.LAYERS, tint, 14.dp)
+                val style = MaterialTheme.typography.labelMedium
+                BoxWithConstraints(Modifier.weight(1f, fill = false)) {
                     val width = constraints.maxWidth
                     val measurer = rememberTextMeasurer()
-                    val label = remember(model.label, style, width, measurer) {
-                        modelHeaderLabel(model.label) { candidate ->
+                    val label = remember(model.label, style, width, measurer, compact) {
+                        if (compact) model.label else modelHeaderLabel(model.label) { candidate ->
                             measurer.measure(candidate, style, softWrap = false, maxLines = 1).size.width <= width
                         }
                     }
-                    Column(Modifier.clearAndSetSemantics {}) {
-                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = style)
-                        Text(model.provider.label, style = MaterialTheme.typography.labelSmall,
-                            color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+                    Text(
+                        label, Modifier.clearAndSetSemantics {}, color = tint,
+                        maxLines = if (compact) 2 else 1, overflow = TextOverflow.Ellipsis, style = style
+                    )
                 }
             }
-            Glyph(GlyphShape.DOWN, colors.onSurfaceVariant, 14.dp)
+            Glyph(GlyphShape.DOWN, tint, 12.dp)
         }
     }
 }
 
+private data class StarterPrompt(val icon: GlyphShape, val label: String, val prompt: String)
+
 private val starterPrompts = listOf(
-    "Plan a project" to "Help me turn a project idea into a concrete plan. Start by asking me about my goal and timeline.",
-    "Learn a topic" to "Help me learn a new topic. Ask me what I want to learn and what I already know.",
-    "Improve my writing" to "Help me revise something I wrote. Ask me for the draft, the audience, and the tone I want."
+    StarterPrompt(GlyphShape.CALENDAR, "Plan a project",
+        "Help me turn a project idea into a concrete plan. Start by asking me about my goal and timeline."),
+    StarterPrompt(GlyphShape.LAYERS, "Learn a topic",
+        "Help me learn a new topic. Ask me what I want to learn and what I already know."),
+    StarterPrompt(GlyphShape.EDIT, "Edit my writing",
+        "Help me revise something I wrote. Ask me for the draft, the audience, and the tone I want.")
 )
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Welcome(
     model: ChatModel?,
@@ -525,46 +541,77 @@ private fun Welcome(
     onStarter: (String) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp)) {
-        Surface(shape = RoundedCornerShape(20.dp), color = colors.surfaceContainer) {
-            Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Surface(shape = RoundedCornerShape(12.dp), color = colors.primaryContainer) {
-                        Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
-                            Glyph(if (privateChat) GlyphShape.LOCK else GlyphShape.DECK, colors.onPrimaryContainer, 24.dp)
-                        }
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        val height = maxHeight
+        val condensed = maxWidth / LocalDensity.current.fontScale < 290.dp
+        val titleStyle = if (condensed) MaterialTheme.typography.displaySmall.copy(fontSize = 38.sp, lineHeight = 40.sp)
+        else MaterialTheme.typography.displaySmall
+        Column(
+            Modifier.widthIn(max = 460.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+                .heightIn(min = height).padding(horizontal = 24.dp, vertical = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically)
+        ) {
+            Box(
+                Modifier.size(if (condensed) 46.dp else 56.dp).background(
+                    Brush.linearGradient(listOf(colors.primaryContainer, colors.surfaceContainerHighest)),
+                    RoundedCornerShape(17.dp)
+                ),
+                contentAlignment = Alignment.Center
+            ) {
+                Glyph(if (privateChat) GlyphShape.LOCK else GlyphShape.DECK, colors.primary, 28.dp)
+            }
+            Text(
+                when {
+                    privateChat -> "Start a private chat"
+                    setup != null -> "Get started"
+                    else -> "What’s on your mind?"
+                },
+                Modifier.semantics { heading() }, style = titleStyle, textAlign = TextAlign.Center
+            )
+            if (privateChat) {
+                Text(
+                    "This chat disappears when you leave it. Your model provider still receives what you send.",
+                    style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant, textAlign = TextAlign.Center
+                )
+            }
+            if (setup != null) {
+                Text(
+                    when {
+                        model?.provider?.enabled == false -> "Enable ${model.provider.label} to use this model."
+                        model != null -> "Add an API key for ${model.provider.label} to use this model."
+                        setup.icon == GlyphShape.KEY ->
+                            "Connect an API key to chat with your models. Usage is billed by your provider."
+                        else -> "Your provider is connected. Choose a model for this chat."
+                    },
+                    Modifier.widthIn(max = 300.dp), style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant, textAlign = TextAlign.Center
+                )
+                if (!setupInComposer) {
+                    Button(
+                        onClick = setup.open, modifier = Modifier.heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        ActionLabel(setup.icon, setup.label)
                     }
-                    Text(
-                        when {
-                            privateChat -> "Start a private chat"
-                            setup != null -> "Get started"
-                            else -> "Start a chat"
-                        },
-                        Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium
-                    )
                 }
-                if (privateChat) {
-                    Text("This chat disappears when you leave it. Your model provider still receives what you send.",
-                        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-                }
-                if (setup != null) {
-                    Text(
-                        when {
-                            model?.provider?.enabled == false -> "Enable ${model.provider.label} to use this model."
-                            model != null -> "Add an API key for ${model.provider.label} to use this model."
-                            setup.icon == GlyphShape.KEY ->
-                                "Add an API key from a provider you use. Requests use that provider’s quota and billing."
-                            else -> "Your provider is connected. Choose a model for this chat."
-                        },
-                        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant
-                    )
-                    if (!setupInComposer) {
-                        Button(onClick = setup.open) { ActionLabel(setup.icon, setup.label) }
-                    }
-                } else if (!privateChat && showStarters) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        starterPrompts.forEach { (label, prompt) ->
-                            SuggestionChip(onClick = { onStarter(prompt) }, label = { Text(label) })
+            } else if (!privateChat && showStarters) {
+                Column(Modifier.widthIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    starterPrompts.forEach { starter ->
+                        Surface(
+                            onClick = { onStarter(starter.prompt) }, modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.medium, color = colors.surfaceContainerLowest,
+                            border = BorderStroke(1.dp, colors.outlineVariant)
+                        ) {
+                            Row(
+                                Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(11.dp)
+                            ) {
+                                Glyph(starter.icon, colors.primary, 18.dp)
+                                Text(starter.label, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                                Glyph(GlyphShape.RIGHT, colors.onSurfaceVariant, 14.dp)
+                            }
                         }
                     }
                 }
@@ -628,7 +675,6 @@ private fun Composer(
     var promptsOpen by rememberSaveable(chatId, privateSession?.id) { mutableStateOf(false) }
     var reviewingAttachments by rememberSaveable(chatId, privateSession?.id) { mutableStateOf(false) }
     Column {
-        HorizontalDivider(color = colors.outlineVariant)
         if (attachments.isNotEmpty() || importingAttachment) {
             Column(Modifier.padding(horizontal = 17.dp, vertical = 4.dp)) {
                 if (attachments.isNotEmpty()) {
@@ -656,12 +702,13 @@ private fun Composer(
             }
         }
         Surface(
-            Modifier.fillMaxWidth().padding(horizontal = 17.dp, vertical = 10.dp),
-            shape = RoundedCornerShape(20.dp),
-            color = colors.surfaceContainerLow,
-            border = BorderStroke(if (focused) 2.dp else 1.dp, composerBorder)
+            Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 10.dp),
+            shape = MaterialTheme.shapes.large,
+            color = colors.surfaceContainerLowest,
+            border = BorderStroke(1.dp, composerBorder),
+            shadowElevation = 1.dp
         ) {
-            Column(Modifier.padding(horizontal = 5.dp, vertical = 4.dp)) {
+            Column(Modifier.padding(horizontal = 6.dp, vertical = 3.dp)) {
                 BasicTextField(
                     value = draft,
                     onValueChange = onDraft,
@@ -714,9 +761,9 @@ private fun Composer(
                         modifier = Modifier.align(Alignment.CenterVertically).heightIn(min = 48.dp),
                         shape = RoundedCornerShape(24.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (busy) colors.primary else colors.secondary,
-                            contentColor = if (busy) colors.onPrimary else colors.onSecondary,
-                            disabledContainerColor = colors.primaryContainer,
+                            containerColor = colors.primary,
+                            contentColor = colors.onPrimary,
+                            disabledContainerColor = colors.surfaceContainerHigh,
                             disabledContentColor = colors.onSurfaceVariant
                         ),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
@@ -931,7 +978,11 @@ private fun MessageItem(
 
     if (message.role == MessageRole.USER) {
         val files = remember(message.attachmentData) { runCatching { decodeAttachments(message.attachmentData) }.getOrDefault(emptyList()) }
-        Column(Modifier.fillMaxWidth().padding(start = 15.dp), horizontalAlignment = Alignment.End) {
+        val compact = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 295
+        Column(
+            Modifier.fillMaxWidth().padding(start = if (compact) 18.dp else 38.dp),
+            horizontalAlignment = Alignment.End
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("You", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                 MessageActions(
@@ -944,12 +995,12 @@ private fun MessageItem(
             }
             Surface(
                 color = colors.primaryContainer,
-                shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = 14.dp, bottomEnd = 4.dp)
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
             ) {
                 Column {
                     if (text.isNotEmpty()) SelectionContainer {
                         Text(
-                            text, Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
+                            text, Modifier.padding(horizontal = 15.dp, vertical = 11.dp),
                             color = colors.onPrimaryContainer,
                             style = messageStyle
                         )
@@ -965,11 +1016,11 @@ private fun MessageItem(
     val answer = remember(text, metadata.sources) { inlineReplyCitations(text, metadata.sources) }
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.Top) {
-            BrandMark(25.dp, filled = false)
-            Spacer(Modifier.width(7.dp))
+            BrandMark(30.dp, filled = false)
+            Spacer(Modifier.width(9.dp))
             Column(Modifier.weight(1f)) {
-                Text(metadata.modelLabel ?: stringResource(R.string.app_name), style = MaterialTheme.typography.labelMedium,
-                    color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(metadata.modelLabel ?: stringResource(R.string.app_name), style = MaterialTheme.typography.titleSmall,
+                    color = colors.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 metadata.providerLabel?.takeUnless { it == metadata.modelLabel }?.let { provider ->
                     Text(provider, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1060,6 +1111,11 @@ private fun Markdown(text: String, appearance: ChatAppearance) {
     val markwon = remember(context) {
         Markwon.builder(context)
             .usePlugin(object : AbstractMarkwonPlugin() {
+                override fun configureTheme(builder: MarkwonTheme.Builder) {
+                    builder.headingBreakHeight(0)
+                        .headingTextSizeMultipliers(floatArrayOf(1.32f, 1.2f, 1.12f, 1.06f, 1f, 1f))
+                }
+
                 override fun configureConfiguration(builder: MarkwonConfiguration.Builder) {
                     builder.linkResolver { view, link ->
                         val uri = Uri.parse(link)

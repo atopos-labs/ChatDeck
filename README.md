@@ -6,15 +6,15 @@ ChatDeck is a native Android app for chatting with AI models, running scheduled 
 
 ## Screenshots
 
-| Chat | Chat drawer |
+| New chat | Conversation in dark mode |
 | --- | --- |
-| <img src="docs/screenshots/chat.png" width="230" alt="Chat conversation with a mint prompt bubble and an icon-based composer"> | <img src="docs/screenshots/drawer.png" width="230" alt="Chat history with shortcuts to Images, Schedules, Bookmarks, and Settings"> |
+| <img src="docs/screenshots/welcome.webp" width="230" alt="New chat with a serif heading and three prompt starters"> | <img src="docs/screenshots/chat.png" width="230" alt="Dark mode conversation with a violet prompt bubble and compact composer at 150% text size"> |
 
-| Settings | Usage in dark mode at 150% text |
+| Chat history | Settings |
 | --- | --- |
-| <img src="docs/screenshots/settings.webp" width="230" alt="Settings organized into sections with teal icons for each destination"> | <img src="docs/screenshots/usage-dark.webp" width="230" alt="Compact usage screen with the date selector, filters, token totals, and chart"> |
+| <img src="docs/screenshots/drawer.png" width="230" alt="Chat history with labeled shortcuts for images, schedules, bookmarks, and settings"> | <img src="docs/screenshots/settings.webp" width="230" alt="Settings grouped into rounded sections with an icon for each destination"> |
 
-The gallery includes every app section, dark mode, and large-text layouts with example data. [See the full screenshot gallery and UI review](docs/ux-review/README.md).
+[Usage in dark mode at 150% text](docs/screenshots/usage-dark.webp) · [Earlier UX review and screenshot gallery](docs/ux-review/README.md)
 
 ## Get started
 

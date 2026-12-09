@@ -203,6 +203,7 @@ internal fun LibrarySearch(query: String, label: String, onQueryChange: (String)
         modifier = modifier.fillMaxWidth(),
         label = { Text(label) },
         singleLine = true,
+        shape = MaterialTheme.shapes.medium,
         leadingIcon = { Glyph(GlyphShape.SEARCH, tint, 18.dp) },
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),

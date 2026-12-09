@@ -629,7 +629,7 @@ private fun RelayLayout(
                     ModalDrawerSheet(
                         drawerState = drawer,
                         modifier = Modifier.width(drawerWidth),
-                        drawerContainerColor = colors.surface,
+                        drawerContainerColor = colors.surfaceContainerLowest,
                         content = { drawerContent() }
                     )
                 }
@@ -664,7 +664,7 @@ fun PageHeader(title: String, onBack: () -> Unit, trailing: @Composable () -> Un
             )
             trailing()
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 
