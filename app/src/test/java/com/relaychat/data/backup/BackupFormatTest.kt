@@ -6,6 +6,7 @@ import com.relaychat.data.ChatFolderState
 import com.relaychat.data.MessageStatus
 import com.relaychat.data.Provider
 import com.relaychat.data.Role
+import com.relaychat.data.decodeAttachments
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -297,10 +298,54 @@ class BackupFormatTest {
     }
 
     @Test
-    fun decodeRejectsDuplicateAttachmentIds() {
+    fun versionSixRoundTripRestoresSharedAttachmentReferencesInBothMessages() {
+        val branchAttachment = attachmentOne.copy(
+            messageId = attachmentTwo.messageId,
+            conversationId = attachmentTwo.conversationId
+        )
+        val branched = snapshot.copy(attachments = snapshot.attachments + branchAttachment)
+        val decoded = BackupJson.decode(BackupJson.encode(branched, 1_700_000_000_200))
+        assertEquals(6, decoded.formatVersion)
+        assertEquals(branched, decoded)
+
+        val messages = planMerge(decoded, emptyList(), emptyList()).messages.associateBy { it.id }
+        assertEquals(
+            listOf(attachmentOne.id),
+            decodeAttachments(messages.getValue(attachmentOne.messageId).attachmentData).map { it.id }
+        )
+        assertEquals(
+            listOf(attachmentTwo.id, attachmentOne.id),
+            decodeAttachments(messages.getValue(attachmentTwo.messageId).attachmentData).map { it.id }
+        )
+    }
+
+    @Test
+    fun versionFiveReadsUniqueAttachmentsAndRejectsSharedIds() {
+        val root = encodedRoot().put("formatVersion", 5)
+        assertEquals(snapshot.attachments, BackupJson.decode(root.toString()).attachments)
+        val attachments = root.getJSONObject("data").getJSONArray("attachments")
+        attachments.getJSONObject(1).put("id", attachmentOne.id).put("size", attachmentOne.size)
+        assertRejected(root.toString())
+    }
+
+    @Test
+    fun decodeRejectsSharedAttachmentIdsWithDifferentSizes() {
         val root = encodedRoot()
         val attachments = root.getJSONObject("data").getJSONArray("attachments")
         attachments.getJSONObject(1).put("id", attachments.getJSONObject(0).getString("id"))
+        assertRejected(root.toString())
+    }
+
+    @Test
+    fun encodeAndDecodeRejectDuplicateAttachmentReferencesInOneMessage() {
+        val duplicate = snapshot.copy(attachments = listOf(attachmentOne, attachmentOne))
+        assertThrows(BackupException::class.java) {
+            BackupJson.encode(duplicate, 1_700_000_000_200)
+        }
+
+        val root = encodedRoot()
+        val attachments = root.getJSONObject("data").getJSONArray("attachments")
+        attachments.put(1, attachments.getJSONObject(0))
         assertRejected(root.toString())
     }
 

@@ -24,6 +24,7 @@ object DocumentText {
     private const val MAX_TOTAL_XML_BYTES = 32 * 1024 * 1024
     private const val MAX_ENTRIES = 2000
     private const val MAX_PARTS = 500
+    private const val WORD_NAMESPACE = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
     fun extract(file: File, mimeType: String?, name: String = file.name): String {
         if (!file.isFile || !file.canRead()) throw DocumentTextException("Cannot read this document. Please attach it again.")
@@ -147,15 +148,29 @@ object DocumentText {
 
     private fun docx(zip: Archive): String {
         val doc = zip.xml("word/document.xml")
-        val paragraphs = doc.getElementsByTagNameNS("http://schemas.openxmlformats.org/wordprocessingml/2006/main", "p")
+        val paragraphs = doc.getElementsByTagNameNS(WORD_NAMESPACE, "p")
         val result = StringBuilder()
         for (i in 0 until paragraphs.length) {
-            val texts = (paragraphs.item(i) as Element).getElementsByTagNameNS("http://schemas.openxmlformats.org/wordprocessingml/2006/main", "t")
-            val paragraph = buildString { for (j in 0 until texts.length) append(texts.item(j).textContent) }
-            appendBounded(result, paragraph + "\n")
+            val children = paragraphs.item(i).childNodes
+            for (j in 0 until children.length) appendWordText(result, children.item(j))
+            appendBounded(result, "\n")
             if (result.length >= MAX_TEXT_CHARS) break
         }
         return result.toString()
+    }
+
+    private fun appendWordText(out: StringBuilder, node: Node) {
+        if (out.length >= MAX_TEXT_CHARS || node !is Element) return
+        if (node.namespaceURI == WORD_NAMESPACE) {
+            when (node.localName) {
+                "p", "pPr", "rPr" -> return
+                "t" -> return appendBounded(out, node.textContent)
+                "tab", "ptab" -> return appendBounded(out, "\t")
+                "br", "cr" -> return appendBounded(out, "\n")
+            }
+        }
+        val children = node.childNodes
+        for (i in 0 until children.length) appendWordText(out, children.item(i))
     }
 
     private fun pptx(zip: Archive): String {

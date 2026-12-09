@@ -5,7 +5,10 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.room.withTransaction
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -91,6 +94,21 @@ internal class AttachmentStore(
         file(attachment.id).delete()
     }
 
+    suspend fun removeUnused(database: ChatDatabase, candidates: Set<String>, draftIds: Set<String>) {
+        if (candidates.isEmpty()) return
+        // Restore and branch operations also use Room transactions to publish attachment references.
+        database.withTransaction {
+            removeUnusedAttachmentFiles(root, candidates, draftIds, database.chatDao().storedAttachments())
+        }
+    }
+
+    // Only the first view model sweeps old files, before any composer can begin an import.
+    suspend fun cleanAtStartup(database: ChatDatabase, draftIds: Set<String>?) = startupLock.withLock {
+        if (startupChecked) return@withLock
+        startupChecked = true
+        if (draftIds != null) removeUnused(database, root.list().orEmpty().toSet(), draftIds)
+    }
+
     fun previewText(attachment: ChatAttachment, limit: Int): String =
         file(attachment.id).reader(Charsets.UTF_8).use { reader ->
             val buffer = CharArray(limit)
@@ -151,6 +169,8 @@ internal class AttachmentStore(
     }
 
     companion object {
+        private val startupLock = Mutex()
+        private var startupChecked = false
         const val MAX_FILES = 4
         const val MIB = 1024L * 1024L
         const val MAX_INLINE_BYTES = 12 * MIB
@@ -164,6 +184,20 @@ internal class AttachmentStore(
             "video/mp4", "video/mpeg", "video/mov", "video/quicktime", "video/webm"
         )
         private val textExtensions = setOf("txt", "md", "markdown", "csv", "tsv", "json", "xml", "log")
+    }
+}
+
+internal fun Iterable<String>.attachmentIds(): Set<String> =
+    flatMapTo(mutableSetOf()) { encoded -> decodeAttachments(encoded).map(ChatAttachment::id) }
+
+internal fun removeUnusedAttachmentFiles(
+    directory: File, candidates: Set<String>, draftIds: Set<String>, messageAttachments: List<String>
+) {
+    val unused = candidates - draftIds - messageAttachments.attachmentIds()
+    for (id in unused) {
+        if (runCatching { UUID.fromString(id).toString() }.getOrNull() != id) continue
+        val file = File(directory, id)
+        if (file.isFile && !file.delete() && file.exists()) throw IOException("Could not remove unused attachment.")
     }
 }
 

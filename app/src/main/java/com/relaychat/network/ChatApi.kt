@@ -8,12 +8,14 @@ import com.relaychat.data.CustomProvider
 import com.relaychat.data.GenerationPreferences
 import com.relaychat.data.ModelCapability
 import com.relaychat.data.ModelCatalogInfo
+import com.relaychat.data.ModelModality
 import com.relaychat.data.Provider
 import com.relaychat.data.ProviderProfile
 import com.relaychat.data.Role
 import com.relaychat.data.RequestFailure
 import com.relaychat.data.normalizeModelId
 import com.relaychat.data.objects
+import com.relaychat.data.supportsAttachmentInput
 import com.relaychat.data.withModelSettings
 import com.relaychat.data.requestFields
 import kotlinx.coroutines.channels.awaitClose
@@ -116,6 +118,7 @@ class ChatApi(
     internal suspend fun generateImage(target: StudioModel, key: String?, image: StudioRequest, options: ChatRequestOptions?): ByteArray {
         val provider = target.model.provider
         if (!provider.enabled) throw ChatFailure("Enable ${provider.label} in Settings first.")
+        if (!target.canGenerate) throw ChatFailure("Enable Text input and Image output for this model to create images.")
         if (image.references.isNotEmpty() && !target.edits) throw ChatFailure("This model does not accept reference images.")
         require(image.references.size <= MAX_IMAGE_REFERENCES && image.references.sumOf { it.bytes.size } <= MAX_IMAGE_BYTES)
         val endpoint = when (target.route) {
@@ -142,7 +145,7 @@ class ChatApi(
             val params = row.optJSONArray("supported_parameters")
             val supported = if (params == null) emptySet() else (0 until params.length()).mapTo(hashSetOf()) { params.optString(it) }
             StudioModel(ChatModel(provider, id, row.optString("name").ifBlank { id }), ImageRoute.OPENROUTER,
-                edits = "input_references" in supported, aspect = "aspect_ratio" in supported)
+                advertisedEdits = "input_references" in supported, aspect = "aspect_ratio" in supported)
         }
     }
 
@@ -579,13 +582,21 @@ private fun payload(
     val body = requestFields(providerBody)
     val modelFields = requestFields(model.settings.requestBody)
     modelFields.keys().forEach { field -> body.put(field, modelFields.get(field)) }
+    val acceptsText = model.supportsInput(ModelModality.TEXT)
+    if (!acceptsText && (!generation.systemPrompt.isNullOrBlank() ||
+            listOf("instructions", "system", "systemInstruction", "system_instruction").any { field ->
+                !body.isNull(field) && body.optString(field).isNotBlank()
+            })) {
+        throw ChatFailure("${model.label} has Text input disabled. Remove the system instructions or enable Text input.")
+    }
+    val requestTurns = if (acceptsText) turns else turns.withoutText(model)
     val maxOutput = generation.maxOutputTokens ?: model.settings.maxOutputTokens
     val protocol = model.provider.protocol
     val streaming = generation.streaming != false
     if (protocol == ChatProtocol.CHAT_COMPLETIONS && !generation.systemPrompt.isNullOrBlank()) {
         messages.put(JSONObject().put("role", "system").put("content", generation.systemPrompt))
     }
-    for (turn in mergeConsecutiveTurns(turns)) {
+    for (turn in mergeConsecutiveTurns(requestTurns)) {
         val role = when {
             turn.role == Role.USER -> "user"
             protocol == ChatProtocol.GEMINI -> "model"
@@ -616,6 +627,26 @@ private fun payload(
             }
         }
     }.apply { applyGenerationPreferences(model, generation) }
+}
+
+private fun List<ChatTurn>.withoutText(model: ChatModel): List<ChatTurn> {
+    fun supportedMedia(turn: ChatTurn) = turn.attachments.filter { attachment ->
+        when (attachment.mediaType.substringBefore('/').lowercase()) {
+            "image" -> model.supportsAttachmentInput(ModelModality.IMAGE)
+            "audio" -> model.supportsAttachmentInput(ModelModality.AUDIO)
+            "video" -> model.supportsAttachmentInput(ModelModality.VIDEO)
+            else -> false
+        }
+    }
+    val current = lastOrNull { it.role == Role.USER }
+    if (current == null || current.text.isNotBlank() || current.attachments.isEmpty() ||
+        supportedMedia(current).size != current.attachments.size) {
+        throw ChatFailure("${model.label} has Text input disabled. Send a supported media attachment without text or enable Text input.")
+    }
+    return mapNotNull { turn ->
+        val media = supportedMedia(turn)
+        if (media.isEmpty()) null else turn.copy(text = "", attachments = media)
+    }
 }
 
 private fun contentParts(protocol: ChatProtocol, turn: ChatTurn): JSONArray = JSONArray().apply {

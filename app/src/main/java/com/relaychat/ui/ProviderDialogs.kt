@@ -319,14 +319,16 @@ internal fun ModelSettingsDialog(
                         Text("Automatic settings follow the model catalog when available.", style = MaterialTheme.typography.bodySmall)
                         ModelFact("Chat inputs", resolved.copy(settings = defaults, hasSettingsOverride = false).inputSummary())
                     } else {
-                        if (resolved.provider.protocol != ChatProtocol.GEMINI) {
-                            Text("Chat accepts text and image attachments on this connection. Documents are sent as extracted text.",
-                                style = MaterialTheme.typography.bodySmall)
-                        }
                         val chatInputs = if (resolved.provider.protocol == ChatProtocol.GEMINI) {
                             listOf(ModelModality.TEXT, ModelModality.IMAGE, ModelModality.AUDIO, ModelModality.VIDEO)
                         } else listOf(ModelModality.TEXT, ModelModality.IMAGE)
                         SettingsChips("Chat inputs", chatInputs, input, !saving) { input = it }
+                        if (ModelModality.TEXT !in input) {
+                            Text("Send supported media without a prompt or documents. Earlier text is left out of requests.",
+                                style = MaterialTheme.typography.bodySmall)
+                        } else if (resolved.provider.protocol != ChatProtocol.GEMINI) {
+                            Text("Documents are sent as extracted text.", style = MaterialTheme.typography.bodySmall)
+                        }
                         SettingsChips("Outputs", ModelModality.entries, output, !saving) { output = it }
                         SettingsChips("Capabilities", ModelCapability.entries, capabilities, !saving) { capabilities = it }
                         SettingField("Context limit (tokens)", context, {

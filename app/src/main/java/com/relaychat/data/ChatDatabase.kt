@@ -193,6 +193,12 @@ interface ChatDao {
     @Query("SELECT * FROM Message WHERE conversationId = :chatId ORDER BY position")
     suspend fun messages(chatId: String): List<Message>
 
+    @Query("SELECT attachmentData FROM Message WHERE attachmentData != '[]' AND conversationId IN (:ids) AND position > :after")
+    suspend fun attachmentsInChats(ids: List<String>, after: Int = -1): List<String>
+
+    @Query("SELECT attachmentData FROM Message WHERE attachmentData != '[]'")
+    suspend fun storedAttachments(): List<String>
+
     @Query("SELECT * FROM Conversation ORDER BY updatedAt DESC, id")
     suspend fun allConversations(): List<Conversation>
 

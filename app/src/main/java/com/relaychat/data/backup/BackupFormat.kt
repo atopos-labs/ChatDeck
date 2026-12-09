@@ -13,7 +13,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 internal const val BACKUP_FORMAT = "chatdeck.backup"
-internal const val BACKUP_FORMAT_VERSION = 5
+internal const val BACKUP_FORMAT_VERSION = 6
 internal const val BACKUP_JSON_ENTRY = "backup.json"
 internal const val BACKUP_ATTACHMENT_ENTRY_PREFIX = "attachments/"
 
@@ -143,7 +143,8 @@ internal data class BackupSnapshot(
  * Version 1 stored chats and messages only. Version 2 adds timestamps, custom-provider references,
  * chat folders, and attachment descriptors. Version 3 adds reply metadata, all stored reply
  * alternatives with their active ordinal, assistant profiles, and the assistant settings assigned
- * to a conversation. Attachment bytes live in sibling ZIP entries and are bounded by
+ * to a conversation. Version 6 allows messages to share an attachment file. Attachment bytes
+ * live in sibling ZIP entries and are bounded by
  * [BackupArchive]. Unknown root, `data`, conversation, message, attachment, and folder fields are
  * ignored. A newer `formatVersion` is rejected instead of being imported partially. See
  * BACKUP-FORMAT.md.
@@ -253,7 +254,7 @@ internal object BackupJson {
         }
 
         val attachments = if (versionNumber >= 2) {
-            decodeAttachments(data, messagesById)
+            decodeAttachments(data, messagesById, versionNumber.toInt())
         } else {
             emptyList()
         }
@@ -296,26 +297,38 @@ internal object BackupJson {
 
     private fun decodeAttachments(
         data: JSONObject,
-        messagesById: Map<String, BackupMessage>
+        messagesById: Map<String, BackupMessage>,
+        version: Int
     ): List<BackupAttachment> {
         val array = data.arrayValue("attachments")
         if (array.length() > MAX_ATTACHMENTS) {
             throw BackupException("This backup has more attachments than ChatDeck can restore.")
         }
-        val attachments = ArrayList<BackupAttachment>(array.length())
-        val attachmentIds = HashSet<String>(array.length())
-        val perMessage = HashMap<String, Int>()
-        for (index in 0 until array.length()) {
-            val attachment = array.objectValue(index).toAttachment()
-            val message = messagesById[attachment.messageId] ?: throw damaged()
-            if (message.conversationId != attachment.conversationId) throw damaged()
-            if (!attachmentIds.add(attachment.id)) throw damaged()
-            val count = (perMessage[attachment.messageId] ?: 0) + 1
-            if (count > MAX_ATTACHMENTS_PER_MESSAGE) throw damaged()
-            perMessage[attachment.messageId] = count
-            attachments += attachment
-        }
+        val attachments = List(array.length()) { index -> array.objectValue(index).toAttachment() }
+        validateAttachmentReferences(attachments, messagesById, allowSharing = version >= 6) { throw damaged() }
         return attachments
+    }
+
+    private fun validateAttachmentReferences(
+        attachments: List<BackupAttachment>,
+        messagesById: Map<String, BackupMessage>,
+        allowSharing: Boolean,
+        reject: () -> Nothing
+    ) {
+        val sizesById = HashMap<String, Long>()
+        val idsByMessage = HashMap<String, MutableSet<String>>()
+        attachments.forEach { attachment ->
+            val message = messagesById[attachment.messageId] ?: reject()
+            if (message.conversationId != attachment.conversationId) reject()
+            val existingSize = sizesById.putIfAbsent(attachment.id, attachment.size)
+            if (existingSize != null && (!allowSharing || existingSize != attachment.size)) reject()
+            val messageAttachments = idsByMessage.getOrPut(attachment.messageId) {
+                HashSet(MAX_ATTACHMENTS_PER_MESSAGE)
+            }
+            if (!messageAttachments.add(attachment.id) || messageAttachments.size > MAX_ATTACHMENTS_PER_MESSAGE) {
+                reject()
+            }
+        }
     }
 
     private fun decodeAssistants(data: JSONObject): List<BackupAssistant> {
@@ -700,27 +713,19 @@ internal object BackupJson {
                 }
             }
         }
-        val attachmentIds = HashSet<String>(snapshot.attachments.size)
-        val perMessage = HashMap<String, Int>()
         snapshot.attachments.forEach { attachment ->
-            val message = messagesById[attachment.messageId]
             if (!isAttachmentId(attachment.id) ||
-                message == null ||
-                message.conversationId != attachment.conversationId ||
                 attachment.name.isBlank() ||
                 attachment.name.length > MAX_ATTACHMENT_NAME_CHARS ||
                 attachment.mediaType.isBlank() ||
                 attachment.mediaType.length > MAX_MEDIA_TYPE_CHARS ||
-                attachment.size !in 1..MAX_ATTACHMENT_BYTES ||
-                !attachmentIds.add(attachment.id)
+                attachment.size !in 1..MAX_ATTACHMENT_BYTES
             ) {
                 throw BackupException("Some local attachments can’t be backed up because they are outside ChatDeck’s limits.")
             }
-            val count = (perMessage[attachment.messageId] ?: 0) + 1
-            if (count > MAX_ATTACHMENTS_PER_MESSAGE) {
-                throw BackupException("Some local attachments can’t be backed up because they are outside ChatDeck’s limits.")
-            }
-            perMessage[attachment.messageId] = count
+        }
+        validateAttachmentReferences(snapshot.attachments, messagesById, allowSharing = true) {
+            throw BackupException("Some local attachments can’t be backed up because they are outside ChatDeck’s limits.")
         }
         if (snapshot.folders.folders.size > MAX_FOLDERS) {
             throw BackupException("Your chat folders are too large for one backup file.")

@@ -115,17 +115,17 @@ class ChatBackupService(context: Context) {
                     assistants = dao.allAssistants().map { it.toBackup() }
                 )
             }
-            val attachmentFiles = snapshot.attachments.map { attachment ->
+            val json = BackupJson.encode(snapshot, System.currentTimeMillis())
+            val attachmentFiles = snapshot.attachments.distinctBy { it.id }.map { attachment ->
                 BackupArchiveFile(attachment.id, attachmentStore.file(attachment.id), attachment.size)
             }
-            val json = BackupJson.encode(snapshot, System.currentTimeMillis())
             val output = applicationContext.contentResolver.openOutputStream(uri, "wt")
                 ?: throw BackupException("ChatDeck couldn’t open that location for writing.")
             output.use { stream -> BackupArchive.write(stream, json, attachmentFiles) }
             BackupExport(
                 conversations = snapshot.conversations.size,
                 messages = snapshot.messages.size,
-                attachments = snapshot.attachments.size,
+                attachments = attachmentFiles.size,
                 folders = snapshot.folders.folders.size,
                 assistants = snapshot.assistants.size,
                 replyAlternatives = snapshot.replyAlternatives.size
@@ -235,7 +235,7 @@ class ChatBackupService(context: Context) {
 
     private fun attachmentsFor(snapshot: BackupSnapshot, plan: BackupMergePlan): List<BackupAttachment> {
         val messageIds = plan.messages.mapTo(HashSet(plan.messages.size)) { it.id }
-        return snapshot.attachments.filter { it.messageId in messageIds }
+        return snapshot.attachments.filter { it.messageId in messageIds }.distinctBy { it.id }
     }
 
     private fun BackupMergePlan.preview(attachments: Int, folders: ChatFolderMergeResult) = RestorePreview(
@@ -244,10 +244,10 @@ class ChatBackupService(context: Context) {
     )
 
     private fun validateStagedAttachments(snapshot: BackupSnapshot, staged: Map<String, File>) {
-        val expectedIds = snapshot.attachments.mapTo(HashSet(snapshot.attachments.size)) { it.id }
-        if (expectedIds != staged.keys) throw invalidAttachment()
-        snapshot.attachments.forEach { attachment ->
-            if (staged[attachment.id]?.length() != attachment.size) throw invalidAttachment()
+        val filesById = snapshot.attachments.associateBy { it.id }
+        if (filesById.keys != staged.keys) throw invalidAttachment()
+        filesById.forEach { (id, attachment) ->
+            if (staged[id]?.length() != attachment.size) throw invalidAttachment()
         }
     }
 

@@ -62,7 +62,8 @@ internal class ImageStudio(
     private val dao = database.chatDao()
     private val directory = File(context.filesDir, "created_images")
     val history = dao.observeImageCreations()
-    private var imageCatalogs by mutableStateOf(emptyMap<String, List<StudioModel>>())
+    private var routerImageCatalog by mutableStateOf(emptyList<StudioModel>())
+    private var customImageCatalogs by mutableStateOf(emptyMap<String, List<ChatModel>>())
     var loadingCatalog by mutableStateOf(false)
         private set
     var catalogError by mutableStateOf<String?>(null)
@@ -76,9 +77,19 @@ internal class ImageStudio(
     private var job: Job? = null
 
     fun models(configured: Set<ProviderProfile>, catalogs: Map<ProviderProfile, List<ChatModel>>): List<StudioModel> =
-        (imageCatalogs.values.flatten() + studioPresets + (catalogs.values.flatten().map(providers::resolveModel) + providers.configuredCustomModels())
-            .mapNotNull(ChatModel::toStudioModel))
+        ((routerImageCatalog + studioPresets).mapNotNull(::resolveStudioModel) +
+            (customImageCatalogs.values.flatten() + catalogs.values.flatten() + providers.configuredCustomModels())
+                .mapNotNull { providers.resolveModel(it).toStudioModel() })
             .filter { it.model.provider in configured }.distinctBy(StudioModel::key)
+
+    private fun resolveStudioModel(model: StudioModel): StudioModel? {
+        val resolved = providers.resolveModel(model.model)
+        return if (model.route == ImageRoute.OPENROUTER) {
+            model.copy(model = resolved).takeIf(StudioModel::canGenerate)
+        } else {
+            resolved.toStudioModel()
+        }
+    }
 
     fun refreshCatalog(configured: Set<ProviderProfile>) {
         val missing = configured.filter {
@@ -93,10 +104,12 @@ internal class ImageStudio(
                     missing.forEach { provider -> launch {
                         try {
                             val connection = providers.connection(provider)
-                            val models = if (provider == Provider.OPENROUTER) api.routerImageModels(connection.key, connection.options)
-                            else api.listModels(provider, connection.key, connection.options, includeAll = true)
-                                .map(providers::resolveModel).mapNotNull(ChatModel::toStudioModel)
-                            imageCatalogs = imageCatalogs + (provider.name to models)
+                            if (provider == Provider.OPENROUTER) {
+                                routerImageCatalog = api.routerImageModels(connection.key, connection.options)
+                            } else {
+                                val models = api.listModels(provider, connection.key, connection.options, includeAll = true)
+                                customImageCatalogs = customImageCatalogs + (provider.name to models)
+                            }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (failure: Exception) {
@@ -108,8 +121,17 @@ internal class ImageStudio(
         }
     }
 
-    fun generate(model: StudioModel, prompt: String, aspect: ImageAspect, quality: ImageQuality, references: List<Uri>) {
+    fun generate(selection: StudioModel, prompt: String, aspect: ImageAspect, quality: ImageQuality, references: List<Uri>) {
         if (running || prompt.isBlank() || references.size > MAX_IMAGE_REFERENCES) return
+        val model = resolveStudioModel(selection)
+        if (model == null) {
+            error = "This model is unavailable for image generation. Check its Text input and Image output settings."
+            return
+        }
+        if (references.isNotEmpty() && !model.edits) {
+            error = "This model does not accept reference images."
+            return
+        }
         running = true
         error = null
         created = null

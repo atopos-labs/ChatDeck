@@ -5,10 +5,13 @@ import com.relaychat.data.AttachmentInput
 import com.relaychat.data.ChatCompaction
 import com.relaychat.data.ChatTurn
 import com.relaychat.data.CatalogFeature
+import com.relaychat.data.GenerationPreferences
 import com.relaychat.data.ModelCapability
 import com.relaychat.data.ModelModality
+import com.relaychat.data.ModelSettings
 import com.relaychat.data.Provider
 import com.relaychat.data.Role
+import com.relaychat.data.withModelSettings
 import com.relaychat.network.ChatRequestOptions
 import com.relaychat.network.ChatApi
 import com.relaychat.network.ChatFailure
@@ -45,6 +48,58 @@ class ChatApiTest {
     @After
     fun stop() {
         server.shutdown()
+    }
+
+    @Test
+    fun imageOnlyChatRejectsTextAndSystemInstructionsBeforeMakingARequest() = runBlocking {
+        val model = ChatModel(Provider.OPENAI, "fixture", "Fixture").withModelSettings(
+            ModelSettings(inputModalities = setOf(ModelModality.IMAGE))
+        )
+        val image = AttachmentInput("image/png", "aW1hZ2U=")
+        val imageTurn = ChatTurn(Role.USER, "", listOf(image))
+        val cases = listOf(
+            Triple(prompt, null, "Text input disabled"),
+            Triple(listOf(imageTurn.copy(text = "Attached document: note.txt\nPrivate text")), null, "Text input disabled"),
+            Triple(listOf(imageTurn.copy(attachments = listOf(image, AttachmentInput("text/plain", "dGV4dA==")))),
+                null, "Text input disabled"),
+            Triple(listOf(imageTurn), ChatRequestOptions(generation = GenerationPreferences(systemPrompt = "Private instructions")),
+                "Remove the system instructions"),
+            Triple(listOf(imageTurn), ChatRequestOptions(body = """{"instructions":"Private instructions"}"""),
+                "Remove the system instructions")
+        )
+        for ((turns, options, expectedError) in cases) {
+            events("data: {\"type\":\"response.completed\"}\n\n")
+            val failure = runCatching { api.stream(model, "test-key", turns, options).toList() }.exceptionOrNull()
+            assertTrue(failure is ChatFailure && failure.message.orEmpty().contains(expectedError))
+        }
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun imageOnlyChatKeepsMediaAndOmitsOlderTextAndExtractedDocuments() = runBlocking {
+        events(
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n\n",
+            "data: {\"type\":\"response.completed\"}\n\n"
+        )
+        val model = ChatModel(Provider.OPENAI, "fixture", "Fixture").withModelSettings(
+            ModelSettings(inputModalities = setOf(ModelModality.IMAGE))
+        )
+        val turns = listOf(
+            ChatTurn(Role.USER, "Attached document: note.txt\nPrivate text", listOf(AttachmentInput("image/png", "b2xk"))),
+            ChatTurn(Role.ASSISTANT, "Previous answer"),
+            ChatTurn(Role.USER, "", listOf(AttachmentInput("image/png", "bmV3")))
+        )
+        api.stream(model, "test-key", turns).toList()
+        val messages = JSONObject(server.takeRequest().body.readUtf8()).getJSONArray("input")
+        assertEquals(1, messages.length())
+        val parts = messages.getJSONObject(0).getJSONArray("content")
+        assertEquals(2, parts.length())
+        for ((index, data) in listOf("b2xk", "bmV3").withIndex()) {
+            val part = parts.getJSONObject(index)
+            assertEquals("input_image", part.getString("type"))
+            assertEquals("data:image/png;base64,$data", part.getString("image_url"))
+            assertFalse(part.has("text"))
+        }
     }
 
     @Test

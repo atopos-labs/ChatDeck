@@ -24,8 +24,16 @@ internal enum class ImageAspect(val label: String, val size: String?, val ratio:
 
 internal enum class ImageQuality(val label: String) { AUTO("Auto"), LOW("Low"), MEDIUM("Medium"), HIGH("High") }
 
-internal data class StudioModel(val model: ChatModel, val route: ImageRoute, val edits: Boolean = true, val aspect: Boolean = true) {
+internal data class StudioModel(
+    val model: ChatModel,
+    val route: ImageRoute,
+    val advertisedEdits: Boolean = true,
+    val aspect: Boolean = true
+) {
     val key: String get() = "${model.provider.name}:${model.id}"
+    val edits: Boolean get() = if (model.hasSettingsOverride) model.supportsInput(ModelModality.IMAGE) else advertisedEdits
+    val canGenerate: Boolean get() = !model.hasSettingsOverride ||
+        (ModelModality.IMAGE in model.settings.outputModalities && model.supportsInput(ModelModality.TEXT))
 }
 
 internal data class ImageInput(val mimeType: String, val bytes: ByteArray) {
@@ -46,17 +54,19 @@ internal const val MAX_IMAGE_JSON_BYTES = MAX_IMAGE_BYTES * 2L
 private val imageJson = "application/json".toMediaType()
 
 internal fun ChatModel.toStudioModel(): StudioModel? {
-    if (provider == Provider.OPENAI && id.startsWith("gpt-image-")) return StudioModel(this, ImageRoute.OPENAI)
-    val imageOutput = catalogInfo?.outputs?.any { it.equals("image", ignoreCase = true) } == true ||
-        ModelModality.IMAGE in settings.outputModalities
-    val imageInput = catalogInfo?.inputs?.any { it.equals("image", ignoreCase = true) } == true || supportsInput(ModelModality.IMAGE)
-    if (provider == Provider.GEMINI && id.startsWith("gemini-") && (id.contains("-image") || id.contains("nano-banana") || imageOutput)) {
-        return StudioModel(this, ImageRoute.GEMINI)
+    val imageOutput = ModelModality.IMAGE in settings.outputModalities ||
+        !hasSettingsOverride && catalogInfo?.outputs.orEmpty().any { it.equals("image", ignoreCase = true) }
+    val model = when {
+        provider == Provider.OPENAI && id.startsWith("gpt-image-") -> StudioModel(this, ImageRoute.OPENAI)
+        provider == Provider.GEMINI && id.startsWith("gemini-") &&
+            (id.contains("-image") || id.contains("nano-banana") || imageOutput) -> StudioModel(this, ImageRoute.GEMINI)
+        provider is CustomProvider && provider.protocol == ChatProtocol.CHAT_COMPLETIONS && imageOutput -> {
+            val imageInput = catalogInfo?.inputs.orEmpty().any { it.equals("image", ignoreCase = true) }
+            StudioModel(this, ImageRoute.CUSTOM_CHAT, advertisedEdits = imageInput || !hasSettingsOverride && supportsInput(ModelModality.IMAGE))
+        }
+        else -> return null
     }
-    if (provider is CustomProvider && provider.protocol == ChatProtocol.CHAT_COMPLETIONS && imageOutput) {
-        return StudioModel(this, ImageRoute.CUSTOM_CHAT, edits = imageInput)
-    }
-    return null
+    return model.takeIf(StudioModel::canGenerate)
 }
 
 internal fun imageRequestBody(target: StudioModel, image: StudioRequest, bodyOptions: String): RequestBody {
@@ -110,7 +120,11 @@ internal fun imageRequestBody(target: StudioModel, image: StudioRequest, bodyOpt
             references.forEach { content.put(imageUrlPart(it)) }
             val config = payload.optJSONObject("image_config") ?: JSONObject()
             aspect.ratio?.let { config.put("aspect_ratio", it) }
-            payload.put("model", modelId).put("stream", false).put("modalities", JSONArray().put("image").put("text"))
+            val modalities = JSONArray().put("image")
+            if (!target.model.hasSettingsOverride || ModelModality.TEXT in target.model.settings.outputModalities) {
+                modalities.put("text")
+            }
+            payload.put("model", modelId).put("stream", false).put("modalities", modalities)
                 .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
             if (config.length() != 0) payload.put("image_config", config)
         }

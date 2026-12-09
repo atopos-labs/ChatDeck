@@ -1,7 +1,7 @@
-# ChatDeck backup format (version 5)
+# ChatDeck backup format (version 6)
 
-ChatDeck backups are ZIP files. Version 5 contains `backup.json` plus one
-`attachments/<attachmentId>` entry for every saved attachment. The content is logical chat data,
+ChatDeck backups are ZIP files. Version 6 contains `backup.json` plus one
+`attachments/<attachmentId>` entry for every distinct attachment file. The content is logical chat data,
 not a copy of the Room database. API keys, provider profiles, request headers, request logs,
 preferences, and other app-private files are never included. `Conversation.customProviderId` and
 an assistant's `providerId` are preserved as references, but the provider's credentials, base URL,
@@ -11,7 +11,7 @@ settings are user data, not provider credentials.
 ```json
 {
   "format": "chatdeck.backup",
-  "formatVersion": 5,
+  "formatVersion": 6,
   "exportedAt": 1730000000000,
   "counts": {
     "conversations": 2,
@@ -101,10 +101,12 @@ settings are user data, not provider credentials.
 `provider` is a `Provider` enum name. `role`, `status`, and an assistant's `background` are
 `Role`, `MessageStatus`, and `AssistantBackground` enum names. `error`, `createdAt`,
 `customProviderId`, `assistantId`, `assistantOverrides`, `generationData`, `replyMetadata`, and `bookmarkedAt` are
-optional. Chats and messages are matched by their existing IDs. Attachment IDs are canonical UUIDs
-and each attachment is owned by exactly one message. The ZIP entry for an attachment is named
-`attachments/<attachmentId>` and its bytes must match the descriptor's `size`. Attachment order in
-the `attachments` array is preserved as the order shown in a message.
+optional. Chats and messages are matched by their existing IDs. Attachment IDs are canonical UUIDs.
+Each attachment descriptor references one message, and `counts.attachments` counts descriptors.
+Multiple messages can reference the same attachment ID if their descriptors agree on `size`.
+An attachment ID can appear only once per message. There is one ZIP entry for each distinct ID,
+named `attachments/<attachmentId>`, and its bytes must match the declared size. Attachment order
+in the `attachments` array is preserved as the order shown in each message.
 
 `variantOrdinal` is the active reply version shown in the message row. Every other stored version
 for that message appears in `replyAlternatives`, keyed by `(messageId, ordinal)`. The active version
@@ -120,7 +122,7 @@ whether the conversation selected its own model instead of inheriting the assist
 blobs are bounded JSON and are validated before anything is written.
 
 Version 2 added timestamps, custom-provider references, chat folders, and attachment descriptors.
-Version 1 contains only `backup.json` with chats and messages. Versions 1 through 4 are still readable.
+Version 1 contains only `backup.json` with chats and messages. Versions 1 through 5 are still readable.
 Version 4 adds the optional `bookmarkedAt` timestamp. Restored messages from earlier formats are unbookmarked. Fields that
 an older version could not store become `null`, empty, or `0`, and an older chat is considered
 unchanged when the only differences are fields that version could not store. In particular, reply
@@ -129,6 +131,9 @@ when comparing a version 1 or version 2 chat.
 
 Version 5 preserves the `archived` flag on each conversation. Chats imported from earlier versions
 start in the main list. Archive status is ignored when comparing an earlier backup to an existing chat.
+
+Version 6 supports shared attachment IDs so a backup can preserve the original attachment links
+when a chat is branched. Versions 2 through 5 require a distinct attachment ID per descriptor.
 
 ## Restore policy
 
@@ -156,7 +161,7 @@ start in the main list. Archive status is ignored when comparing an earlier back
 ## Limits
 
 - ZIP file: 64 MiB; JSON entry: 32 MiB; total uncompressed entries: 256 MiB.
-- Entry count: 50,001 including `backup.json`; attachments: 50,000.
+- Entry count: 50,001 including `backup.json`; attachment descriptors: 50,000.
 - 10,000 chats, 200,000 messages, 500,000 reply alternatives, 10,000 assistants, and 10,000
   folders.
 - Attachment: 12 MiB each and at most 4 per message. Attachment names: 160 characters. Media

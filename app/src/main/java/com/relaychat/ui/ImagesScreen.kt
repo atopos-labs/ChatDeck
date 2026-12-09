@@ -94,7 +94,7 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
     var pendingExport by rememberSaveable { mutableStateOf<String?>(null) }
     var exportDestination by rememberSaveable { mutableStateOf<String?>(null) }
     var actionNotice by remember { mutableStateOf<String?>(null) }
-    val target = models.firstOrNull { it.key == modelKey } ?: models.firstOrNull()
+    val target = if (modelKey == null) models.firstOrNull() else models.firstOrNull { it.key == modelKey }
     val configured = viewModel.configured
     val discoverable = configured.any { it == Provider.OPENROUTER || it is CustomProvider && it.protocol == ChatProtocol.CHAT_COMPLETIONS }
     val refresh: (() -> Unit)? = ({ studio.refreshCatalog(configured) }).takeIf { discoverable }
@@ -229,7 +229,12 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
             }
         } else {
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (target == null) {
+                if (target == null && models.isNotEmpty()) {
+                    Text("The selected image model is unavailable.")
+                    TextButton(enabled = !studio.running, onClick = { modelPicker = true }) {
+                        Text("Choose an image model")
+                    }
+                } else if (target == null) {
                     if (studio.loadingCatalog) ReplyDots("Finding image models")
                     else {
                         Text("Connect OpenAI, Gemini, OpenRouter, or a compatible image model to create images.")

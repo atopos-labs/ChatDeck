@@ -23,7 +23,7 @@ internal data class BackupArchiveContents(val json: String, val attachments: Map
  * ZIP container for a logical backup.
  *
  * Version 1 contains exactly one `backup.json` entry. Version 2 may also contain one
- * `attachments/<uuid>` entry per attachment descriptor. Readers reject unknown entry names,
+ * `attachments/<uuid>` entry per attachment ID. Readers reject unknown entry names,
  * directory entries, duplicate names, unsafe paths, and entry counts or uncompressed sizes beyond
  * the documented bounds. A reader that only understands version 1 can still use [read] with no
  * staging directory, which rejects attachment entries.

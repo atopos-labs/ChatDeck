@@ -28,6 +28,25 @@ class DocumentTextTest {
         "OEBPS/b.xhtml" to """<html xmlns="http://www.w3.org/1999/xhtml"><body><p>First</p></body></html>"""
     )
 
+    @Test fun docxPreservesTabsBreaksAndParagraphs() {
+        val entries = mapOf("word/document.xml" to """
+            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                <w:body>
+                    <w:p>
+                        <w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr>
+                        <w:r><w:t>In</w:t></w:r>
+                        <w:r><w:t>voice</w:t><w:tab/><w:t>123</w:t><w:br/><w:t>456</w:t></w:r>
+                        <w:r><w:cr/><w:t>Total</w:t></w:r>
+                    </w:p>
+                    <w:p><w:r><w:t>Paid</w:t></w:r></w:p>
+                </w:body>
+            </w:document>
+        """.trimIndent())
+        archive("docx", entries) { file ->
+            assertEquals("Invoice\t123\n456\nTotal\nPaid", DocumentText.extract(file, null))
+        }
+    }
+
     @Test fun epubRespectsSpineAndAllowsDoctype() {
         val chapter = """<!DOCTYPE html><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Second &amp; last</p></body></html>"""
         archive("epub", epub(chapter)) { assertEquals("First\n\n\nSecond & last", DocumentText.extract(it, null)) }

@@ -50,6 +50,7 @@ import com.relaychat.data.RequestFailure
 import com.relaychat.data.RequestSource
 import com.relaychat.data.RequestStatus
 import com.relaychat.data.Role
+import com.relaychat.data.attachmentIds
 import com.relaychat.data.compactionChunks
 import com.relaychat.data.compactionFingerprint
 import com.relaychat.data.compactionPrefix
@@ -107,6 +108,7 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.UUID
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 private val Context.relayPreferences by preferencesDataStore("relay_preferences")
@@ -268,9 +270,11 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 builtInConfigured = withContext(Dispatchers.IO) { vault.providers() }
                 tavilyConfigured = withContext(Dispatchers.IO) { vault.hasTavilyKey() }
                 if (!providerSettings.load()) notice = "Android couldn’t unlock some provider settings."
+                var draftsReadable = true
                 val saved = try {
                     preferences.data.first()
                 } catch (_: IOException) {
+                    draftsReadable = false
                     emptyPreferences()
                 }
                 for ((key, value) in saved.asMap()) {
@@ -278,9 +282,24 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     when {
                         key.name.startsWith(draftPreferencePrefix) -> drafts[key.name] = value
                         key.name.startsWith(attachmentPreferencePrefix) -> {
-                            val attachments = runCatching { decodeAttachments(value) }.getOrDefault(emptyList())
+                            val attachments = try {
+                                decodeAttachments(value)
+                            } catch (_: JSONException) {
+                                draftsReadable = false
+                                emptyList()
+                            }
                             attachmentDrafts[key.name] = attachments
                         }
+                    }
+                }
+                val protected = if (draftsReadable) draftAttachmentIds() else null
+                withContext(Dispatchers.IO) {
+                    try {
+                        attachmentStore.cleanAtStartup(database, protected)
+                    } catch (_: IOException) {
+                        // A later launch can retry file cleanup.
+                    } catch (_: JSONException) {
+                        // Preserve files when existing message references cannot be decoded.
                     }
                 }
                 val savedProvider = saved[defaultProviderPreference]?.let(providerSettings::provider)
@@ -474,8 +493,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         if (busy || importingAttachment || privateId != session?.id || attachment !in attachments) return
         if (session == null) saveAttachmentDraft(selectedId.value, attachments - attachment)
         else session.draftAttachments = attachments - attachment
-        val store = session?.attachmentStore ?: attachmentStore
-        (session?.scope ?: viewModelScope).launch(Dispatchers.IO) { store.remove(attachment) }
+        (session?.scope ?: viewModelScope).launch { removeUnusedAttachments(setOf(attachment.id), session) }
     }
 
     private fun saveAttachmentDraft(chatId: String?, value: List<ChatAttachment>) {
@@ -492,6 +510,27 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             } catch (_: IOException) {
                 notice = "Could not save the attachment draft on this device."
             }
+        }
+    }
+
+    private fun draftAttachmentIds(): Set<String> =
+        attachmentDrafts.values.flatMapTo(mutableSetOf()) { files -> files.map(ChatAttachment::id) }
+
+    private suspend fun removeUnusedAttachments(ids: Set<String>, session: PrivateChatSession? = null) {
+        if (ids.isEmpty()) return
+        try {
+            val protected = when {
+                session != null -> session.draftAttachments.mapTo(mutableSetOf(), ChatAttachment::id)
+                ready -> draftAttachmentIds()
+                else -> preferences.data.first().asMap().filterKeys { it.name.startsWith(attachmentPreferencePrefix) }
+                    .values.filterIsInstance<String>().attachmentIds() + draftAttachmentIds()
+            }
+            val store = session?.attachmentStore ?: attachmentStore
+            store.removeUnused(session?.database ?: database, ids, protected)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            notice = "Some unused attachment files could not be removed."
         }
     }
 
@@ -712,12 +751,17 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             else -> conversations.value.firstOrNull { it.id == chatId }?.let(::modelFor)
         } ?: return
         if (!canUse(model)) return
+        val textEnabled = model.supportsInput(ModelModality.TEXT)
+        if (!textEnabled && (prompt.isNotBlank() || attachments.any { it.isText })) {
+            notice = "Enable Text input for ${model.label} to send a written prompt or document."
+            return
+        }
         if (sendIssue?.chatId == chatId) clearSendIssue()
         val assistantId = if (session == null) draftAssistantId else session.assistantId
         val modelOverride = session?.modelOverride ?: hasDraftModelOverride
         val overrides = (session?.overrides ?: draftOverrides).encode()
         startReply(session, beforePrepare = { target ->
-            if (chatId != null && chatId !in fullContextSends && contextLimitFor(model) != null) {
+            if (textEnabled && chatId != null && chatId !in fullContextSends && contextLimitFor(model) != null) {
                 autoCompactBeforeSend(target, chatId, session, prompt, attachments)
             }
         }, onFailedBeforeReply = { reply, reason ->
@@ -835,6 +879,9 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             val original = history.firstOrNull { it.id == messageId && it.role == Role.USER }
                 ?: error("Missing prompt")
             val prefix = history.takeWhile { it.position < original.position }
+            if (!settings.model.supportsInput(ModelModality.TEXT)) {
+                throw ChatFailure("Enable Text input for ${settings.model.label} to edit a written prompt.")
+            }
             val edited = original.copy(text = prompt)
             val requestHistory = prefix + edited
             val compaction = requestHistory.validCompaction(dao.compaction(id))
@@ -852,9 +899,13 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         val dao = targetDatabase.chatDao()
         (session?.scope ?: viewModelScope).launch {
             try {
-                targetDatabase.withTransaction {
+                val removed = targetDatabase.withTransaction {
+                    val message = dao.message(id, messageId) ?: return@withTransaction emptySet<String>()
+                    val files = listOf(message.attachmentData).attachmentIds()
                     if (dao.deleteMessage(id, messageId) != 0) dao.touch(id, System.currentTimeMillis())
+                    files
                 }
+                removeUnusedAttachments(removed, session)
             } catch (failure: CancellationException) {
                 throw failure
             } catch (_: Exception) {
@@ -1007,6 +1058,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     ) {
         if (snapshot.newMessages.isEmpty()) throw ChatFailure("There are no additional older turns to compact.")
         val model = settings.model
+        if (!model.supportsInput(ModelModality.TEXT)) throw ChatFailure("Choose a model with Text input to compact this chat.")
         val contextLimit = contextLimitFor(model) ?: 8192
         val outputLimit = minOf(model.settings.maxOutputTokens ?: 2048, 2048, (contextLimit / 8).coerceAtLeast(1))
         val summaryLimit = minOf(outputLimit * 4, 4096)
@@ -1175,6 +1227,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 val chat = dao.conversation(id) ?: return@launch
                 val model = modelFor(chat)?.takeIf(::canUse)
                     ?: throw ChatFailure("Choose a connected model before generating a title.")
+                if (!model.supportsInput(ModelModality.TEXT)) throw ChatFailure("Choose a model with Text input to generate a title.")
                 val excerpts = dao.messages(id).asSequence()
                     .filter { it.status == MessageStatus.COMPLETE && it.text.isNotBlank() }
                     .take(5)
@@ -1252,10 +1305,15 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         if (busy || ids.isEmpty()) return
         viewModelScope.launch {
             try {
-                database.withTransaction {
-                    ids.chunked(200).forEach { dao.deleteConversations(it) }
+                val removed = database.withTransaction {
+                    val files = mutableSetOf<String>()
+                    for (chunk in ids.chunked(200)) {
+                        files += dao.attachmentsInChats(chunk).attachmentIds()
+                        dao.deleteConversations(chunk)
+                    }
+                    files
                 }
-                fullContextSends.removeAll(ids.toSet())
+                fullContextSends.removeAll(ids)
                 val attachments = ids.flatMap { id ->
                     saveDraft(id, "")
                     attachmentDrafts[attachmentDraftName(id)].orEmpty().also { saveAttachmentDraft(id, emptyList()) }
@@ -1263,7 +1321,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 if (selectedId.value in ids) {
                     if (privateChat == null) newChat() else select(null)
                 }
-                withContext(Dispatchers.IO) { attachments.forEach(attachmentStore::remove) }
+                removeUnusedAttachments(removed + attachments.map(ChatAttachment::id))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -1481,7 +1539,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 val recent = requestTurns(model, reply.history.recentMessages(reply.compaction), store)
                 reply.compaction?.let { listOf(it.asTurn()) + recent } ?: recent
             }
-            val mode = if (reply.settings.generation.webSearch == true) {
+            val mode = if (model.supportsInput(ModelModality.TEXT) && reply.settings.generation.webSearch == true) {
                 model.searchMode(tavilyConfigured, privateChat = session != null)
             } else null
             val generation = reply.settings.generation.copy(webSearch = mode == WebSearchMode.NATIVE)
@@ -1543,13 +1601,16 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     onFailedBeforeReply != null && runCatching { onFailedBeforeReply(reply, reason) }.getOrDefault(false)
                 if (originalPrompt != null) {
                     if (status == MessageStatus.COMPLETE) {
-                        targetDatabase.withTransaction {
+                        val removed = targetDatabase.withTransaction {
                             check(dao.message(reply.chat.id, originalPrompt.id) == originalPrompt)
+                            val files = dao.attachmentsInChats(listOf(reply.chat.id), originalPrompt.position).attachmentIds()
                             dao.deleteMessagesAfter(reply.chat.id, originalPrompt.position)
                             dao.update(reply.history.last())
                             dao.insert(listOf(completed))
                             dao.touch(reply.chat.id, System.currentTimeMillis())
+                            files
                         }
+                        removeUnusedAttachments(removed, session)
                     } else if (session == null || session === privateChat) {
                         val summary = reason ?: "Edit stopped."
                         notice = "$summary Original messages are still in this chat."
