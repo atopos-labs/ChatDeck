@@ -6,6 +6,21 @@ plugins {
 }
 
 android {
+    val releaseSigning = listOf(
+        "CHATDECK_KEYSTORE", "CHATDECK_STORE_PASSWORD", "CHATDECK_KEY_ALIAS", "CHATDECK_KEY_PASSWORD"
+    ).associateWith { providers.environmentVariable(it).orNull?.takeIf(String::isNotBlank) }
+    check(releaseSigning.values.all { it == null } || releaseSigning.values.none { it == null }) {
+        "Set all four ChatDeck release signing variables together."
+    }
+    val distributionKey = releaseSigning["CHATDECK_KEYSTORE"]?.let { path ->
+        signingConfigs.create("distribution") {
+            storeFile = file(path)
+            storePassword = releaseSigning["CHATDECK_STORE_PASSWORD"]
+            keyAlias = releaseSigning["CHATDECK_KEY_ALIAS"]
+            keyPassword = releaseSigning["CHATDECK_KEY_PASSWORD"]
+        }
+    }
+
     namespace = "com.relaychat"
     compileSdk = 35
 
@@ -13,8 +28,19 @@ android {
         applicationId = "com.relaychat"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.3.8"
+        versionCode = 13
+        versionName = "1.4.0"
+    }
+
+    buildTypes {
+        getByName("release") {
+            signingConfig = distributionKey
+        }
+        create("preview") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".preview"
+            signingConfig = signingConfigs.getByName("debug")
+        }
     }
 
     buildFeatures {

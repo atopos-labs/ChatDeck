@@ -110,6 +110,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -164,11 +165,21 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         }
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppearanceMode.LIGHT)
 
+    var ready by mutableStateOf(false)
+        private set
+    internal var storageOpenFailed by mutableStateOf(false)
+        private set
+    private var storageJob: Job? = null
+
+    private suspend fun awaitStorage() {
+        snapshotFlow { ready }.first { it }
+    }
+
     val selectedId = savedState.getStateFlow<String?>("selectedChat", null)
-    val conversations = dao.observeConversations().stateIn(
+    val conversations = dao.observeConversations().onStart { awaitStorage() }.stateIn(
         viewModelScope, SharingStarted.Eagerly, emptyList()
     )
-    val assistants = dao.observeAssistants().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val assistants = dao.observeAssistants().onStart { awaitStorage() }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     fun bookmarks(term: String) = dao.searchBookmarks(term)
     val savedPrompts = dao.observeSavedPrompts()
     internal val scheduledPrompts = dao.observeScheduledPrompts()
@@ -177,7 +188,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     val transcript = selectedId.flatMapLatest { id ->
         if (id == null) flowOf(Transcript(null, emptyList()))
         else dao.observeTranscript(id)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, Transcript(null, emptyList()))
+    }.onStart { awaitStorage() }.stateIn(viewModelScope, SharingStarted.Eagerly, Transcript(null, emptyList()))
 
     var draft by mutableStateOf("")
         private set
@@ -230,8 +241,6 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         private set
     internal var sendIssue by mutableStateOf<SendIssue?>(null)
         private set
-    var ready by mutableStateOf(false)
-        private set
     internal var tavilyConfigured by mutableStateOf(false)
         private set
     private var builtInConfigured by mutableStateOf(emptySet<Provider>())
@@ -270,9 +279,36 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             launch { spend.refreshPrices() }
             spend.preferences.map { it.contextLimits }.flowOn(Dispatchers.Default).collect { referenceContextLimits = it }
         }
+        openStorage()
         viewModelScope.launch {
+            for ((input, privateId) in sharedInputs) {
+                snapshotFlow { ready && !busy && !importingAttachment }.first { it }
+                val session = privateChat
+                if (session?.id != privateId) continue
+                if (session == null) select(null)
+                sharedInputRevision++
+                input.text?.let { text ->
+                    val prior = session?.draft ?: draft
+                    val combined = if (prior.isBlank()) text else "$prior\n\n$text"
+                    updateDraft(combined.take(MAX_PROMPT_CHARS), privateId)
+                    if (combined.length > MAX_PROMPT_CHARS) notice = "Shared text exceeded the draft limit."
+                }
+                if (input.uris.isNotEmpty()) {
+                    if (session == null) importAttachments(null, input.uris, sharedOverflow = input.attachmentOverflow)
+                    else session.scope.launch {
+                        importAttachments(null, input.uris, session, sharedOverflow = input.attachmentOverflow)
+                    }.join()
+                }
+            }
+        }
+    }
+
+    internal fun openStorage() {
+        if (ready || storageJob?.isActive == true) return
+        storageOpenFailed = false
+        storageJob = viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) { PrivateChatSession.removeAbandonedFiles(application) }
+                withContext(Dispatchers.IO) { PrivateChatSession.removeAbandonedFiles(getApplication<Application>()) }
                 database.withTransaction {
                     dao.recoverInterruptedReplies()
                     dao.recoverReplyAlternatives()
@@ -335,29 +371,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 val id = selectedId.value
                 select(if (id != null && dao.conversation(id) != null) id else null)
                 ready = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (_: Exception) {
-                notice = "$appName couldn’t open your local chat storage."
-            }
-        }
-        viewModelScope.launch {
-            for ((input, privateId) in sharedInputs) {
-                snapshotFlow { ready && !busy && !importingAttachment }.first { it }
-                val session = privateChat
-                if (session?.id != privateId) continue
-                if (session == null) select(null)
-                sharedInputRevision++
-                input.text?.let { text ->
-                    val prior = session?.draft ?: draft
-                    val combined = if (prior.isBlank()) text else "$prior\n\n$text"
-                    updateDraft(combined.take(MAX_PROMPT_CHARS), privateId)
-                    if (combined.length > MAX_PROMPT_CHARS) notice = "Shared text exceeded the draft limit."
-                }
-                if (input.uris.isNotEmpty()) {
-                    if (session == null) importAttachments(null, input.uris, sharedOverflow = input.attachmentOverflow)
-                    else session.scope.launch {
-                        importAttachments(null, input.uris, session, sharedOverflow = input.attachmentOverflow)
-                    }.join()
-                }
+                storageOpenFailed = true
             }
         }
     }
@@ -1416,6 +1433,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 models = models + (provider to api.listModels(provider, connection.key, connection.options))
             } catch (failure: ChatFailure) {
                 modelErrors = modelErrors + (provider to (failure.message ?: "Couldn’t load models."))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                modelErrors = modelErrors + (provider to "Couldn’t load models. Check the provider settings and retry.")
             } finally {
                 loadingModels = loadingModels - provider
                 modelJobs.remove(provider)

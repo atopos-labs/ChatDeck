@@ -17,6 +17,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.ViewModelProvider
 import com.relaychat.ui.RelayApp
 import com.relaychat.ui.RelayTheme
+import com.relaychat.ui.StorageStartupScreen
 import com.relaychat.ui.rememberChatAppearance
 
 class MainActivity : ComponentActivity() {
@@ -55,7 +56,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
             RelayTheme(dark) {
-                RelayApp(chatViewModel, appearance, chatAppearance)
+                if (chatViewModel.ready) {
+                    RelayApp(chatViewModel, appearance, chatAppearance)
+                } else {
+                    StorageStartupScreen(chatViewModel.storageOpenFailed, chatViewModel::openStorage)
+                }
             }
         }
     }

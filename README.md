@@ -18,9 +18,9 @@ The gallery includes every app section, dark mode, and large-text layouts with e
 
 ## Get started
 
-1. Build the debug APK and install it on Android 8.0 or newer using the [build instructions](#build-and-test).
-2. Open **Menu → Settings → Providers**. Choose a provider, enter its API key, and save. Use **Test connection** to check the setup.
-3. Return to chat, tap the model selector, and choose **Use model**. In **Settings → Models**, search by name or filter by **Images**, **Reasoning**, **Tools**, and **Favorites**. Tap **Save favorites** after changing your starred models.
+1. Install ChatDeck on Android 8.0 or newer. See [GitHub Releases](https://github.com/atopos-labs/ChatDeck/releases) or [build a preview APK](docs/releasing.md).
+2. Tap **Connect a provider** in a new chat. Choose a provider, enter its API key, and use **Save key** to check the connection. You can manage connections later under **Settings → Providers**.
+3. Return to chat and choose a model if one was not selected automatically. Tap a starter to insert an editable first message. In **Settings → Models**, search by name or filter by **Images**, **Reasoning**, **Tools**, and **Favorites**. Tap **Save favorites** after changing your starred models.
 
 ChatDeck uses the quota and billing of your selected API account. Model capabilities and availability depend on the provider and model.
 
@@ -60,6 +60,8 @@ In **Settings → Models**, select a provider and a model to see its reported ca
 
 ## Privacy and backups
 
+[Read the privacy policy](PRIVACY.md).
+
 - **Regular chats.** Chats, drafts, attachments, and usage records stay in app-private storage. The selected model provider receives the content needed to answer, and the provider’s data policies apply to that request.
 - **Private chats.** ChatDeck keeps the conversation and draft in memory and uses temporary storage for attachments. Ending the session discards that state. Android blocks screen capture while the session is open. The provider still receives the content you send.
 - **ZIP backup.** **Settings → Back up & restore** saves chat transcripts, active compaction summaries, assistants, reply versions, bookmarks, folders, and saved attachments. Restore merges the archive into existing data and keeps the device copy when IDs conflict. The ZIP is readable without a passphrase. Image creations can be exported separately from **Images → History**. See the [backup format](BACKUP-FORMAT.md) for the exact contents and version support.
@@ -85,5 +87,7 @@ Install the resulting APK on a connected device or running emulator.
 ```sh
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
+
+For preview builds, signed APKs, and Play upload bundles, see [Releasing ChatDeck](docs/releasing.md).
 
 Provider tests use local HTTP fixtures for request bodies, streaming events, image responses, and error handling. The [feature checklist](FEATURE_CHECKLIST.md) tracks shipped features and remaining work.

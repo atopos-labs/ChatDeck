@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -170,7 +171,10 @@ fun ModelPicker(
     var browseRefresh by remember { mutableIntStateOf(0) }
     val loading = if (browsing) browseLoading else provider in viewModel.loadingModels
     val modelError = if (browsing) browseError else viewModel.modelErrors[provider]
-    val catalog = (if (browsing) browsedModels else viewModel.models[provider].orEmpty()).map(viewModel::resolveModel)
+    val rawCatalog = if (browsing) browsedModels else viewModel.models[provider].orEmpty()
+    val catalog by remember(rawCatalog, viewModel) {
+        derivedStateOf { rawCatalog.map(viewModel::resolveModel) }
+    }
     fun catalogOnly(model: ChatModel): Boolean = model.catalogInfo?.chatCompatible?.not()
         ?: (model.id in storedCatalogOnly[model.provider.name].orEmpty())
     fun catalogState(forProvider: ProviderProfile): ModelCatalogState {
@@ -189,10 +193,12 @@ fun ModelPicker(
     val refresh = { if (browsing) browseRefresh++ else viewModel.refreshModels(provider) }
     val current = selected?.let(viewModel::resolveModel)
     val recent = remember(provider.name) { viewModel.recentModels.load(provider) }
-    val availableById = (catalog + listOfNotNull(current?.takeIf { it.provider.name == provider.name }) + recent +
-        favoriteIds.map { ChatModel(provider, it, it) }).distinctBy { it.id }.associateBy { it.id }
+    val availableById = remember(catalog, current, provider, recent, favoriteIds) {
+        (catalog + listOfNotNull(current?.takeIf { it.provider.name == provider.name }) + recent +
+            favoriteIds.map { ChatModel(provider, it, it) }).distinctBy { it.id }.associateBy { it.id }
+    }
     val query = search.trim()
-    val terms = query.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val terms = remember(query) { query.split(Regex("\\s+")).filter(String::isNotEmpty) }
     val sections = pickerSections(
         catalog, favoriteIds, recent, availableById, requiredInputs, terms,
         matchesFilters = { model ->
@@ -230,7 +236,7 @@ fun ModelPicker(
         else -> null
     }
     val choice = selectedChoice?.takeIf {
-        allFavorites || modelFilters == 0 || sections.contains(it.id) || it.id == manualModelId
+        allFavorites || (modelFilters == 0 && query.isEmpty()) || sections.contains(it.id) || it.id == manualModelId
     }
 
     fun saveFavorites(afterSave: () -> Unit = {}) {

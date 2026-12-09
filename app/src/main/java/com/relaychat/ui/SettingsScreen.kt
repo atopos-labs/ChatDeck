@@ -166,7 +166,8 @@ fun SettingsScreen(
     onSpeech: () -> Unit,
     onBackup: () -> Unit,
     onRequestActivity: () -> Unit,
-    onActiveTasks: () -> Unit
+    onActiveTasks: () -> Unit,
+    onAbout: () -> Unit
 ) {
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         PageHeader("Settings", onBack)
@@ -184,6 +185,8 @@ fun SettingsScreen(
             item { SettingsRow(GlyphShape.BACKUP, "Back up & restore", "Local ZIP backups", onBackup) }
             item { SettingsRow(GlyphShape.ACTIVITY, "Usage & request log", "Token totals, spend estimates, and recent requests", onRequestActivity) }
             item { SettingsRow(GlyphShape.RETRY, "Active tasks", "Progress for running requests", onActiveTasks) }
+            item { SettingsHeading("App") }
+            item { SettingsRow(GlyphShape.DECK, "About", "Version, privacy, and support", onAbout) }
         }
     }
 }

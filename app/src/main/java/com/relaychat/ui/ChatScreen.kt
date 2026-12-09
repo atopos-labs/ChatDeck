@@ -38,6 +38,8 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -61,6 +63,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -189,6 +192,15 @@ internal fun ChatScreen(
     val colors = MaterialTheme.colorScheme
     val canReply = model != null && !needsKey
     val messageChatId = privateSession?.id ?: chatId
+    val setup = when {
+        loadingChat -> null
+        model == null && !hasApiKeys -> ComposerSetup("Connect a provider", GlyphShape.KEY, onSettings)
+        model == null -> ComposerSetup("Choose a model", GlyphShape.LAYERS, onPickModel)
+        needsKey -> ComposerSetup(if (model.provider.enabled) "Add API key" else "Enable provider", GlyphShape.KEY, onSettings)
+        else -> null
+    }
+    val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val setupInComposer = messages.isNotEmpty() || keyboardVisible || draft.isNotEmpty() || attachments.isNotEmpty()
     var editingId by rememberSaveable(messageChatId) { mutableStateOf<String?>(null) }
     var deletingId by rememberSaveable(messageChatId) { mutableStateOf<String?>(null) }
     var exportOpen by rememberSaveable(messageChatId) { mutableStateOf(false) }
@@ -252,9 +264,9 @@ internal fun ChatScreen(
             ChatContextMeter(privateSession?.id ?: chatId, contextLimit,
                 messages, draft, attachments, systemPrompt, compaction, compacting, fullContextNextSend, !busy && !loadingChat && !importingAttachment,
                 onCompactChat, onToggleFullContext)
-            if (model == null && messages.isNotEmpty()) {
+            if (setup != null && messages.isNotEmpty()) {
                 Text(
-                    "Choose a model to continue this chat.",
+                    if (needsKey) "Reconnect the provider for this chat." else "Choose a model to continue this chat.",
                     Modifier.padding(start = 18.dp, end = 18.dp, top = 8.dp),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.onSurfaceVariant
@@ -266,7 +278,14 @@ internal fun ChatScreen(
                 loadingChat -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     ReplyDots("Loading chat")
                 }
-                messages.isEmpty() -> Welcome(model, hasApiKeys, needsKey, privateSession != null)
+                messages.isEmpty() -> Welcome(
+                    model = model,
+                    setup = setup,
+                    setupInComposer = setupInComposer,
+                    privateChat = privateSession != null,
+                    showStarters = canReply && !busy && !importingAttachment && !setupInComposer,
+                    onStarter = onInsertPrompt
+                )
                 else -> key(messageChatId) {
                     ConversationThread(
                         messages, if (finding) currentMatch?.id else localTarget ?: searchTargetMessageId,
@@ -305,13 +324,7 @@ internal fun ChatScreen(
             canStop = canStop,
             ready = !loadingChat && canReply,
             canAttach = !loadingChat && !busy && !importingAttachment,
-            setupAction = when {
-                loadingChat -> null
-                model == null && !hasApiKeys -> ComposerSetup("Add API key", GlyphShape.KEY, onSettings)
-                model == null -> ComposerSetup("Choose model", GlyphShape.LAYERS, onPickModel)
-                needsKey -> ComposerSetup(if (model.provider.enabled) "Add key" else "Enable provider", GlyphShape.KEY, onSettings)
-                else -> null
-            },
+            setupAction = setup.takeIf { setupInComposer },
             appearance = appearance,
             model = model,
             webSearchEnabled = webSearchEnabled,
@@ -457,7 +470,9 @@ private fun ModelControl(model: ChatModel?, enabled: Boolean, modifier: Modifier
     Surface(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier,
+        modifier = modifier.semantics {
+            if (model != null) contentDescription = "${model.label}, ${model.provider.label}. Change model"
+        },
         shape = RoundedCornerShape(12.dp),
         color = colors.surface,
         border = BorderStroke(1.dp, colors.outline)
@@ -481,9 +496,8 @@ private fun ModelControl(model: ChatModel?, enabled: Boolean, modifier: Modifier
                             measurer.measure(candidate, style, softWrap = false, maxLines = 1).size.width <= width
                         }
                     }
-                    Column {
-                        Text(label, Modifier.clearAndSetSemantics { contentDescription = model.label },
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, style = style)
+                    Column(Modifier.clearAndSetSemantics {}) {
+                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = style)
                         Text(model.provider.label, style = MaterialTheme.typography.labelSmall,
                             color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -494,32 +508,66 @@ private fun ModelControl(model: ChatModel?, enabled: Boolean, modifier: Modifier
     }
 }
 
+private val starterPrompts = listOf(
+    "Plan a project" to "Help me turn a project idea into a concrete plan. Start by asking me about my goal and timeline.",
+    "Learn a topic" to "Help me learn a new topic. Ask me what I want to learn and what I already know.",
+    "Improve my writing" to "Help me revise something I wrote. Ask me for the draft, the audience, and the tone I want."
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Welcome(model: ChatModel?, hasApiKeys: Boolean, needsKey: Boolean, privateChat: Boolean) {
+private fun Welcome(
+    model: ChatModel?,
+    setup: ComposerSetup?,
+    setupInComposer: Boolean,
+    privateChat: Boolean,
+    showStarters: Boolean,
+    onStarter: (String) -> Unit
+) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp)) {
         Surface(shape = RoundedCornerShape(20.dp), color = colors.surfaceContainer) {
-            Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Surface(shape = RoundedCornerShape(12.dp), color = colors.primaryContainer) {
                         Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
                             Glyph(if (privateChat) GlyphShape.LOCK else GlyphShape.DECK, colors.onPrimaryContainer, 24.dp)
                         }
                     }
-                    Text(if (privateChat) "Start a private chat" else "Start a chat",
-                        Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
+                    Text(
+                        when {
+                            privateChat -> "Start a private chat"
+                            setup != null -> "Get started"
+                            else -> "Start a chat"
+                        },
+                        Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineMedium
+                    )
                 }
                 if (privateChat) {
                     Text("This chat disappears when you leave it. Your model provider still receives what you send.",
                         style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                 }
-                Text(when {
-                    model == null && !hasApiKeys -> "Add an API key, then choose a model."
-                    model == null -> "Choose a model to start chatting."
-                    needsKey && !model.provider.enabled -> "Enable ${model.provider.label} to start chatting."
-                    needsKey -> "Add a key for ${model.provider.label} to start chatting."
-                    else -> "Write a message to begin."
-                }, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                if (setup != null) {
+                    Text(
+                        when {
+                            model?.provider?.enabled == false -> "Enable ${model.provider.label} to use this model."
+                            model != null -> "Add an API key for ${model.provider.label} to use this model."
+                            setup.icon == GlyphShape.KEY ->
+                                "Add an API key from a provider you use. Requests use that provider’s quota and billing."
+                            else -> "Your provider is connected. Choose a model for this chat."
+                        },
+                        style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant
+                    )
+                    if (!setupInComposer) {
+                        Button(onClick = setup.open) { ActionLabel(setup.icon, setup.label) }
+                    }
+                } else if (!privateChat && showStarters) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        starterPrompts.forEach { (label, prompt) ->
+                            SuggestionChip(onClick = { onStarter(prompt) }, label = { Text(label) })
+                        }
+                    }
+                }
             }
         }
     }

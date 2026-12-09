@@ -12,7 +12,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 
 - [x] **P0** Attach images from the gallery and send them to a vision-capable model.
 - [x] **P1** Capture and crop camera photos before sending.
-- [ ] Attach audio and video for models that accept those formats.
+- [x] Attach audio and video to compatible Gemini models.
 - [x] **P0** Attach files through the Android picker and preview attachments before sending.
 - [x] Select multiple photos or files in one picker trip and see the total attachment size before sending.
 - [ ] Draw a sketch and attach it to a message.
@@ -25,7 +25,8 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 - [x] **P1** Dictate text into the composer.
 - [ ] Run a hands-free voice conversation, with an option to keep listening while the AI speaks.
 - [x] **P1** Read individual replies aloud and optionally autoplay new replies.
-- [ ] Choose a voice and playback speed, with Android text-to-speech and configurable cloud speech providers.
+- [x] Choose an Android text-to-speech voice and playback speed.
+- [ ] Configure an additional cloud speech provider.
 
 ### Message editing and versions
 
@@ -39,7 +40,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 - [x] **P1** Create, rename, and delete chat folders, and move chats between them.
 - [x] Archive chats from the drawer, search the archive, and restore chats with their folder and pin intact.
 - [ ] Move a chat to a different assistant.
-- [ ] Sort conversations by creation time or latest activity.
+- [x] Sort conversations by creation time or latest activity.
 - [x] **P1** Select and delete multiple conversations at once.
 - [x] Bookmark and unbookmark individual messages and browse them in one place.
 - [x] **P1** Index local messages for full-text search with relevance, newest-first, and oldest-first sorting.
@@ -108,7 +109,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 
 ### Prompt customization
 
-- [ ] Save prompt templates and fill in variables when applying them.
+- [x] Save prompt templates and fill in variables when applying them.
 - [ ] Add lorebooks that inject selected context when configured triggers match.
 - [ ] Apply configurable regular expressions to input and output.
 - [ ] Import SillyTavern character cards.
@@ -119,7 +120,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 - [ ] Let an assistant search past conversations through a model tool.
 - [ ] Consolidate saved memory manually or automatically.
 - [x] **P1** Show context usage against the active model's limit.
-- [ ] Compress long conversations manually or at a configurable threshold while preserving recent turns.
+- [x] Compact long chats manually or automatically near a known model context limit while preserving recent turns.
 - [ ] Show compression checkpoints in the conversation and its message map.
 
 ### Web search and tool output

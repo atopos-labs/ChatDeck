@@ -81,7 +81,7 @@ import kotlinx.coroutines.launch
 
 private enum class Screen {
     CHAT, SETTINGS, API_KEYS, PROVIDER_MODELS, MODEL_PICKER, MODELS, BACKUP, APPEARANCE, ASSISTANTS, SPEECH, REQUEST_ACTIVITY,
-    ACTIVE_TASKS, SAVED_PROMPTS, BOOKMARKS, WEB_SEARCH, SCHEDULED_PROMPTS, IMAGES
+    ACTIVE_TASKS, SAVED_PROMPTS, BOOKMARKS, WEB_SEARCH, SCHEDULED_PROMPTS, IMAGES, ABOUT
 }
 
 @Composable
@@ -237,7 +237,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
             Screen.API_KEYS -> keysFrom
             Screen.PROVIDER_MODELS -> Screen.API_KEYS
             Screen.MODELS, Screen.BACKUP, Screen.APPEARANCE, Screen.SPEECH,
-            Screen.REQUEST_ACTIVITY, Screen.ACTIVE_TASKS -> Screen.SETTINGS
+            Screen.REQUEST_ACTIVITY, Screen.ACTIVE_TASKS, Screen.ABOUT -> Screen.SETTINGS
             Screen.ASSISTANTS -> assistantsFrom
             Screen.SAVED_PROMPTS -> promptsFrom
             Screen.WEB_SEARCH -> webSearchFrom
@@ -440,9 +440,11 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                     onSpeech = { screen = Screen.SPEECH },
                     onBackup = { screen = Screen.BACKUP },
                     onRequestActivity = { usageSpendLaunch = 0; screen = Screen.REQUEST_ACTIVITY },
-                    onActiveTasks = { screen = Screen.ACTIVE_TASKS }
+                    onActiveTasks = { screen = Screen.ACTIVE_TASKS },
+                    onAbout = { screen = Screen.ABOUT }
                 )
             }
+            Screen.ABOUT -> AboutScreen(closePage)
             Screen.API_KEYS -> pageState.SaveableStateProvider(Screen.API_KEYS.name) {
                 ProviderSettingsScreen(viewModel, closePage, onBrowseModels = { provider ->
                     pageState.removeState(Screen.PROVIDER_MODELS.name)
