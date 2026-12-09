@@ -6,7 +6,6 @@ import com.relaychat.data.CustomProvider
 import com.relaychat.data.ModelModality
 import com.relaychat.data.Provider
 import com.relaychat.data.objects
-import com.relaychat.data.requestFields
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.RequestBody
@@ -69,11 +68,11 @@ internal fun ChatModel.toStudioModel(): StudioModel? {
     return model.takeIf(StudioModel::canGenerate)
 }
 
-internal fun imageRequestBody(target: StudioModel, image: StudioRequest, bodyOptions: String): RequestBody {
+internal fun imageRequestBody(target: StudioModel, image: StudioRequest, providerBody: String): RequestBody {
     val modelId = target.model.id
     val aspect = image.aspect.takeIf { target.aspect } ?: ImageAspect.AUTO
     val quality = image.quality.name.lowercase(java.util.Locale.ROOT)
-    val payload = requestFields(bodyOptions)
+    val payload = mergedRequestFields(providerBody, target.model)
     val references = image.references
     if (target.route == ImageRoute.OPENAI && references.isNotEmpty()) {
         val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)

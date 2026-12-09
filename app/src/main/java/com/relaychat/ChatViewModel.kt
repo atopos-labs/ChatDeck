@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -17,6 +18,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
 import com.relaychat.data.ChatDatabase
+import com.relaychat.data.ChatFolders
 import com.relaychat.data.AttachmentStore
 import com.relaychat.data.AssistantFilter
 import com.relaychat.data.AssistantProfile
@@ -55,6 +57,7 @@ import com.relaychat.data.compactionChunks
 import com.relaychat.data.compactionFingerprint
 import com.relaychat.data.compactionPrefix
 import com.relaychat.data.compactedTextContextCharacters
+import com.relaychat.data.compactionForBranch
 import com.relaychat.data.decodeAttachments
 import com.relaychat.data.encodeAttachments
 import com.relaychat.data.estimatedTextTokens
@@ -246,7 +249,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     private var replyJob: Job? = null
     private var referenceContextLimits by mutableStateOf(emptyMap<String, Int>())
-    private val fullContextSends = mutableSetOf<String>()
+    private val fullContextSends = mutableStateListOf<String>()
     private val drafts = mutableMapOf<String, String>()
     private val attachmentDrafts = mutableMapOf<String, List<ChatAttachment>>()
     private val sharedInputs = Channel<IncomingShare>(capacity = 4)
@@ -760,14 +763,15 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         val assistantId = if (session == null) draftAssistantId else session.assistantId
         val modelOverride = session?.modelOverride ?: hasDraftModelOverride
         val overrides = (session?.overrides ?: draftOverrides).encode()
+        val useFullContext = usesFullContextForNextSend(chatId)
         startReply(session, beforePrepare = { target ->
-            if (textEnabled && chatId != null && chatId !in fullContextSends && contextLimitFor(model) != null) {
+            if (textEnabled && chatId != null && !useFullContext && contextLimitFor(model) != null) {
                 autoCompactBeforeSend(target, chatId, session, prompt, attachments)
             }
         }, onFailedBeforeReply = { reply, reason ->
             returnFailedSendToDraft(reply, originalDraft, attachments, session, reason)
         }, onPrepared = {
-            if (chatId != null) fullContextSends.remove(chatId)
+            if (useFullContext && chatId != null) fullContextSends.remove(chatId)
             if (session != null) {
                 if (session.draft == originalDraft) session.draft = ""
                 session.draftAttachments = emptyList()
@@ -794,7 +798,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     .also { dao.insert(it) }
             val settings = replySettings(chat, session)
             val history = dao.messages(chat.id)
-            val compaction = history.validCompaction(dao.compaction(chat.id))
+            val compaction = if (useFullContext) null else history.validCompaction(dao.compaction(chat.id))
             val allAttachments = history.recentMessages(compaction).filter { it.role == Role.USER }
                 .flatMap { decodeAttachments(it.attachmentData) } + attachments
             checkAttachments(settings.model, allAttachments)
@@ -971,17 +975,20 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             val promptIndex = history.take(chosen + 1).indexOfLast { it.role == Role.USER }
             check(promptIndex >= 0)
             val id = uuid()
-            val messages = history.take(promptIndex + 1).mapIndexed { position, message ->
+            val sourceMessages = history.take(promptIndex + 1)
+            val messages = sourceMessages.mapIndexed { position, message ->
                 message.copy(id = uuid(), conversationId = id, position = position, variantOrdinal = 0, bookmarkedAt = null)
             }
             val chat = newConversation(id, titleFrom(messages.last().text.ifEmpty { "Attachment chat" }), model, System.currentTimeMillis())
                 .copy(assistantId = source.assistantId, assistantOverrides = source.assistantOverrides,
                     assistantModelOverride = source.assistantId != null)
             val settings = replySettings(chat)
+            val compaction = sourceMessages.compactionForBranch(dao.compaction(chatId), messages)
             val assistant = blankReply(id, messages.size)
             dao.insert(chat)
             dao.insert(messages + assistant)
-            PendingReply(chat, messages, assistant, settings)
+            if (compaction != null) dao.saveCompaction(compaction)
+            PendingReply(chat, messages, assistant, settings, compaction = compaction)
         }
     }
 
@@ -1004,7 +1011,6 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 val settings = generationSettings(snapshot.chat, session)
                     ?: throw ChatFailure("Choose a connected model to compact this chat.")
                 compactHistory(target, snapshot, settings, session)
-                fullContextSends.remove(id)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: ChatFailure) {
@@ -1145,23 +1151,13 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         }
     }
 
-    internal fun restoreChatContext(id: String) {
+    internal fun useFullContextForNextSend(id: String) {
         val session = privateChat
         if (!ready || busy || id != (session?.id ?: selectedId.value)) return
-        busy = true
-        (session?.scope ?: viewModelScope).launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
-                (session?.database ?: database).chatDao().clearCompaction(id)
-                fullContextSends.add(id)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                notice = "Could not restore the full chat context."
-            } finally {
-                busy = false
-            }
-        }
+        if (id !in fullContextSends) fullContextSends.add(id)
     }
+
+    internal fun usesFullContextForNextSend(id: String?): Boolean = id != null && id in fullContextSends
 
     internal fun webSearchFor(chat: Conversation?): Boolean {
         privateChat?.let { session ->
@@ -1312,6 +1308,12 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                         dao.deleteConversations(chunk)
                     }
                     files
+                }
+                database.withTransaction {
+                    val deletedIds = ids - ids.chunked(200).flatMap { dao.existingConversationIds(it) }.toSet()
+                    ChatFolders(getApplication()).update { state ->
+                        state.copy(assignments = state.assignments - deletedIds)
+                    }
                 }
                 fullContextSends.removeAll(ids)
                 val attachments = ids.flatMap { id ->

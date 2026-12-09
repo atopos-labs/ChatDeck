@@ -20,6 +20,27 @@ internal fun parseSharedInput(intent: Intent?): SharedInput? {
     val clip = intent.clipData
     val clipUris = (0 until minOf(clip?.itemCount ?: 0, 4)).mapNotNull { clip?.getItemAt(it)?.uri }
     val uris = (streams.take(4) + clipUris).filter { it.scheme == "content" }.distinct().take(4)
-    val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.take(100_000)?.takeIf { it.isNotBlank() }
+    val multipleTexts = if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+        intent.getCharSequenceArrayListExtra(Intent.EXTRA_TEXT)
+    } else null
+    val texts = multipleTexts?.asSequence() ?: sequenceOf(intent.getCharSequenceExtra(Intent.EXTRA_TEXT))
+    // Android may mirror the extras in ClipData. Use it as a fallback to avoid duplicating the draft.
+    val text = joinSharedText(texts) ?: clip?.let { data ->
+        joinSharedText((0 until data.itemCount).asSequence().map { data.getItemAt(it).text })
+    }
     return SharedInput(text, uris).takeIf { text != null || uris.isNotEmpty() }
+}
+
+internal fun joinSharedText(items: Sequence<CharSequence?>): String? {
+    // One extra character lets the composer flag a truncated share while keeping input bounded.
+    val limit = ChatViewModel.MAX_PROMPT_CHARS + 1
+    val text = buildString {
+        for (item in items) {
+            if (item.isNullOrBlank()) continue
+            if (isNotEmpty()) append("\n\n", 0, minOf(2, limit - length))
+            append(item, 0, minOf(item.length, limit - length))
+            if (length == limit) break
+        }
+    }
+    return text.ifEmpty { null }
 }

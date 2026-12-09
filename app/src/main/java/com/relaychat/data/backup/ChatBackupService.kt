@@ -13,6 +13,7 @@ import com.relaychat.data.Message
 import com.relaychat.data.ReplyAlternative
 import com.relaychat.data.decodeAttachments
 import com.relaychat.data.mergeFolderState
+import com.relaychat.data.retainAssignmentsFor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -110,7 +111,7 @@ class ChatBackupService(context: Context) {
                     conversations = conversations.map { it.toBackup() },
                     messages = backupMessages,
                     attachments = attachments,
-                    folders = folders.load(),
+                    folders = folders.load().retainAssignmentsFor(conversations.mapTo(HashSet()) { it.id }),
                     replyAlternatives = dao.allReplyAlternatives().map { it.toBackup() },
                     assistants = dao.allAssistants().map { it.toBackup() }
                 )
@@ -149,9 +150,13 @@ class ChatBackupService(context: Context) {
                 } ?: throw BackupException("ChatDeck couldn’t open that file.")
                 val snapshot = BackupJson.decode(contents.json)
                 validateStagedAttachments(snapshot, contents.attachments)
+                val incomingFolders = snapshot.foldersWithLiveAssignments()
                 val preview = database.withTransaction {
-                    val plan = mergePlan(snapshot)
-                    plan.preview(attachmentsFor(snapshot, plan).size, mergeFolderState(folders.load(), snapshot.folders))
+                    val conversations = dao.allConversations()
+                    val plan = mergePlan(snapshot, conversations)
+                    val chatIds = conversations.mapTo(HashSet()) { it.id }
+                    val folderPlan = mergeFolderState(folders.load().retainAssignmentsFor(chatIds), incomingFolders)
+                    plan.preview(attachmentsFor(snapshot, plan).size, folderPlan)
                 }
                 PreparedRestore(snapshot, contents.attachments, preview, staging)
             }
@@ -172,10 +177,17 @@ class ChatBackupService(context: Context) {
             validateStagedAttachments(snapshot, prepared.attachments)
             // Keep file ownership and the database commit together when cancellation races restore.
             withContext(NonCancellable) {
-                val foldersBefore = folders.load()
-                val folderPlan = mergeFolderState(foldersBefore, snapshot.folders)
+                val incomingFolders = snapshot.foldersWithLiveAssignments()
+                val staleAssignments = mutableMapOf<String, String>()
                 val result = database.withTransaction {
-                    val plan = mergePlan(snapshot)
+                    val conversations = dao.allConversations()
+                    val plan = mergePlan(snapshot, conversations)
+                    val chatIds = conversations.mapTo(HashSet()) { it.id }
+                    val localFolders = folders.load()
+                    val folderPlan = mergeFolderState(localFolders.retainAssignmentsFor(chatIds), incomingFolders)
+                    plan.conversations.forEach { chat ->
+                        localFolders.assignments[chat.id]?.let { staleAssignments[chat.id] = it }
+                    }
                     val attachmentsToImport = attachmentsFor(snapshot, plan)
                     val current = plan.preview(attachmentsToImport.size, folderPlan)
                     if (current != approved) throw RestorePreviewChanged(current)
@@ -206,13 +218,25 @@ class ChatBackupService(context: Context) {
                     createdAttachments = emptyList()
                     chatsCommitted = true
                 }
-                val latestFolders = folders.load()
-                val mergedFolders = mergeFolderState(latestFolders, snapshot.folders)
-                if (mergedFolders.state != latestFolders) folders.save(mergedFolders.state)
-                result.copy(
-                    foldersAdded = mergedFolders.foldersAdded,
-                    folderAssignmentsAdded = mergedFolders.assignmentsAdded
-                )
+                database.withTransaction {
+                    val liveChatIds = dao.allConversationIds().toSet()
+                    lateinit var mergedFolders: ChatFolderMergeResult
+                    folders.update { latest ->
+                        // Ignore any dangling assignment that already existed before we restored its chat.
+                        val staleChatIds = staleAssignments.filter { (chatId, folderId) ->
+                            latest.assignments[chatId] == folderId
+                        }.keys
+                        mergedFolders = mergeFolderState(
+                            latest.retainAssignmentsFor(liveChatIds - staleChatIds),
+                            incomingFolders.retainAssignmentsFor(liveChatIds)
+                        )
+                        mergedFolders.state
+                    }
+                    result.copy(
+                        foldersAdded = mergedFolders.foldersAdded,
+                        folderAssignmentsAdded = mergedFolders.assignmentsAdded
+                    )
+                }
             }
         } catch (failure: RestorePreviewChanged) {
             throw failure
@@ -230,8 +254,17 @@ class ChatBackupService(context: Context) {
         }
     }
 
-    private suspend fun mergePlan(snapshot: BackupSnapshot) =
-        planMerge(snapshot, dao.allConversations(), dao.allMessages(), dao.allAssistants())
+    private fun BackupSnapshot.foldersWithLiveAssignments() =
+        folders.retainAssignmentsFor(conversations.mapTo(HashSet()) { it.id })
+
+    private suspend fun mergePlan(snapshot: BackupSnapshot, conversations: List<Conversation>) =
+        planMerge(
+            snapshot,
+            conversations,
+            dao.allMessages(),
+            dao.allAssistants(),
+            if (snapshot.formatVersion >= 3) dao.allReplyAlternatives() else emptyList()
+        )
 
     private fun attachmentsFor(snapshot: BackupSnapshot, plan: BackupMergePlan): List<BackupAttachment> {
         val messageIds = plan.messages.mapTo(HashSet(plan.messages.size)) { it.id }

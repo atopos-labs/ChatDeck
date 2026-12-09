@@ -70,6 +70,67 @@ class BackupMergeTest {
     }
 
     @Test
+    fun removedBookmarkConflictsOnlyForBackupsThatStoreBookmarks() {
+        val messages = listOf(backupMessages.first(), backupMessages.last().copy(bookmarkedAt = 42))
+        val local = backupMessages.map { it.toMessage() }
+
+        val current = planMerge(BackupSnapshot(listOf(backupChat), messages), listOf(backupChat.toConversation()), local)
+        val legacy = planMerge(
+            BackupSnapshot(listOf(backupChat), backupMessages, formatVersion = 3),
+            listOf(backupChat.toConversation()),
+            messages.map { it.toMessage() }
+        )
+
+        assertEquals(1, current.conversationsConflicted)
+        assertEquals(2, current.messagesSkippedInExistingChats)
+        assertTrue(current.messages.isEmpty())
+        assertEquals(1, legacy.conversationsUnchanged)
+    }
+
+    @Test
+    fun changedAndMissingMessagesConflictWhenChatMetadataMatches() {
+        val snapshot = BackupSnapshot(listOf(backupChat), backupMessages)
+        val local = backupMessages.map { it.toMessage() }
+        for (changed in listOf(local.dropLast(1), listOf(local.first().copy(text = "Edited"), local.last()))) {
+            val plan = planMerge(snapshot, listOf(backupChat.toConversation()), changed)
+
+            assertEquals(1, plan.conversationsConflicted)
+            assertTrue(plan.messages.isEmpty())
+        }
+    }
+
+    @Test
+    fun matchingAttachmentAndReplyAlternativeAreComparedAtTheirIntroducedVersions() {
+        val attachment = BackupAttachment("file-id", "msg-1", "chat-1", "photo.png", "image/png", 3)
+        val alternative = BackupReplyAlternative("msg-2", 1, "Earlier", MessageStatus.STREAMING, null, null)
+        val snapshot = BackupSnapshot(
+            listOf(backupChat), backupMessages, attachments = listOf(attachment), replyAlternatives = listOf(alternative)
+        )
+        val local = planMerge(snapshot, emptyList(), emptyList())
+        val conversations = local.conversations
+
+        assertEquals(1, planMerge(snapshot, conversations, local.messages,
+            existingReplyAlternatives = local.replyAlternatives).conversationsUnchanged)
+        assertEquals(1, planMerge(snapshot, conversations, local.messages).conversationsConflicted)
+        assertEquals(1, planMerge(
+            snapshot.copy(formatVersion = 2, replyAlternatives = emptyList()),
+            conversations,
+            local.messages
+        ).conversationsUnchanged)
+        assertEquals(1, planMerge(
+            snapshot.copy(formatVersion = 1, attachments = emptyList(), replyAlternatives = emptyList()),
+            conversations,
+            local.messages
+        ).conversationsUnchanged)
+        assertEquals(1, planMerge(
+            snapshot.copy(attachments = emptyList()),
+            conversations,
+            local.messages,
+            existingReplyAlternatives = local.replyAlternatives
+        ).conversationsConflicted)
+    }
+
+    @Test
     fun mergeRestoresArchivedChatsAndKeepsLocalArchiveStateOnConflict() {
         val archivedBackup = BackupSnapshot(listOf(backupChat.copy(archived = true)), backupMessages)
         val localChat = backupChat.toConversation()
@@ -374,6 +435,7 @@ class BackupMergeTest {
         error = error,
         createdAt = createdAt,
         variantOrdinal = variantOrdinal,
-        replyMetadata = replyMetadata
+        replyMetadata = replyMetadata,
+        bookmarkedAt = bookmarkedAt
     )
 }

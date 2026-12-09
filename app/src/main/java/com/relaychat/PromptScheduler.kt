@@ -30,7 +30,6 @@ import com.relaychat.data.Conversation
 import com.relaychat.data.CustomProvider
 import com.relaychat.data.KeyVault
 import com.relaychat.data.Message
-import com.relaychat.data.PromptCadence
 import com.relaychat.data.Provider
 import com.relaychat.data.ReplyMetadata
 import com.relaychat.data.ReplyUsage
@@ -139,15 +138,20 @@ class ScheduledPromptWorker(context: Context, parameters: WorkerParameters) : Co
             val current = dao.scheduledPrompt(promptId) ?: return@withTransaction null
             val expected = if (manual != null) current.queuedRun == manual else
                 current.enabled && current.nextAt == inputData.getLong(DUE_AT, 0)
-            if (!expected || (manual == null && current.queuedRun != null && current.runningToken != token)) return@withTransaction null
-            if (current.runningToken == null) dao.saveScheduledPrompt(current.copy(runningToken = token))
+            if (!expected) return@withTransaction null
+            if (current.runningToken == null && (manual != null || current.queuedRun == null)) {
+                dao.saveScheduledPrompt(current.copy(runningToken = token))
+            }
             current
         }
         if (prompt == null) {
             dao.scheduledPrompt(promptId)?.let(scheduler::enqueue)
             return Result.success()
         }
-        if (prompt.runningToken != null && prompt.runningToken != token) return Result.retry()
+        // Keep timed work pending while a manual run can still leave its occurrence due.
+        if (prompt.runningToken != token && (prompt.runningToken != null || (manual == null && prompt.queuedRun != null))) {
+            return Result.retry()
+        }
 
         val now = System.currentTimeMillis()
         val started = SystemClock.elapsedRealtime()
@@ -226,9 +230,7 @@ class ScheduledPromptWorker(context: Context, parameters: WorkerParameters) : Co
                 Message(UUID.randomUUID().toString(), chatId, 1, Role.ASSISTANT, text, createdAt = finished, replyMetadata = metadata)))
             chatId
         } else current.lastChatId
-        val ranOccurrence = manual == null || (current.enabled && (current.cadence == PromptCadence.ONCE ||
-            current.nextAt?.let { it <= finished } == true))
-        val next = if (ranOccurrence) current.cadence.next(current.firstAt, current.zone, finished) else current.nextAt
+        val next = current.nextAfterRun(manual = manual != null, succeeded = error == null, started = started, finished = finished)
         current.copy(nextAt = next, enabled = current.enabled && next != null, runningToken = null,
             lastRunAt = started, lastChatId = chatId, lastError = error,
             queuedRun = if (manual == null) current.queuedRun else null).also { dao.saveScheduledPrompt(it) }

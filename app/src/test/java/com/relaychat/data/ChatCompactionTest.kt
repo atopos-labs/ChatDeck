@@ -49,6 +49,35 @@ class ChatCompactionTest {
     }
 
     @Test
+    fun carriesForwardSummaryForBranchWithNewIdsAndRenumberedPositions() {
+        val source = history.map { it.copy(position = it.position * 2) }.take(9)
+        val sourcePrefix = source.take(prefix.size)
+        val saved = compaction.copy(
+            throughPosition = sourcePrefix.last().position,
+            fingerprint = sourcePrefix.compactionFingerprint()
+        )
+        val cloned = cloneBranch(source)
+
+        val carried = source.compactionForBranch(saved, cloned)
+
+        assertEquals("Summary", carried?.summary)
+        assertEquals("branch", carried?.conversationId)
+        assertEquals(3, carried?.throughPosition)
+        assertEquals(carried, cloned.validCompaction(carried))
+        assertEquals(cloned.drop(4), cloned.recentMessages(carried))
+    }
+
+    @Test
+    fun cannotCarrySummaryIntoAnEarlierBranchOrIncludeContentAfterThePrompt() {
+        for (count in 1..prefix.size) {
+            val source = history.take(count)
+            assertNull(source.compactionForBranch(compaction, cloneBranch(source)))
+        }
+        val edited = changing(0) { it.copy(text = "Edited older message") }
+        assertNull(edited.compactionForBranch(compaction, cloneBranch(edited)))
+    }
+
+    @Test
     fun chunksLongTranscriptsWithoutDroppingTextOrSplittingSurrogatePairs() {
         val excerpts = listOf("abc", "🙂 more text", "\n", "final")
         val chunks = compactionChunks(excerpts.asSequence(), maxChars = 4).toList()
@@ -78,4 +107,7 @@ class ChatCompactionTest {
 
     private fun changing(index: Int, change: (Message) -> Message) =
         history.mapIndexed { position, message -> if (position == index) change(message) else message }
+
+    private fun cloneBranch(source: List<Message>): List<Message> =
+        source.mapIndexed { index, message -> message.copy(id = "cloned-$index", conversationId = "branch", position = index) }
 }

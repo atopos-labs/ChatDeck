@@ -22,5 +22,43 @@ class ScheduledPromptTest {
         assertNull(PromptCadence.ONCE.next(first, zone.id, first))
     }
 
+    @Test
+    fun dailyScheduleReturnsToConfiguredTimeAfterSpringGap() {
+        val first = time("2026-03-07T02:30")
+        val shifted = time("2026-03-08T03:30")
+        assertEquals(shifted, PromptCadence.DAILY.next(first, zone.id, first))
+        assertEquals(time("2026-03-09T02:30"), PromptCadence.DAILY.next(first, zone.id, shifted))
+    }
+
+    @Test
+    fun weeklyScheduleReturnsToConfiguredTimeAfterSpringGap() {
+        val first = time("2026-03-01T02:30")
+        val shifted = time("2026-03-08T03:30")
+        assertEquals(shifted, PromptCadence.WEEKLY.next(first, zone.id, first))
+        assertEquals(time("2026-03-15T02:30"), PromptCadence.WEEKLY.next(first, zone.id, shifted + 1))
+    }
+
+    @Test
+    fun failedEarlyManualRunKeepsOneTimeOccurrenceEvenIfItFinishesAfterTheDueTime() {
+        val due = time("2026-03-07T09:30")
+        val prompt = oneTimePrompt(due)
+        assertEquals(due, prompt.nextAfterRun(manual = true, succeeded = false, started = due - 2, finished = due - 1))
+        assertEquals(due, prompt.nextAfterRun(manual = true, succeeded = false, started = due - 1, finished = due + 1))
+    }
+
+    @Test
+    fun successfulManualRunAndFailedDueRunsConsumeOneTimeOccurrence() {
+        val due = time("2026-03-07T09:30")
+        val prompt = oneTimePrompt(due)
+        assertNull(prompt.nextAfterRun(manual = true, succeeded = true, started = due - 2, finished = due - 1))
+        assertNull(prompt.nextAfterRun(manual = true, succeeded = false, started = due, finished = due + 1))
+        assertNull(prompt.nextAfterRun(manual = false, succeeded = false, started = due, finished = due + 1))
+    }
+
+    private fun oneTimePrompt(due: Long) = ScheduledPrompt(
+        id = "once", title = "Reminder", prompt = "Prompt", providerId = "provider", modelId = "model",
+        modelLabel = "Model", firstAt = due, zone = zone.id, cadence = PromptCadence.ONCE, nextAt = due, enabled = true
+    )
+
     private fun time(value: String) = LocalDateTime.parse(value).atZone(zone).toInstant().toEpochMilli()
 }

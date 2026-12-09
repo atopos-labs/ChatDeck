@@ -147,7 +147,7 @@ when a chat is branched. Versions 2 through 5 require a distinct attachment ID p
   attachments are written only for messages that are inserted.
 - An assistant, chat, or message ID that already exists is never overwritten.
   - An existing assistant profile keeps the device copy; a missing profile is inserted.
-  - An identical chat counts as already present and its messages are skipped.
+  - A chat counts as already present when its conversation and message data match the fields supported by the backup version. This includes bookmark timestamps from version 4 onward.
   - A different chat counts as a conflict; the copy on the device wins and its messages are skipped.
 - Reply alternatives and reply metadata are restored only together with a newly inserted message.
   Alternatives for an existing chat or a skipped message ID are not merged into the device.
@@ -155,8 +155,9 @@ when a chat is branched. Versions 2 through 5 require a distinct attachment ID p
 - An attachment file that already exists with identical bytes is reused. A file with the same ID
   but different bytes rejects the restore so existing data is never overwritten.
 - `STREAMING` messages are stored as `STOPPED` so a restored reply cannot spin forever.
-- Chat folders are merged after the database commit. Existing folder names and assignments win;
-  missing folders and assignments are added.
+- Chat folders are merged after the database commit, including empty folders. Existing folder names
+  and assignments for chats on the device take precedence. An incoming assignment applies only
+  when its chat is also present in the backup.
 
 ## Limits
 

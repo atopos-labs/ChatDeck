@@ -572,6 +572,13 @@ private fun httpFailure(provider: ProviderProfile, code: Int, retryAfter: String
     retryDelayMs = httpRetryDelay(code, retryAfter)
 )
 
+internal fun mergedRequestFields(providerBody: String, model: ChatModel): JSONObject {
+    val body = requestFields(providerBody)
+    val modelFields = requestFields(model.settings.requestBody)
+    modelFields.keys().forEach { field -> body.put(field, modelFields.get(field)) }
+    return body
+}
+
 private fun payload(
     model: ChatModel,
     turns: List<ChatTurn>,
@@ -579,9 +586,7 @@ private fun payload(
     generation: GenerationPreferences
 ): JSONObject {
     val messages = JSONArray()
-    val body = requestFields(providerBody)
-    val modelFields = requestFields(model.settings.requestBody)
-    modelFields.keys().forEach { field -> body.put(field, modelFields.get(field)) }
+    val body = mergedRequestFields(providerBody, model)
     val acceptsText = model.supportsInput(ModelModality.TEXT)
     if (!acceptsText && (!generation.systemPrompt.isNullOrBlank() ||
             listOf("instructions", "system", "systemInstruction", "system_instruction").any { field ->

@@ -366,9 +366,10 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                     messages = transcript?.messages.orEmpty(),
                     compaction = compaction,
                     compacting = activeChatId != null && activeChatId == viewModel.compactingChatId,
+                    fullContextNextSend = viewModel.usesFullContextForNextSend(activeChatId),
                     onCompactChat = activeChatId?.takeIf { model != null && model.provider in viewModel.configured }
                         ?.let { id -> { viewModel.compactChat(id) } },
-                    onRestoreContext = activeChatId?.let { id -> { viewModel.restoreChatContext(id) } },
+                    onRestoreContext = activeChatId?.let { id -> { viewModel.useFullContextForNextSend(id) } },
                     alternatives = transcript?.alternatives.orEmpty(),
                     searchTargetMessageId = searchTargetMessageId,
                     searchJump = searchJump,

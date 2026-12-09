@@ -131,6 +131,7 @@ internal fun ChatScreen(
     messages: List<Message>,
     compaction: ChatCompaction?,
     compacting: Boolean,
+    fullContextNextSend: Boolean,
     onCompactChat: (() -> Unit)?,
     onRestoreContext: (() -> Unit)?,
     alternatives: Map<String, Int>,
@@ -239,7 +240,7 @@ internal fun ChatScreen(
                 assistantControl()
             }
             ChatContextMeter(privateSession?.id ?: chatId, contextLimit,
-                messages, draft, attachments, compaction, compacting, !busy && !loadingChat && !importingAttachment,
+                messages, draft, attachments, compaction, compacting, fullContextNextSend, !busy && !loadingChat && !importingAttachment,
                 onCompactChat, onRestoreContext)
             if (needsKey && model != null) {
                 Surface(

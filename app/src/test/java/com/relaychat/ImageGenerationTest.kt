@@ -10,17 +10,19 @@ import com.relaychat.data.Provider
 import com.relaychat.data.withModelSettings
 import com.relaychat.network.ChatApi
 import com.relaychat.network.ChatFailure
+import com.relaychat.network.ChatRequestOptions
 import com.relaychat.network.ImageAspect
 import com.relaychat.network.ImageInput
 import com.relaychat.network.ImageQuality
-import com.relaychat.network.ImageRoute
-import com.relaychat.network.StudioModel
 import com.relaychat.network.StudioRequest
 import com.relaychat.network.imageRequestBody
 import com.relaychat.network.toStudioModel
 import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
 import okio.Buffer
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
@@ -29,6 +31,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.InetAddress
 import java.util.Base64
 
 class ImageGenerationTest {
@@ -88,23 +91,41 @@ class ImageGenerationTest {
     fun openAiUsesTheImageEndpointsForGenerationAndReferenceEditing() = runBlocking {
         MockWebServer().use { server ->
             val api = ChatApi(endpoints = mapOf(Provider.OPENAI to server.url("/v1/")))
-            val model = StudioModel(ChatModel(Provider.OPENAI, "gpt-image-2.6-flare", "Flare"), ImageRoute.OPENAI)
+            val model = ChatModel(Provider.OPENAI, "gpt-image-2.6-flare", "Flare").withModelSettings(
+                imageSettings("""{"background":"transparent","prompt":"override","size":"auto","quality":"low","n":2}""")
+            ).toStudioModel()!!
+            val options = ChatRequestOptions(body = """{"background":"opaque","moderation":"low"}""")
             server.enqueue(base64Reply())
-            assertArrayEquals(bytes, api.generateImage(model, "test-key", prompt, null))
+            assertArrayEquals(bytes, api.generateImage(model, "test-key", prompt, options))
             val generation = server.takeRequest()
             assertEquals("/v1/images/generations", generation.path)
             assertEquals("Bearer test-key", generation.getHeader("Authorization"))
             val body = JSONObject(generation.body.readUtf8())
+            assertEquals("transparent", body.getString("background"))
+            assertEquals("low", body.getString("moderation"))
+            assertEquals(model.model.id, body.getString("model"))
+            assertEquals(prompt.prompt, body.getString("prompt"))
+            assertEquals(1, body.getInt("n"))
+            assertFalse(body.getBoolean("stream"))
             assertEquals("1024x1536", body.getString("size"))
             assertEquals("high", body.getString("quality"))
 
             server.enqueue(base64Reply())
             val edit = prompt.copy(references = listOf(ImageInput("image/png", bytes)))
-            assertArrayEquals(bytes, api.generateImage(model, "test-key", edit, null))
+            assertArrayEquals(bytes, api.generateImage(model, "test-key", edit, options))
             val request = server.takeRequest()
             assertEquals("/v1/images/edits", request.path)
             assertTrue(request.getHeader("Content-Type").orEmpty().startsWith("multipart/form-data"))
-            assertTrue(request.body.readUtf8().contains("name=\"image\"; filename=\"reference-1.png\""))
+            val multipart = request.body.readUtf8()
+            assertTrue(multipart.contains("name=\"image\"; filename=\"reference-1.png\""))
+            val scalarParts = Regex("Content-Disposition: form-data; name=\"([^\"]+)\"\r\n(?:[^\r\n]+\r\n)*\r\n([^\r\n]*)")
+                .findAll(multipart).map { it.groupValues[1] to it.groupValues[2] }.toList()
+            assertEquals(
+                setOf("background" to "transparent", "moderation" to "low", "prompt" to prompt.prompt,
+                    "model" to model.model.id, "quality" to "high", "size" to "1024x1536", "n" to "1"),
+                scalarParts.toSet()
+            )
+            assertEquals(7, scalarParts.size)
         }
     }
 
@@ -112,16 +133,20 @@ class ImageGenerationTest {
     fun geminiSendsInlineReferencesAndReadsTheFinalImageStep() = runBlocking {
         MockWebServer().use { server ->
             val api = ChatApi(endpoints = mapOf(Provider.GEMINI to server.url("/v1beta/")))
-            val model = StudioModel(ChatModel(Provider.GEMINI, "gemini-nano-banana-2.1", "Nano Banana"), ImageRoute.GEMINI)
+            val model = ChatModel(Provider.GEMINI, "gemini-nano-banana-2.1", "Nano Banana").withModelSettings(
+                imageSettings("""{"temperature":0.25,"response_format":{"type":"text","aspect_ratio":"1:1"}}""")
+            ).toStudioModel()!!
             server.enqueue(MockResponse().setBody("""{"steps":[{"type":"model_output","content":[{"type":"image","mime_type":"image/png","data":"$encoded"}]}]}"""))
             val edit = prompt.copy(references = listOf(ImageInput("image/jpeg", bytes)))
-            assertArrayEquals(bytes, api.generateImage(model, "test-key", edit, null))
+            assertArrayEquals(bytes, api.generateImage(model, "test-key", edit, ChatRequestOptions(body = """{"temperature":0.5}""")))
             val request = server.takeRequest()
             assertEquals("/v1beta/interactions", request.path)
             assertEquals("test-key", request.getHeader("x-goog-api-key"))
             assertEquals("2026-05-20", request.getHeader("Api-Revision"))
             val body = JSONObject(request.body.readUtf8())
+            assertEquals(0.25, body.getDouble("temperature"), 0.0)
             assertFalse(body.getBoolean("store"))
+            assertEquals("image", body.getJSONObject("response_format").getString("type"))
             assertEquals("2:3", body.getJSONObject("response_format").getString("aspect_ratio"))
             assertEquals(encoded, body.getJSONArray("input").getJSONObject(1).getString("data"))
         }
@@ -138,11 +163,17 @@ class ImageGenerationTest {
             assertFalse(models[1].edits)
             server.enqueue(base64Reply())
             val edit = prompt.copy(references = listOf(ImageInput("image/png", bytes)))
-            assertArrayEquals(bytes, api.generateImage(models.first(), "key", edit, null))
+            val target = models.first().let {
+                it.copy(model = it.model.withModelSettings(imageSettings("""{"aspect_ratio":"1:1","seed":42,"n":2}""")))
+            }
+            assertArrayEquals(bytes, api.generateImage(target, "key", edit, ChatRequestOptions(body = """{"seed":12}""")))
             val request = server.takeRequest()
             assertEquals("/api/v1/images", request.path)
             assertEquals(0, request.sequenceNumber)
             val body = JSONObject(request.body.readUtf8())
+            assertEquals(42, body.getInt("seed"))
+            assertEquals("2:3", body.getString("aspect_ratio"))
+            assertFalse(body.has("n"))
             assertEquals("data:image/png;base64,$encoded", body.getJSONArray("input_references").getJSONObject(0)
                 .getJSONObject("image_url").getString("url"))
 
@@ -151,6 +182,47 @@ class ImageGenerationTest {
             assertEquals(429, failure.statusCode)
         }
     }
+
+    @Test
+    fun customChatSendsModelImageConfigWithStudioAspectAndModalities() = runBlocking {
+        MockWebServer().use { server ->
+            val certificate = HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
+            val serverTls = HandshakeCertificates.Builder().heldCertificate(certificate).build()
+            val clientTls = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
+            server.protocolNegotiationEnabled = false
+            server.useHttps(serverTls.sslSocketFactory(), false)
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            val api = ChatApi(client = OkHttpClient.Builder()
+                .sslSocketFactory(clientTls.sslSocketFactory(), clientTls.trustManager).build())
+            val baseUrl = server.url("/v1/").newBuilder().host("127.0.0.1").build().toString()
+            val provider = CustomProvider("custom_11111111-1111-4111-8111-111111111111", "Fixture",
+                baseUrl, ChatProtocol.CHAT_COMPLETIONS, "models", "chat/completions").validated()
+            val model = ChatModel(provider, "editor", "Editor").withModelSettings(
+                imageSettings("""{"image_config":{"aspect_ratio":"1:1","image_size":"2K"},"modalities":["text"]}""")
+            ).toStudioModel()!!
+            val options = ChatRequestOptions(body = """{"image_config":{"image_size":"1K","extra":true},"seed":42}""")
+            server.enqueue(MockResponse().setBody(
+                """{"choices":[{"message":{"images":[{"image_url":{"url":"data:image/png;base64,$encoded"}}]}}]}"""
+            ))
+            assertArrayEquals(bytes, api.generateImage(model, "key", prompt, options))
+            val request = server.takeRequest()
+            assertEquals("/v1/chat/completions", request.path)
+            val body = JSONObject(request.body.readUtf8())
+            val config = body.getJSONObject("image_config")
+            assertEquals("2K", config.getString("image_size"))
+            assertEquals("2:3", config.getString("aspect_ratio"))
+            assertFalse(config.has("extra"))
+            assertEquals(42, body.getInt("seed"))
+            assertEquals(1, body.getJSONArray("modalities").length())
+            assertEquals("image", body.getJSONArray("modalities").getString(0))
+        }
+    }
+
+    private fun imageSettings(body: String) = ModelSettings(
+        inputModalities = setOf(ModelModality.TEXT, ModelModality.IMAGE),
+        outputModalities = setOf(ModelModality.IMAGE),
+        requestBody = body
+    ).validated()
 
     private fun base64Reply() = MockResponse().setBody("""{"data":[{"b64_json":"$encoded"}]}""")
 }

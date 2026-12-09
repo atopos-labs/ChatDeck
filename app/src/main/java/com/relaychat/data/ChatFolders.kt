@@ -1,6 +1,9 @@
 ﻿package com.relaychat.data
 
 import android.content.Context
+import android.content.SharedPreferences
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -13,6 +16,9 @@ data class ChatFolderMergeResult(
     val foldersAdded: Int,
     val assignmentsAdded: Int
 )
+
+internal fun ChatFolderState.retainAssignmentsFor(chatIds: Set<String>): ChatFolderState =
+    copy(assignments = assignments.filterKeys { it in chatIds })
 
 /**
  * Adds folders and assignments from a backup without changing anything already on this device.
@@ -45,9 +51,30 @@ class ChatFolders(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences("chat_folders", Context.MODE_PRIVATE)
 
     fun load(): ChatFolderState = decode(preferences.getString("state", null))
-    fun save(state: ChatFolderState) { preferences.edit().putString("state", encode(state)).apply() }
+    fun save(state: ChatFolderState) {
+        update { state }
+    }
+
+    fun update(transform: (ChatFolderState) -> ChatFolderState): ChatFolderState = synchronized(writeLock) {
+        val existing = load()
+        val next = transform(existing)
+        if (next != existing) preferences.edit().putString("state", encode(next)).apply()
+        next
+    }
+
+    fun observe() = callbackFlow {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "state" || key == null) trySend(load())
+        }
+        preferences.registerOnSharedPreferenceChangeListener(listener)
+        trySend(load())
+        awaitClose { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
 
     companion object {
+        private val writeLock = Any()
+
         fun newFolder(name: String) = ChatFolder(UUID.randomUUID().toString(), name.trim())
         fun encode(state: ChatFolderState): String {
             val folders = JSONArray()

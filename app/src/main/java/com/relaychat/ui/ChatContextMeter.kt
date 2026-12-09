@@ -35,7 +35,7 @@ import java.text.NumberFormat
 @Composable
 internal fun ChatContextMeter(
     chatId: String?, limit: Int?, messages: List<Message>, draft: String, attachments: List<ChatAttachment>,
-    compaction: ChatCompaction?, compacting: Boolean, enabled: Boolean,
+    compaction: ChatCompaction?, compacting: Boolean, fullContextNextSend: Boolean, enabled: Boolean,
     onCompact: (() -> Unit)?, onRestore: (() -> Unit)?
 ) {
     val olderTurns = remember(messages, compaction) {
@@ -52,15 +52,20 @@ internal fun ChatContextMeter(
     val draftCharacters = draft.length + attachments.filter { it.isText }.sumOf { it.size }
     val before = estimatedTextTokens(fullHistory + draftCharacters)
     val after = estimatedTextTokens(requestHistory + draftCharacters)
+    val next = if (fullContextNextSend) before else after
     val numbers = remember { NumberFormat.getIntegerInstance() }
-    val count = if (compaction == null) numbers.format(after) else "${numbers.format(before)} → ${numbers.format(after)}"
+    val count = if (compaction == null || fullContextNextSend) numbers.format(next) else "${numbers.format(before)} → ${numbers.format(after)}"
     val capacity = limit?.let { " / ${numbers.format(it)}" }.orEmpty()
     Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 6.dp)) {
         Text("Estimated text context $count$capacity tokens", style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (limit != null && limit > 0) {
             Spacer(Modifier.height(4.dp))
-            LinearProgressIndicator(progress = { (after.toFloat() / limit).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+            LinearProgressIndicator(progress = { (next.toFloat() / limit).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+        }
+        if (fullContextNextSend) {
+            Text("Full context will be used for the next send", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (compaction != null || canCompact || compacting) {
             TextButton(onClick = { showOptions = true }, enabled = enabled && !compacting) {
@@ -86,7 +91,9 @@ internal fun ChatContextMeter(
                     if (limit != null) Text("ChatDeck can also compact automatically when you send near this model’s context limit.")
                     Text("The full transcript stays available to read and search.")
                     if (compaction != null && onRestore != null) {
-                        TextButton(onClick = { close(); onRestore() }, enabled = enabled) { Text("Use full context for next send") }
+                        TextButton(onClick = { close(); onRestore() }, enabled = enabled && !fullContextNextSend) {
+                            Text("Use full context for next send")
+                        }
                     }
                 }
             },

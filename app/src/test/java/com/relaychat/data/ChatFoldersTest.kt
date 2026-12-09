@@ -33,6 +33,25 @@ class ChatFoldersTest {
     }
 
     @Test
+    fun staleAssignmentsCannotBlockRestoringAChatToItsBackupFolder() {
+        val folderA = ChatFolder("folder-a", "A")
+        val folderB = ChatFolder("folder-b", "B")
+        val emptyFolder = ChatFolder("empty-folder", "Empty")
+        val folders = listOf(folderA, folderB, emptyFolder)
+        val afterDeletion = ChatFolderState(folders, mapOf("restored-chat" to folderB.id))
+        val original = ChatFolderState(folders, mapOf("restored-chat" to folderA.id))
+
+        val filtered = afterDeletion.retainAssignmentsFor(emptySet())
+        val deletedBackup = mergeFolderState(ChatFolderState(), filtered)
+        val restored = mergeFolderState(deletedBackup.state, original.retainAssignmentsFor(setOf("restored-chat")))
+
+        assertEquals(folders, filtered.folders)
+        assertEquals(0, deletedBackup.assignmentsAdded)
+        assertEquals(1, restored.assignmentsAdded)
+        assertEquals(mapOf("restored-chat" to folderA.id), restored.state.assignments)
+    }
+
+    @Test
     fun mergeSkipsAssignmentsToMissingFolders() {
         val merged = mergeFolderState(
             ChatFolderState(),

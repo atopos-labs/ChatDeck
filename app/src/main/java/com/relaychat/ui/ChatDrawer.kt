@@ -62,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.relaychat.data.ChatFolderState
 import com.relaychat.data.ChatFolders
 import com.relaychat.data.AssistantProfile
 import com.relaychat.data.AssistantFilter
@@ -109,8 +110,11 @@ fun ChatDrawer(
     val compactWidth = LocalConfiguration.current.screenWidthDp / density.fontScale < 280
     val context = LocalContext.current
     val folderStore = remember(context) { ChatFolders(context) }
-    var folderState by remember { mutableStateOf(folderStore.load()) }
-    fun saveFolders(state: com.relaychat.data.ChatFolderState) { folderState = state; folderStore.save(state) }
+    val folderState by remember(folderStore) { folderStore.observe() }
+        .collectAsStateWithLifecycle(initialValue = remember(folderStore) { folderStore.load() })
+    fun saveFolders(transform: (ChatFolderState) -> ChatFolderState) {
+        folderStore.update(transform)
+    }
     var folderFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var showArchived by rememberSaveable { mutableStateOf(false) }
     var folderEdit by rememberSaveable { mutableStateOf<String?>(null) }
@@ -449,7 +453,11 @@ fun ChatDrawer(
             text = { OutlinedTextField(value = name, onValueChange = { name = it.take(100) }, label = { Text("Folder name") }, singleLine = true) },
             confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = {
                 val folder = original?.copy(name = name.trim()) ?: ChatFolders.newFolder(name)
-                saveFolders(folderState.copy(folders = if (original == null) folderState.folders + folder else folderState.folders.map { if (it.id == folder.id) folder else it }))
+                saveFolders { current ->
+                    val updated = if (original == null) current.folders + folder
+                    else current.folders.map { if (it.id == folder.id) folder else it }
+                    current.copy(folders = updated)
+                }
                 folderEdit = null
             }) { Text("Save") } }, dismissButton = { TextButton(onClick = { folderEdit = null }) { Text("Cancel") } })
     }
@@ -457,7 +465,12 @@ fun ChatDrawer(
         AlertDialog(onDismissRequest = { deleteFolder = null }, title = { Text("Delete folder?") },
             text = { Text("Chats in ${folder.name} will remain in All chats.") },
             confirmButton = { TextButton(onClick = {
-                saveFolders(folderState.copy(folders = folderState.folders.filterNot { it.id == folder.id }, assignments = folderState.assignments.filterValues { it != folder.id }))
+                saveFolders { current ->
+                    current.copy(
+                        folders = current.folders.filterNot { it.id == folder.id },
+                        assignments = current.assignments.filterValues { it != folder.id }
+                    )
+                }
                 if (folderFilter == folder.id) folderFilter = null
                 deleteFolder = null
             }) { Text("Delete", color = colors.error) } }, dismissButton = { TextButton(onClick = { deleteFolder = null }) { Text("Cancel") } })
@@ -465,9 +478,18 @@ fun ChatDrawer(
     moveChat?.let { chatId ->
         AlertDialog(onDismissRequest = { moveChat = null }, title = { Text("Move chat") }, text = {
             Column {
-                TextButton(onClick = { saveFolders(folderState.copy(assignments = folderState.assignments - chatId)); moveChat = null }) { Text("No folder") }
+                TextButton(onClick = {
+                    saveFolders { current -> current.copy(assignments = current.assignments - chatId) }
+                    moveChat = null
+                }) { Text("No folder") }
                 folderState.folders.forEach { folder ->
-                    TextButton(onClick = { saveFolders(folderState.copy(assignments = folderState.assignments + (chatId to folder.id))); moveChat = null }) { Text(folder.name) }
+                    TextButton(onClick = {
+                        saveFolders { current ->
+                            if (current.folders.none { it.id == folder.id }) current
+                            else current.copy(assignments = current.assignments + (chatId to folder.id))
+                        }
+                        moveChat = null
+                    }) { Text(folder.name) }
                 }
                 if (folderState.folders.isEmpty()) Text("Create a folder first.")
             }
