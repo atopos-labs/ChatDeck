@@ -44,6 +44,17 @@ class ChatStreamEventsTest {
     }
 
     @Test
+    fun readsSseByteOrderMarkAndAllLineEndings() = runBlocking {
+        for (newline in listOf("\n", "\r", "\r\n")) {
+            val data = """{"choices":[{"delta":{"content":"Answer"},"finish_reason":"stop"}]}"""
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
+                .setBody("\uFEFFdata: $data$newline${newline}data: [DONE]$newline$newline"))
+            val model = ChatModel(Provider.NANOGPT, "fixture", "Fixture")
+            assertEquals(listOf("Answer"), api.stream(model, "key", turns).toList())
+        }
+    }
+
+    @Test
     fun responsesSearchStreamsReasoningToolLifecycleAndClickableCitations() = runBlocking {
         events(
             """{"type":"response.reasoning_summary_text.delta","item_id":"r1","summary_index":0,"delta":"Looking up the date."}""",
@@ -119,7 +130,7 @@ class ChatStreamEventsTest {
         assertEquals("tool-1", tool.id)
         assertEquals("""{"query":"dates"}""", tool.input)
         assertTrue(tool.result.orEmpty().contains("https://example.org/"))
-        assertEquals(listOf(ReplyUsage(inputTokens = 15, cachedTokens = 4), ReplyUsage(outputTokens = 9)),
+        assertEquals(listOf(ReplyUsage(inputTokens = 19, cachedTokens = 4), ReplyUsage(outputTokens = 9)),
             result.filterIsInstance<ChatStreamEvent.Usage>().map { it.usage })
     }
 

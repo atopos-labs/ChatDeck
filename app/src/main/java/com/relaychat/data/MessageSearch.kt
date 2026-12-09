@@ -31,10 +31,13 @@ internal fun messageSearchQuery(
 ): SupportSQLiteQuery {
     val tokens = Regex("[\\p{L}\\p{N}]+", RegexOption.IGNORE_CASE).findAll(term).map { it.value }.toList()
     val match = tokens.joinToString(" AND ") { "\"$it*\"" }
+    val foldSigma = term.any { it == 'Σ' || it == 'σ' || it == 'ς' }
+    fun folded(value: String): String = if (foldSigma) "replace(replace(lower($value), 'Σ', 'σ'), 'ς', 'σ')" else "lower($value)"
+    val needle = folded("?")
     val candidates = if (tokens.isEmpty()) {
-        "SELECT rowid FROM Message WHERE instr(lower(text), lower(?)) > 0"
+        "SELECT rowid FROM Message WHERE instr(${folded("text")}, $needle) > 0"
     } else {
-        "SELECT rowid FROM MessageSearchIndex WHERE MessageSearchIndex MATCH ? UNION SELECT rowid FROM Message WHERE instr(lower(text), lower(?)) > 0"
+        "SELECT rowid FROM MessageSearchIndex WHERE MessageSearchIndex MATCH ? UNION SELECT rowid FROM Message WHERE instr(${folded("text")}, $needle) > 0"
     }
     val order = when (sort) {
         MessageSearchSort.RELEVANCE -> "(hit > 0) DESC, occurrences DESC, timestamp DESC, conversationId, position DESC, messageId"
@@ -62,9 +65,9 @@ internal fun messageSearchQuery(
             SELECT m.id AS messageId, m.conversationId, c.title, m.role, m.text AS body,
                    m.rowid AS sourceRowId,
                    m.position, coalesce(m.createdAt, c.createdAt, c.updatedAt) AS timestamp,
-                   instr(lower(m.text), lower(?)) AS hit,
+                   instr(${folded("m.text")}, $needle) AS hit,
                    CASE WHEN length(?) > 0 THEN
-                     (length(lower(m.text)) - length(replace(lower(m.text), lower(?), ''))) / length(?)
+                     (length(${folded("m.text")}) - length(replace(${folded("m.text")}, $needle, ''))) / length(?)
                      ELSE 0 END AS occurrences
             FROM candidates x JOIN Message m ON m.rowid = x.rowid
             JOIN Conversation c ON c.id = m.conversationId

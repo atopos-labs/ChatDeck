@@ -24,7 +24,13 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.TimeUnit
 
-internal data class ModelTokenRates(val input: BigDecimal, val output: BigDecimal) {
+internal data class ModelTokenRates(
+    val input: BigDecimal,
+    val output: BigDecimal,
+    val cacheRead: BigDecimal? = null,
+    val cacheWrite: BigDecimal? = null,
+    val cacheWriteOneHour: BigDecimal? = null
+) {
     fun estimate(inputTokens: Long, outputTokens: Long): BigDecimal =
         (input * BigDecimal.valueOf(inputTokens) + output * BigDecimal.valueOf(outputTokens)).movePointLeft(6)
 }
@@ -51,14 +57,29 @@ internal fun estimateSpend(entries: List<RequestActivity>, rates: Map<String, Mo
         val price = rates[entry.modelKey]
         val input = entry.inputTokens?.takeIf { it >= 0 }
         val output = entry.outputTokens?.takeIf { it >= 0 }
-        if (price == null) missingRates++
-        if (input == null || output == null) missingTokens++
-        if (price != null && input != null && output != null) {
-            amount = (amount ?: BigDecimal.ZERO) + price.estimate(input, output)
+        val read = entry.cacheReadTokens ?: 0L
+        val write = entry.cacheWriteTokens ?: 0L
+        val writeOneHour = entry.cacheWriteOneHourTokens ?: 0L
+        val writeFiveMinutes = write - writeOneHour
+        val incompleteRates = price == null || (read > 0 && price.cacheRead == null) ||
+            (writeFiveMinutes > 0 && price.cacheWrite == null) || (writeOneHour > 0 && price.cacheWriteOneHour == null)
+        if (incompleteRates) missingRates++
+        if (input == null || output == null || read !in 0..input || write !in 0..(input - read) || writeOneHour !in 0..write) {
+            missingTokens++
+            continue
+        }
+        if (!incompleteRates) {
+            val regular = price.estimate(input - read - write, output)
+            val cache = (price.cacheRead.orZero() * BigDecimal.valueOf(read) +
+                price.cacheWrite.orZero() * BigDecimal.valueOf(writeFiveMinutes) +
+                price.cacheWriteOneHour.orZero() * BigDecimal.valueOf(writeOneHour)).movePointLeft(6)
+            amount = amount.orZero() + regular + cache
         }
     }
     return SpendEstimate(amount, missingRates, missingTokens)
 }
+
+private fun BigDecimal?.orZero(): BigDecimal = this ?: BigDecimal.ZERO
 
 private val spendDecimal = Regex("[0-9]{0,9}(?:[.,][0-9]{0,8})?")
 internal fun parseSpendDecimal(text: String): BigDecimal? =
@@ -72,7 +93,14 @@ internal data class UsageSpendPreferences(
     val rates: Map<String, ModelTokenRates> by lazy {
         buildMap {
             catalogs.values.forEach { putAll(it.rates) }
-            putAll(overrides)
+            for ((key, manual) in overrides) {
+                val automatic = get(key)
+                put(key, manual.copy(
+                    cacheRead = manual.cacheRead ?: automatic?.cacheRead,
+                    cacheWrite = manual.cacheWrite ?: automatic?.cacheWrite,
+                    cacheWriteOneHour = manual.cacheWriteOneHour ?: automatic?.cacheWriteOneHour
+                ))
+            }
         }
     }
     val contextLimits: Map<String, Int> by lazy {
@@ -96,8 +124,9 @@ internal class UsageSpendStore private constructor(context: Context) {
                 val rates = decodeModelRates(prefs.getString("catalog_${source.name}", null)) { parseReferenceRate(it) }
                 val cachedLimits = prefs.getString("context_${source.name}", null)
                 val limits = decodeContextLimits(cachedLimits)
-                // Refresh older cache entries once to populate context limits while keeping their prices available.
-                val fetchedAt = if (cachedLimits == null) 0 else prefs.getLong("fetched_${source.name}", 0)
+                // Refresh the older catalogs while keeping their existing prices available.
+                val needsCacheRates = source == PricingSource.MODELS_DEV && !prefs.getBoolean("catalogCacheRates", false)
+                val fetchedAt = if (cachedLimits == null || needsCacheRates) 0 else prefs.getLong("fetched_${source.name}", 0)
                 if (rates.isEmpty() && limits.isEmpty()) null else source to CatalogPrices(rates, fetchedAt, limits)
             }.toMap()
         )
@@ -156,9 +185,11 @@ internal class UsageSpendStore private constructor(context: Context) {
 
     @Synchronized
     private fun saveCatalog(source: PricingSource, prices: CatalogPrices) {
-        prefs.edit().putString("catalog_${source.name}", encodeModelRates(prices.rates))
+        val edit = prefs.edit().putString("catalog_${source.name}", encodeModelRates(prices.rates))
             .putString("context_${source.name}", JSONObject(prices.contextLimits).toString())
-            .putLong("fetched_${source.name}", prices.fetchedAt).apply()
+            .putLong("fetched_${source.name}", prices.fetchedAt)
+        if (source == PricingSource.MODELS_DEV) edit.putBoolean("catalogCacheRates", true)
+        edit.apply()
         val current = mutablePreferences.value
         mutablePreferences.value = current.copy(catalogs = current.catalogs + (source to prices))
     }
@@ -210,7 +241,9 @@ internal fun decodeContextLimits(json: String?): Map<String, Int> {
 
 internal fun encodeModelRates(rates: Map<String, ModelTokenRates>): String = JSONObject().apply {
     for ((key, rate) in rates) {
-        put(key, JSONObject().put("input", rate.input.toPlainString()).put("output", rate.output.toPlainString()))
+        put(key, JSONObject().put("input", rate.input.toPlainString()).put("output", rate.output.toPlainString())
+            .put("cacheRead", rate.cacheRead?.toPlainString()).put("cacheWrite", rate.cacheWrite?.toPlainString())
+            .put("cacheWriteOneHour", rate.cacheWriteOneHour?.toPlainString()))
     }
 }.toString()
 
@@ -221,7 +254,8 @@ internal fun decodeModelRates(json: String?, parse: (String) -> BigDecimal? = ::
             val item = objectValue.optJSONObject(key) ?: continue
             val input = item.string("input")?.let(parse) ?: continue
             val output = item.string("output")?.let(parse) ?: continue
-            put(key, ModelTokenRates(input, output))
+            put(key, ModelTokenRates(input, output, item.string("cacheRead")?.let(parse),
+                item.string("cacheWrite")?.let(parse), item.string("cacheWriteOneHour")?.let(parse)))
         }
     }
 }

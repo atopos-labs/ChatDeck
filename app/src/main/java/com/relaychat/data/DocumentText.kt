@@ -7,7 +7,9 @@ import org.w3c.dom.Element
 import org.w3c.dom.Node
 import java.io.File
 import java.io.IOException
+import java.io.Writer
 import java.net.URI
+import java.util.TreeMap
 import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
 import org.kxml2.io.KXmlParser
@@ -24,6 +26,8 @@ object DocumentText {
     private const val MAX_TOTAL_XML_BYTES = 32 * 1024 * 1024
     private const val MAX_ENTRIES = 2000
     private const val MAX_PARTS = 500
+    private const val MAX_TABLE_COLSPAN = 1000
+    private val cellWhitespace = Regex("\\s+")
     private val wordNamespaces = setOf(
         "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
         "http://purl.oclc.org/ooxml/wordprocessingml/main"
@@ -62,7 +66,7 @@ object DocumentText {
             if (text.isBlank()) {
                 throw DocumentTextException(if (type == "pdf") "No selectable text found in this PDF. It may be scanned; use OCR first." else "No readable text found in this document.")
             }
-            return text.trim().take(MAX_TEXT_CHARS)
+            return text
         } catch (e: DocumentTextException) {
             throw e
         } catch (e: Exception) {
@@ -73,15 +77,12 @@ object DocumentText {
     private fun pdf(file: File): String {
         PDDocument.load(file).use { document ->
             if (document.isEncrypted) throw DocumentTextException("This PDF is password-protected. Remove its password and try again.")
-            val result = StringBuilder()
-            val stripper = PDFTextStripper()
-            for (page in 1..minOf(document.numberOfPages, MAX_PARTS)) {
-                stripper.startPage = page
-                stripper.endPage = page
-                appendBounded(result, stripper.getText(document))
-                if (result.length >= MAX_TEXT_CHARS) break
+            if (document.numberOfPages > MAX_PARTS) {
+                throw DocumentTextException("This PDF has more than $MAX_PARTS pages. Split it into smaller files and try again.")
             }
-            return result.toString()
+            val result = ExtractedText()
+            PDFTextStripper().writeText(document, result)
+            return result.text()
         }
     }
 
@@ -164,26 +165,25 @@ object DocumentText {
     private fun docx(zip: Archive): String {
         val doc = zip.xml("word/document.xml")
         val paragraphs = doc.getElementsByTagNameNS("*", "p")
-        val result = StringBuilder()
+        val result = ExtractedText()
         for (i in 0 until paragraphs.length) {
             val paragraph = paragraphs.item(i)
             if (paragraph.namespaceURI !in wordNamespaces) continue
             val children = paragraph.childNodes
             for (j in 0 until children.length) appendWordText(result, children.item(j))
-            appendBounded(result, "\n")
-            if (result.length >= MAX_TEXT_CHARS) break
+            result.appendText("\n")
         }
-        return result.toString()
+        return result.text()
     }
 
-    private fun appendWordText(out: StringBuilder, node: Node) {
-        if (out.length >= MAX_TEXT_CHARS || node !is Element) return
+    private fun appendWordText(out: ExtractedText, node: Node) {
+        if (node !is Element) return
         if (node.namespaceURI in wordNamespaces) {
             when (node.localName) {
                 "p", "pPr", "rPr" -> return
-                "t" -> return appendBounded(out, node.textContent)
-                "tab", "ptab" -> return appendBounded(out, "\t")
-                "br", "cr" -> return appendBounded(out, "\n")
+                "t" -> return out.appendText(node.textContent)
+                "tab", "ptab" -> return out.appendText("\t")
+                "br", "cr" -> return out.appendText("\n")
             }
         }
         val children = node.childNodes
@@ -198,42 +198,41 @@ object DocumentText {
             (slideIds.item(index) as Element).takeIf { it.namespaceURI in presentationNamespaces }
         }
         if (slides.size > MAX_PARTS) throw DocumentTextException("This presentation has too many slides to read safely.")
-        val result = StringBuilder()
+        val result = ExtractedText()
         for ((index, slideId) in slides.withIndex()) {
             val id = relationshipNamespaces.firstNotNullOfOrNull { namespace ->
                 slideId.getAttributeNS(namespace, "id").takeIf(String::isNotEmpty)
             }
             val target = relationships[id] ?: throw DocumentTextException("This presentation has a missing slide.")
             val slide = zip.xml(resolve("ppt/presentation.xml", target))
-            val slideText = StringBuilder()
+            val slideText = ExtractedText(trimLeading = false)
             appendDrawingText(slideText, slide.documentElement)
-            if (slideText.isNotBlank()) {
-                appendBounded(result, "Slide ${index + 1}:\n")
-                appendBounded(result, slideText.toString())
+            if (slideText.hasText) {
+                result.appendText("Slide ${index + 1}:\n")
+                result.appendText(slideText.bufferedText())
             }
-            if (result.length >= MAX_TEXT_CHARS) break
         }
-        return result.toString()
+        return result.text()
     }
 
-    private fun appendDrawingText(out: StringBuilder, node: Node, inParagraph: Boolean = false) {
-        if (out.length >= MAX_TEXT_CHARS || node !is Element) return
+    private fun appendDrawingText(out: ExtractedText, node: Node, inParagraph: Boolean = false) {
+        if (node !is Element) return
         val drawingElement = node.namespaceURI in drawingNamespaces
         if (drawingElement) {
             when (node.localName) {
                 "pPr", "rPr", "endParaRPr" -> return
                 "t" -> {
-                    appendBounded(out, node.textContent)
-                    if (!inParagraph) appendBounded(out, "\n")
+                    out.appendText(node.textContent)
+                    if (!inParagraph) out.appendText("\n")
                     return
                 }
-                "br" -> return appendBounded(out, "\n")
+                "br" -> return out.appendText("\n")
             }
         }
         val paragraph = drawingElement && node.localName == "p"
         val children = node.childNodes
         for (i in 0 until children.length) appendDrawingText(out, children.item(i), inParagraph || paragraph)
-        if (paragraph) appendBounded(out, "\n")
+        if (paragraph) out.appendText("\n")
     }
 
     private fun epub(zip: Archive): String {
@@ -250,7 +249,7 @@ object DocumentText {
         }
         val refs = opf.getElementsByTagNameNS("*", "itemref")
         if (refs.length > MAX_PARTS) throw DocumentTextException("This EPUB has too many sections to read safely.")
-        val result = StringBuilder()
+        val result = ExtractedText()
         for (i in 0 until refs.length) {
             val ref = refs.item(i) as Element
             if (ref.getAttribute("linear") == "no") continue
@@ -258,10 +257,9 @@ object DocumentText {
             val chapter = zip.xml(resolve(packagePath, href))
             val bodies = chapter.getElementsByTagNameNS("*", "body")
             if (bodies.length > 0) appendNodeText(result, bodies.item(0))
-            appendBounded(result, "\n\n")
-            if (result.length >= MAX_TEXT_CHARS) break
+            result.appendText("\n\n")
         }
-        return result.toString()
+        return result.text()
     }
 
     private fun relationships(doc: Document): Map<String, String> {
@@ -282,18 +280,118 @@ object DocumentText {
         return resolved
     }
 
-    private fun appendNodeText(out: StringBuilder, node: Node) {
-        if (out.length >= MAX_TEXT_CHARS) return
-        if (node.nodeType == Node.TEXT_NODE) appendBounded(out, node.nodeValue ?: "")
-        else if (node.nodeType == Node.ELEMENT_NODE && node.localName !in setOf("script", "style")) {
-            val children = node.childNodes
-            for (i in 0 until children.length) appendNodeText(out, children.item(i))
-            if (node.localName in setOf("p", "div", "li", "br", "h1", "h2", "h3", "h4", "h5", "h6")) appendBounded(out, "\n")
+    private fun appendNodeText(out: ExtractedText, node: Node) {
+        when {
+            node.nodeType == Node.TEXT_NODE -> out.appendText(node.nodeValue.orEmpty())
+            node !is Element || node.localName in setOf("script", "style") -> return
+            node.localName == "table" -> appendTable(out, node)
+            else -> {
+                val children = node.childNodes
+                for (i in 0 until children.length) appendNodeText(out, children.item(i))
+                if (node.localName in setOf("p", "div", "li", "br", "h1", "h2", "h3", "h4", "h5", "h6")) {
+                    out.appendText("\n")
+                }
+            }
         }
     }
 
-    private fun appendBounded(out: StringBuilder, text: String) {
-        val remaining = MAX_TEXT_CHARS - out.length
-        if (remaining > 0) out.append(text, 0, minOf(text.length, remaining))
+    private fun appendTable(out: ExtractedText, table: Element) {
+        out.appendText("\n")
+        val directRows = mutableListOf<Element>()
+        for (child in table.childElements()) {
+            if (child.localName == "tr") {
+                directRows += child
+                continue
+            }
+            if (directRows.isNotEmpty()) {
+                appendTableRows(out, directRows)
+                directRows.clear()
+            }
+            when (child.localName) {
+                "caption" -> {
+                    appendNodeText(out, child)
+                    out.appendText("\n")
+                }
+                "thead", "tbody", "tfoot" -> appendTableRows(out, child.childElements().filter { it.localName == "tr" })
+            }
+        }
+        appendTableRows(out, directRows)
+    }
+
+    private fun appendTableRows(out: ExtractedText, rows: List<Element>) {
+        val occupiedUntil = TreeMap<Int, Int>()
+        for ((rowIndex, row) in rows.withIndex()) {
+            occupiedUntil.entries.removeAll { it.value <= rowIndex }
+            var column = 0
+            out.appendText("|")
+            for (cell in row.childElements()) {
+                if (cell.localName != "td" && cell.localName != "th") continue
+                val width = cell.getAttribute("colspan").toIntOrNull()?.coerceIn(1, MAX_TABLE_COLSPAN) ?: 1
+                // HTML rowspan=0 fills the rest of the current row group.
+                val height = when (val span = cell.getAttribute("rowspan").toIntOrNull()) {
+                    0 -> rows.size - rowIndex
+                    null -> 1
+                    else -> span.coerceIn(1, rows.size - rowIndex)
+                }
+                while (true) {
+                    val blocked = occupiedUntil.ceilingKey(column) ?: break
+                    if (blocked >= column + width) break
+                    repeat(blocked - column + 1) { out.appendText(" |") }
+                    column = blocked + 1
+                }
+                val text = ExtractedText()
+                appendNodeText(text, cell)
+                out.appendText(" ")
+                out.appendText(text.text().replace(cellWhitespace, " ").replace("|", "\\|"))
+                out.appendText(" |")
+                repeat(width - 1) { out.appendText(" |") }
+                if (height > 1) {
+                    for (index in column until column + width) occupiedUntil[index] = rowIndex + height
+                }
+                column += width
+            }
+            val lastOccupied = occupiedUntil.lastEntry()?.key ?: -1
+            repeat((lastOccupied - column + 1).coerceAtLeast(0)) { out.appendText(" |") }
+            out.appendText("\n")
+        }
+    }
+
+    private fun Element.childElements(): List<Element> =
+        (0 until childNodes.length).mapNotNull { childNodes.item(it) as? Element }
+
+    private class ExtractedText(private val trimLeading: Boolean = true) : Writer() {
+        private val buffer = StringBuilder()
+        private var contentEnd = 0
+        val hasText: Boolean get() = contentEnd > 0
+
+        fun text(): String = buffer.substring(0, contentEnd)
+
+        fun bufferedText(): String = buffer.toString()
+
+        fun appendText(text: CharSequence) {
+            text.forEach(::appendCharacter)
+        }
+
+        private fun appendCharacter(character: Char) {
+            val whitespace = character.isWhitespace()
+            if (whitespace && trimLeading && buffer.isEmpty()) return
+            if (buffer.length == MAX_TEXT_CHARS) {
+                // Whitespace past the limit is harmless only if it stays at the end.
+                if (whitespace) return
+                throw DocumentTextException(
+                    "This document exceeds the $MAX_TEXT_CHARS-character text limit. Split it into smaller files and try again."
+                )
+            }
+            buffer.append(character)
+            if (!whitespace) contentEnd = buffer.length
+        }
+
+        override fun write(chars: CharArray, offset: Int, length: Int) {
+            for (i in offset until offset + length) appendCharacter(chars[i])
+        }
+
+        override fun flush() = Unit
+
+        override fun close() = Unit
     }
 }

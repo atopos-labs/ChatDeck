@@ -213,7 +213,7 @@ fun ModelPicker(
     val allFavoriteTerms = allFavoritesSearch.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
     val matchingFavorites = allFavoriteModels.filter { model ->
         val isCatalogOnly = catalogOnly(model)
-        (managing || !isCatalogOnly) && requiredInputs.all(model::supportsAttachmentInput) &&
+        (managing || !isCatalogOnly) && model.meetsPickerInputs(requiredInputs) &&
             model.matchesModelFilters(allFavoritesFilters, true, model.provider in configuredProviders, isCatalogOnly, managing) &&
             allFavoriteTerms.all { term ->
                 model.label.contains(term, ignoreCase = true) || model.id.contains(term, ignoreCase = true) ||
@@ -283,7 +283,7 @@ fun ModelPicker(
             loadingPrice = pricingRefresh.running,
             isSelected = model.favoriteKey() == choice?.favoriteKey(),
             favorite = favorite,
-            fitsAttachments = requiredInputs.isNotEmpty(),
+            fitsAttachments = requiredInputs.any { it != ModelModality.TEXT },
             canEditFavorites = !savingFavorites,
             showDetails = managing,
             showProvider = allFavorites,
@@ -469,7 +469,7 @@ fun ModelPicker(
                 else choice?.let { model -> leavePicker { onSelect?.invoke(model) } }
             },
             enabled = !savingFavorites && (needsKey || (choice != null && (managing || !catalogOnly(choice)) &&
-                requiredInputs.all(choice::supportsAttachmentInput))),
+                choice.meetsPickerInputs(requiredInputs))),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp).heightIn(min = 48.dp),
             shape = RoundedCornerShape(11.dp)
         ) {
@@ -499,6 +499,7 @@ fun ModelPicker(
         CustomModelDialog(
             provider,
             isCatalogOnly = { catalogOnly(availableById[it.id] ?: it) },
+            acceptsInput = { viewModel.resolveModel(it).meetsPickerInputs(requiredInputs) },
             onDismiss = { custom = false },
             onEdit = { model ->
                 custom = false
@@ -506,7 +507,7 @@ fun ModelPicker(
                 choiceId = model.id
                 editingModel = viewModel.resolveModel(model)
             },
-            onSelect = onSelect?.takeIf { requiredInputs.isEmpty() }?.let { select ->
+            onSelect = onSelect?.takeIf { requiredInputs.all { it == ModelModality.TEXT } }?.let { select ->
                 { model ->
                     custom = false
                     leavePicker { select(viewModel.resolveModel(model)) }
@@ -899,7 +900,7 @@ internal fun pickerSections(
     resolve: (ChatModel) -> ChatModel
 ): ModelPickerSections {
     fun visible(model: ChatModel) =
-        required.all(model::supportsAttachmentInput) && matchesFilters(model) && terms.all { term ->
+        model.meetsPickerInputs(required) && matchesFilters(model) && terms.all { term ->
             model.label.contains(term, ignoreCase = true) || model.id.contains(term, ignoreCase = true)
         }
 
@@ -912,10 +913,14 @@ internal fun pickerSections(
     return ModelPickerSections(favorites, recent, other)
 }
 
+private fun ChatModel.meetsPickerInputs(required: Set<ModelModality>): Boolean =
+    required.all { if (it == ModelModality.TEXT) supportsInput(it) else supportsAttachmentInput(it) }
+
 @Composable
 private fun CustomModelDialog(
     provider: ProviderProfile,
     isCatalogOnly: (ChatModel) -> Boolean,
+    acceptsInput: (ChatModel) -> Boolean,
     onDismiss: () -> Unit,
     onEdit: (ChatModel) -> Unit,
     onSelect: ((ChatModel) -> Unit)?
@@ -923,6 +928,7 @@ private fun CustomModelDialog(
     var input by rememberSaveable { mutableStateOf("") }
     val model = provider.normalizeModelId(input)?.let { ChatModel(provider, it, it) }
     val unavailable = onSelect != null && model?.let(isCatalogOnly) == true
+    val unsupported = onSelect != null && model?.let(acceptsInput) == false
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("${provider.label} model ID") },
@@ -931,12 +937,16 @@ private fun CustomModelDialog(
                 value = input,
                 onValueChange = { input = it.take(263) },
                 label = { Text("Model ID") },
-                supportingText = if (unavailable) ({ Text("This catalog model cannot be used in chat.") }) else null,
+                supportingText = when {
+                    unavailable -> ({ Text("This catalog model cannot be used in chat.") })
+                    unsupported -> ({ Text("This model does not accept the prompt’s input.") })
+                    else -> null
+                },
                 singleLine = true
             )
         },
         confirmButton = {
-            TextButton(onClick = { model?.let(onSelect ?: onEdit) }, enabled = model != null && !unavailable) {
+            TextButton(onClick = { model?.let(onSelect ?: onEdit) }, enabled = model != null && !unavailable && !unsupported) {
                 Text(if (onSelect == null) "Edit settings" else "Use model")
             }
         },

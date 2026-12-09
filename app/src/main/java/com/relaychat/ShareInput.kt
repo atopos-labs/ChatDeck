@@ -3,9 +3,10 @@
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import com.relaychat.data.AttachmentStore
 
 /** Parses only explicitly granted content URIs. Call while the activity's grant is valid. */
-internal data class SharedInput(val text: String?, val uris: List<Uri>)
+internal data class SharedInput(val text: String?, val uris: List<Uri>, val attachmentOverflow: Boolean = false)
 
 internal fun parseSharedInput(intent: Intent?): SharedInput? {
     if (intent?.action != Intent.ACTION_SEND && intent?.action != Intent.ACTION_SEND_MULTIPLE) return null
@@ -18,8 +19,9 @@ internal fun parseSharedInput(intent: Intent?): SharedInput? {
         else intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
     }
     val clip = intent.clipData
-    val clipUris = (0 until minOf(clip?.itemCount ?: 0, 4)).mapNotNull { clip?.getItemAt(it)?.uri }
-    val uris = (streams.take(4) + clipUris).filter { it.scheme == "content" }.distinct().take(4)
+    val clipUris = (0 until (clip?.itemCount ?: 0)).asSequence().mapNotNull { clip?.getItemAt(it)?.uri }
+    val uris = (streams.asSequence() + clipUris).filter { it.scheme == "content" }.distinct()
+        .take(AttachmentStore.MAX_FILES + 1).toList()
     val multipleTexts = if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
         intent.getCharSequenceArrayListExtra(Intent.EXTRA_TEXT)
     } else null
@@ -28,7 +30,8 @@ internal fun parseSharedInput(intent: Intent?): SharedInput? {
     val text = joinSharedText(texts) ?: clip?.let { data ->
         joinSharedText((0 until data.itemCount).asSequence().map { data.getItemAt(it).text })
     }
-    return SharedInput(text, uris).takeIf { text != null || uris.isNotEmpty() }
+    return SharedInput(text, uris.take(AttachmentStore.MAX_FILES), uris.size > AttachmentStore.MAX_FILES)
+        .takeIf { text != null || uris.isNotEmpty() }
 }
 
 internal fun joinSharedText(items: Sequence<CharSequence?>): String? {

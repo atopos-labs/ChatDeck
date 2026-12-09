@@ -61,7 +61,7 @@ import com.relaychat.data.compactedTextContextCharacters
 import com.relaychat.data.compactionForBranch
 import com.relaychat.data.decodeAttachments
 import com.relaychat.data.encodeAttachments
-import com.relaychat.data.activityOutputTokens
+import com.relaychat.data.withTokenUsage
 import com.relaychat.data.estimatedTextTokens
 import com.relaychat.data.hasRetryableReply
 import com.relaychat.data.modelKey
@@ -124,6 +124,7 @@ private val defaultProviderPreference = stringPreferencesKey("default_provider")
 private val defaultModelPreference = stringPreferencesKey("default_model")
 private val defaultLabelPreference = stringPreferencesKey("default_label")
 private val appearancePreference = stringPreferencesKey("appearance")
+private val newDraftSettingsPreference = stringPreferencesKey("new_draft_settings")
 private const val draftPreferencePrefix = "chat_draft:"
 private const val attachmentPreferencePrefix = "attachment_draft:"
 
@@ -202,13 +203,14 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     var draftOverrides by mutableStateOf(GenerationPreferences.decode(savedState["draftOverrides"]))
         private set
     private var draftModelReference by mutableStateOf(savedState.get<ArrayList<String>>("draftAssistantModel")?.toList())
-    val hasDraftModelOverride: Boolean get() = draftModelReference != null
+    val hasDraftModelOverride: Boolean get() = draftAssistantId != null && draftModelReference != null
     val draftModel: ChatModel?
         get() {
-            val assistant = assistantFor(draftAssistantId)
-            if (assistant == null) return rememberedModel?.let(::resolveChatChoice)
-            val reference = draftModelReference ?: return modelFor(assistant)
-            return storedModel(reference[0], reference[1], reference[2])
+            val assistant = draftAssistantId?.let { id ->
+                assistantFor(id)?.takeUnless { it.archived } ?: return null
+            }
+            draftModelReference?.let { return storedModel(it[0], it[1], it[2]) }
+            return if (assistant == null) rememberedModel?.let(::resolveChatChoice) else modelFor(assistant)
         }
     var busy by mutableStateOf(false)
         private set
@@ -300,6 +302,18 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                         }
                     }
                 }
+                saved[newDraftSettingsPreference]?.let { encoded ->
+                    runCatching {
+                        val settings = JSONObject(encoded)
+                        val model = settings.optJSONArray("model")?.let { ids ->
+                            List(3) { ids.getString(it) }
+                        }
+                        val overrides = GenerationPreferences.decode(settings.optString("overrides").takeIf(String::isNotEmpty))
+                        draftAssistantId = settings.optString("assistant").takeIf(String::isNotEmpty)
+                        draftModelReference = model
+                        draftOverrides = overrides
+                    }.onFailure { notice = "Could not restore the new chat’s draft settings." }
+                }
                 val protected = if (draftsReadable) draftAttachmentIds() else null
                 withContext(Dispatchers.IO) {
                     try {
@@ -339,8 +353,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     if (combined.length > MAX_PROMPT_CHARS) notice = "Shared text exceeded the draft limit."
                 }
                 if (input.uris.isNotEmpty()) {
-                    if (session == null) importAttachments(null, input.uris)
-                    else session.scope.launch { importAttachments(null, input.uris, session) }.join()
+                    if (session == null) importAttachments(null, input.uris, sharedOverflow = input.attachmentOverflow)
+                    else session.scope.launch {
+                        importAttachments(null, input.uris, session, sharedOverflow = input.attachmentOverflow)
+                    }.join()
                 }
             }
         }
@@ -430,6 +446,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     private fun saveDraft(chatId: String?, value: String) {
         val name = draftName(chatId)
         if (drafts[name].orEmpty() == value) return
+        if (chatId == null && value.isNotBlank()) retainNewDraftModel()
         if (value.isEmpty()) drafts.remove(name) else drafts[name] = value
         if (selectedId.value == chatId) draft = value
         val key = stringPreferencesKey(name)
@@ -452,7 +469,9 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         (session?.scope ?: viewModelScope).launch { importAttachments(chatId, uris.distinct(), session) }
     }
 
-    private suspend fun importAttachments(id: String?, uris: List<Uri>, session: PrivateChatSession? = null) {
+    private suspend fun importAttachments(
+        id: String?, uris: List<Uri>, session: PrivateChatSession? = null, sharedOverflow: Boolean = false
+    ) {
         val name = attachmentDraftName(id)
         val store = session?.attachmentStore ?: attachmentStore
         var added = 0
@@ -489,10 +508,13 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     }
                 }
             }
-            firstFailure?.let { failure ->
-                if (session === privateChat) {
-                    notice = if (uris.size == 1) failure else "Attached $added of ${uris.size} files. $failure"
+            if (session === privateChat) {
+                val failure = firstFailure?.let {
+                    if (uris.size == 1) it else "Attached $added of ${uris.size} files. $it"
                 }
+                val overflow = if (sharedOverflow) "Only the first ${AttachmentStore.MAX_FILES} shared files can be imported."
+                else null
+                listOfNotNull(overflow, failure).takeIf { it.isNotEmpty() }?.let { notice = it.joinToString(" ") }
             }
         } finally {
             importingAttachment = false
@@ -511,6 +533,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     private fun saveAttachmentDraft(chatId: String?, value: List<ChatAttachment>) {
         val name = attachmentDraftName(chatId)
         if (attachmentDrafts[name].orEmpty() == value) return
+        if (chatId == null && value.isNotEmpty()) retainNewDraftModel()
         if (value.isEmpty()) attachmentDrafts.remove(name) else attachmentDrafts[name] = value
         if (selectedId.value == chatId) draftAttachments = value
         val key = stringPreferencesKey(name)
@@ -560,8 +583,6 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     fun newChat() {
         endPrivateChat()
-        selectAssistant(null)
-        saveChatOverrides(null, GenerationPreferences())
         select(null)
     }
 
@@ -628,7 +649,6 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     private fun setDraftAssistant(id: String?) {
         draftAssistantId = id
-        savedState["draftAssistant"] = id
         setDraftModelOverride(null)
     }
 
@@ -659,7 +679,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     }
 
     private fun clearArchivedAssistant(id: String) {
-        if (draftAssistantId == id) setDraftAssistant(null)
+        if (draftAssistantId == id && drafts[draftName(null)].isNullOrBlank() &&
+            attachmentDrafts[attachmentDraftName(null)].isNullOrEmpty()) setDraftAssistant(null)
         privateChat?.takeIf { it.assistantId == id }?.let {
             it.assistantId = null
             it.modelOverride = false
@@ -675,8 +696,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         }
         if (id == null) {
             draftOverrides = checked
-            savedState["draftOverrides"] = checked.encode()
-            if (resetModel) setDraftModelOverride(null)
+            if (resetModel) setDraftModelOverride(null) else persistNewDraftSettings()
         } else updateChatSettings {
             database.withTransaction {
                 dao.setAssistantOverrides(id, checked.encode())
@@ -700,7 +720,31 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     private fun setDraftModelOverride(model: ChatModel?) {
         draftModelReference = model?.let { listOf(it.provider.name, it.id, it.label) }
+        persistNewDraftSettings()
+    }
+
+    private fun retainNewDraftModel() {
+        if (draftAssistantId == null && draftModelReference == null) {
+            rememberedModel?.let(::setDraftModelOverride)
+        }
+    }
+
+    private fun persistNewDraftSettings() {
+        val encoded = JSONObject()
+            .put("assistant", draftAssistantId)
+            .put("overrides", draftOverrides.encode())
+            .put("model", draftModelReference?.let { JSONArray(it) })
+            .toString()
+        savedState["draftAssistant"] = draftAssistantId
+        savedState["draftOverrides"] = draftOverrides.encode()
         savedState["draftAssistantModel"] = draftModelReference?.let { ArrayList(it) }
+        viewModelScope.launch {
+            try {
+                preferences.edit { it[newDraftSettingsPreference] = encoded }
+            } catch (_: IOException) {
+                notice = "Could not save the new chat’s draft settings."
+            }
+        }
     }
 
     fun resolveModel(model: ChatModel): ChatModel {
@@ -726,9 +770,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         val id = selectedId.value
         val assigned = if (id == null) draftAssistantId else conversations.value.firstOrNull { it.id == id }?.assistantId
         if (assigned == null) rememberModel(model)
-        else if (id == null) setDraftModelOverride(model)
-        if (id == null) recentModels.record(model)
-        else {
+        if (id == null) {
+            setDraftModelOverride(model)
+            recentModels.record(model)
+        } else {
             viewModelScope.launch {
                 try {
                     val updated = database.withTransaction {
@@ -785,17 +830,21 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 if (session.draft == originalDraft) session.draft = ""
                 session.draftAttachments = emptyList()
             } else {
-                if (drafts[draftName(chatId)] == originalDraft) saveDraft(chatId, "")
+                val sameDraft = drafts[draftName(chatId)].orEmpty() == originalDraft
+                if (sameDraft) saveDraft(chatId, "")
                 saveAttachmentDraft(chatId, emptyList())
-                if (chatId == null) {
+                if (chatId == null && sameDraft) {
+                    draftOverrides = GenerationPreferences()
                     setDraftAssistant(null)
-                    saveChatOverrides(null, GenerationPreferences())
                 }
             }
         }) { dao ->
             val now = System.currentTimeMillis()
             val existing = chatId?.let { dao.conversation(it) }
             check(session != null || chatId == null || existing != null) { "Missing chat" }
+            if (chatId == null && assistantId != null && dao.assistant(assistantId)?.archived != false) {
+                throw ChatFailure("Choose an available assistant before sending this draft.")
+            }
             val chat = existing
                 ?: newConversation(
                     session?.id ?: uuid(),
@@ -994,6 +1043,14 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     assistantModelOverride = source.assistantId != null)
             val settings = replySettings(chat)
             val compaction = sourceMessages.compactionForBranch(dao.compaction(chatId), messages)
+            val prompt = messages.last()
+            val promptFiles = decodeAttachments(prompt.attachmentData)
+            if (!settings.model.supportsInput(ModelModality.TEXT) &&
+                (prompt.text.isNotBlank() || promptFiles.isEmpty() || promptFiles.any { it.isText } ||
+                    !settings.generation.systemPrompt.isNullOrBlank())) {
+                throw ChatFailure("Enable Text input for ${settings.model.label} to branch from this prompt.")
+            }
+            checkAttachments(settings.model, messages.recentMessages(compaction).flatMap { decodeAttachments(it.attachmentData) })
             val assistant = blankReply(id, messages.size)
             dao.insert(chat)
             dao.insert(messages + assistant)
@@ -1399,6 +1456,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     }
 
     private suspend fun invalidateCatalog(providerName: String) {
+        imageStudio.invalidateCatalog(providerName)
         modelJobs.filterKeys { it.name == providerName }.values.toList().forEach { it.cancelAndJoin() }
         models = models.filterKeys { it.name != providerName }
         modelErrors = modelErrors.filterKeys { it.name != providerName }
@@ -1663,9 +1721,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         val entry = RequestActivity(
             provider = model.provider.name, model = model.id, source = source, status = status,
             elapsedMs = SystemClock.elapsedRealtime() - started,
-            inputTokens = usage?.inputTokens, outputTokens = usage?.activityOutputTokens(model.provider.protocol), failure = failure,
-            conversationId = conversationId
-        )
+            failure = failure, conversationId = conversationId
+        ).withTokenUsage(usage, model.provider.protocol)
         withContext(NonCancellable + Dispatchers.IO) {
             runCatching { requestActivity.record(entry, notificationContext = getApplication<Application>()) }
         }

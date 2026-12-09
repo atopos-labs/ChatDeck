@@ -68,7 +68,14 @@ fun BackupScreen(onBack: () -> Unit, viewModel: BackupViewModel = viewModel()) {
     val colors = MaterialTheme.colorScheme
     val createBackup = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip")
-    ) { uri -> uri?.let(viewModel::export) }
+    ) { uri -> viewModel.finishExport(uri) }
+    LaunchedEffect(viewModel.chooseExportLocation) {
+        if (viewModel.chooseExportLocation) {
+            viewModel.consumeExportLocationRequest()
+            runCatching { createBackup.launch(backupFileName()) }
+                .onFailure { viewModel.exportLocationUnavailable() }
+        }
+    }
     val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(viewModel::reviewRestore)
     }
@@ -119,7 +126,7 @@ fun BackupScreen(onBack: () -> Unit, viewModel: BackupViewModel = viewModel()) {
                 buttonLabel = "Choose save location",
                 enabled = !working,
                 filled = true,
-                onClick = { createBackup.launch(backupFileName()) }
+                onClick = viewModel::prepareExport
             )
             BackupActionCard(
                 title = "Restore a backup",

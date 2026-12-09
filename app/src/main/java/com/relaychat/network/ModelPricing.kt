@@ -86,7 +86,16 @@ internal fun parseModelCatalog(source: PricingSource, json: JSONObject): Referen
                 val model = provider.normalizeModelId(id) ?: continue
                 val entry = models.optJSONObject(id) ?: continue
                 val key = usageModelKey(provider.name, model)
-                entry.optJSONObject("cost")?.rates("input", "output")?.let { rates[key] = it }
+                entry.optJSONObject("cost")?.let { cost ->
+                    cost.rates("input", "output")?.let { base ->
+                        val cacheWrite = parseReferenceRate(cost.opt("cache_write"))
+                        // Anthropic charges twice its base input rate for one-hour cache writes.
+                        val oneHourCacheWrite = base.input.multiply(BigDecimal("2"))
+                            .takeIf { provider == Provider.ANTHROPIC && cacheWrite != null }
+                        rates[key] = base.copy(cacheRead = parseReferenceRate(cost.opt("cache_read")),
+                            cacheWrite = cacheWrite, cacheWriteOneHour = oneHourCacheWrite)
+                    }
+                }
                 entry.optJSONObject("limit")?.contextLimit("context")?.let { limits[key] = it }
             }
         }

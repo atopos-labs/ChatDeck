@@ -155,7 +155,7 @@ class ChatAppearanceState internal constructor(private val context: Context) {
                     }
                 }
             }
-            Typeface.createFromFile(font)
+            requireNotNull(Typeface.Builder(font).build()) { "The selected file is not a readable font." }
             keep = true
             return font
         } finally {

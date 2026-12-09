@@ -13,8 +13,8 @@ android {
         applicationId = "com.relaychat"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.3.5"
+        versionCode = 10
+        versionName = "1.3.6"
     }
 
     buildFeatures {

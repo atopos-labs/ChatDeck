@@ -55,6 +55,19 @@ class UsageSpendTest {
     }
 
     @Test
+    fun pricesAnthropicCacheReadsAndWriteDurationsSeparatelyAndRequiresTheirRates() {
+        val entry = request.withTokenUsage(ReplyUsage(29, 9, cachedTokens = 4,
+            cacheWriteTokens = 10, cacheWriteOneHourTokens = 3), ChatProtocol.MESSAGES)
+        val prices = ModelTokenRates(BigDecimal("2"), BigDecimal("10"), BigDecimal("0.2"), BigDecimal("2.5"), BigDecimal("4"))
+
+        assertEquals(29L, requestUsage(listOf(entry)).inputTokens)
+        assertEquals(SpendEstimate(BigDecimal("0.0001503"), 0, 0),
+            estimateSpend(listOf(entry), mapOf(entry.modelKey to prices)).let { it.copy(amount = it.amount?.stripTrailingZeros()) })
+        assertEquals(SpendEstimate(null, 1, 0), estimateSpend(listOf(entry), mapOf(entry.modelKey to prices.copy(cacheWriteOneHour = null))))
+        assertEquals(mapOf(entry.modelKey to prices), decodeModelRates(encodeModelRates(mapOf(entry.modelKey to prices))))
+    }
+
+    @Test
     fun savesProviderSpecificRatesAndIgnoresInvalidValues() {
         val rates = mapOf(request.modelKey to price, usageModelKey("custom_other", "example") to
             ModelTokenRates(BigDecimal.ZERO, BigDecimal("0.000001")))
@@ -71,6 +84,7 @@ class UsageSpendTest {
         val rates = parseModelCatalog(PricingSource.MODELS_DEV, JSONObject("""{
             "openai":{"models":{"example":{"cost":{"input":2.5,"output":10}}}},
             "groq":{"models":{"openai/example":{"cost":{"input":0.1,"output":0.2}}}},
+            "anthropic":{"models":{"claude":{"cost":{"input":3,"output":15,"cache_read":0.3,"cache_write":3.75}}}},
             "google":{"models":{"models/gemini-sample":{"cost":{"input":0.3,"output":2.5}}}},
             "openrouter":{"models":{"openai/example":{"cost":{"input":9,"output":9}}}}
         }""")).rates
@@ -78,6 +92,10 @@ class UsageSpendTest {
         assertEquals(BigDecimal("0.0075"), estimateSpend(listOf(request), rates).amount?.stripTrailingZeros())
         assertEquals(BigDecimal("0.2"), rates.getValue(usageModelKey("GROQ", "openai/example")).output)
         assertEquals(BigDecimal("0.3"), rates.getValue(usageModelKey("GEMINI", "gemini-sample")).input)
+        val claude = rates.getValue(usageModelKey("ANTHROPIC", "claude"))
+        assertEquals(BigDecimal("0.3"), claude.cacheRead)
+        assertEquals(BigDecimal("3.75"), claude.cacheWrite)
+        assertEquals(BigDecimal("6"), claude.cacheWriteOneHour)
         assertNull(rates[usageModelKey("OPENROUTER", "openai/example")])
         assertNull(rates[usageModelKey("OPENAI", "example-latest")])
         assertNull(estimateSpend(listOf(request.copy(provider = "custom_other")), rates).amount)

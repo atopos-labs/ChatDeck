@@ -2,6 +2,7 @@ package com.relaychat.data.backup
 
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.room.withTransaction
 import com.relaychat.data.AssistantProfile
 import com.relaychat.data.AttachmentStore
@@ -19,9 +20,12 @@ import com.relaychat.data.retainAssignmentsFor
 import com.relaychat.data.validCompaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import java.io.Closeable
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 
 data class BackupExport(
@@ -32,6 +36,28 @@ data class BackupExport(
     val assistants: Int = 0,
     val replyAlternatives: Int = 0
 )
+
+internal class PreparedBackup(val file: File, val result: BackupExport) : Closeable {
+    override fun close() { file.delete() }
+}
+
+internal class BackupExportStaging {
+    private val initializedDirectories = mutableSetOf<File>()
+
+    @Synchronized
+    fun create(cacheDirectory: File): File {
+        val directory = File(cacheDirectory, "backup-export")
+        // The first export in this process can only find archives left by a previous process.
+        if (directory !in initializedDirectories && !directory.deleteRecursively()) {
+            throw IOException("Could not clear old backup archives.")
+        }
+        if (!directory.isDirectory && !directory.mkdirs()) {
+            throw IOException("Could not prepare backup storage.")
+        }
+        initializedDirectories += directory
+        return File.createTempFile("pending-backup-", ".zip", directory)
+    }
+}
 
 data class RestoreResult(
     val conversationsAdded: Int,
@@ -91,70 +117,111 @@ class ChatBackupService(context: Context) {
     private val attachmentStore = AttachmentStore(applicationContext)
     private val folders = ChatFolders(applicationContext)
 
-    suspend fun export(uri: Uri): BackupExport = withContext(Dispatchers.IO) {
+    suspend fun export(uri: Uri): BackupExport = prepareExport().use { saveExport(it, uri) }
+
+    internal suspend fun prepareExport(): PreparedBackup {
+        var staging: File? = null
         try {
-            val snapshot = database.withTransaction {
-                val conversations = dao.allConversations()
-                val messages = dao.allMessages()
-                val backupMessages = messages.map { it.toBackup() }
-                val attachments = ArrayList<BackupAttachment>()
-                messages.forEach { message ->
-                    decodeAttachments(message.attachmentData).forEach { attachment ->
-                        attachments += BackupAttachment(
-                            id = attachment.id,
-                            messageId = message.id,
-                            conversationId = message.conversationId,
-                            name = attachment.name,
-                            mediaType = attachment.mediaType,
-                            size = attachment.size
-                        )
-                    }
-                }
-                val compactions = dao.allCompactions().associateBy { it.conversationId }
-                val messagesByChat = messages.groupBy { it.conversationId }
-                val attachmentsByMessage = attachments.groupBy { it.messageId }
-                BackupSnapshot(
-                    conversations = conversations.map { chat ->
-                        val active = messagesByChat[chat.id].orEmpty().validCompaction(compactions[chat.id])
-                        // Align the fingerprint with normalized statuses and encoded attachments in this archive.
-                        val compaction = active?.let {
-                            val prefix = messagesByChat[chat.id].orEmpty()
-                                .takeWhile { message -> message.position <= it.throughPosition }
-                                .map { message -> message.toBackup().toMessage(attachmentsByMessage[message.id].orEmpty()) }
-                            it.copy(fingerprint = prefix.compactionFingerprint())
+            return withContext(Dispatchers.IO) {
+                val snapshot = database.withTransaction {
+                    val conversations = dao.allConversations()
+                    val messages = dao.allMessages()
+                    val backupMessages = messages.map { it.toBackup() }
+                    val attachments = ArrayList<BackupAttachment>()
+                    messages.forEach { message ->
+                        decodeAttachments(message.attachmentData).forEach { attachment ->
+                            attachments += BackupAttachment(
+                                id = attachment.id,
+                                messageId = message.id,
+                                conversationId = message.conversationId,
+                                name = attachment.name,
+                                mediaType = attachment.mediaType,
+                                size = attachment.size
+                            )
                         }
-                        chat.toBackup(compaction)
-                    },
-                    messages = backupMessages,
-                    attachments = attachments,
-                    folders = folders.load().retainAssignmentsFor(conversations.mapTo(HashSet()) { it.id }),
-                    replyAlternatives = dao.allReplyAlternatives().map { it.toBackup() },
-                    assistants = dao.allAssistants().map { it.toBackup() }
+                    }
+                    val compactions = dao.allCompactions().associateBy { it.conversationId }
+                    val messagesByChat = messages.groupBy { it.conversationId }
+                    val attachmentsByMessage = attachments.groupBy { it.messageId }
+                    BackupSnapshot(
+                        conversations = conversations.map { chat ->
+                            val active = messagesByChat[chat.id].orEmpty().validCompaction(compactions[chat.id])
+                            // Align the fingerprint with normalized statuses and encoded attachments in this archive.
+                            val compaction = active?.let {
+                                val prefix = messagesByChat[chat.id].orEmpty()
+                                    .takeWhile { message -> message.position <= it.throughPosition }
+                                    .map { message -> message.toBackup().toMessage(attachmentsByMessage[message.id].orEmpty()) }
+                                it.copy(fingerprint = prefix.compactionFingerprint())
+                            }
+                            chat.toBackup(compaction)
+                        },
+                        messages = backupMessages,
+                        attachments = attachments,
+                        folders = folders.load().retainAssignmentsFor(conversations.mapTo(HashSet()) { it.id }),
+                        replyAlternatives = dao.allReplyAlternatives().map { it.toBackup() },
+                        assistants = dao.allAssistants().map { it.toBackup() }
+                    )
+                }
+                val json = BackupJson.encode(snapshot, System.currentTimeMillis())
+                val attachmentFiles = snapshot.attachments.distinctBy { it.id }.map { attachment ->
+                    BackupArchiveFile(attachment.id, attachmentStore.file(attachment.id), attachment.size)
+                }
+                val file = exportStaging.create(applicationContext.cacheDir).also { staging = it }
+                file.outputStream().use { BackupArchive.write(it, json, attachmentFiles) }
+                PreparedBackup(
+                    file,
+                    BackupExport(
+                        conversations = snapshot.conversations.size,
+                        messages = snapshot.messages.size,
+                        attachments = attachmentFiles.size,
+                        folders = snapshot.folders.folders.size,
+                        assistants = snapshot.assistants.size,
+                        replyAlternatives = snapshot.replyAlternatives.size
+                    )
                 )
             }
-            val json = BackupJson.encode(snapshot, System.currentTimeMillis())
-            val attachmentFiles = snapshot.attachments.distinctBy { it.id }.map { attachment ->
-                BackupArchiveFile(attachment.id, attachmentStore.file(attachment.id), attachment.size)
+        } catch (failure: Exception) {
+            withContext(NonCancellable + Dispatchers.IO) { staging?.delete() }
+            when (failure) {
+                is CancellationException, is BackupException -> throw failure
+                else -> throw BackupException("ChatDeck couldn’t create this backup. Nothing was changed on this device.", failure)
             }
-            val output = applicationContext.contentResolver.openOutputStream(uri, "wt")
-                ?: throw BackupException("ChatDeck couldn’t open that location for writing.")
-            output.use { stream -> BackupArchive.write(stream, json, attachmentFiles) }
-            BackupExport(
-                conversations = snapshot.conversations.size,
-                messages = snapshot.messages.size,
-                attachments = attachmentFiles.size,
-                folders = snapshot.folders.folders.size,
-                assistants = snapshot.assistants.size,
-                replyAlternatives = snapshot.replyAlternatives.size
-            )
-        } catch (failure: BackupException) {
-            throw failure
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            throw BackupException("ChatDeck couldn’t create this backup. Nothing was changed on this device.")
         }
     }
+
+    internal suspend fun saveExport(backup: PreparedBackup, uri: Uri): BackupExport = withContext(Dispatchers.IO) {
+        val newFile = if (uri.scheme == "file") uri.path?.let(::File)?.takeUnless { it.exists() } else null
+        try {
+            val output = applicationContext.contentResolver.openOutputStream(uri, "wt")
+                ?: throw BackupException("ChatDeck couldn’t open that location for writing.")
+            output.use { destination ->
+                backup.file.inputStream().use { source ->
+                    val buffer = ByteArray(32 * 1024)
+                    while (true) {
+                        ensureActive()
+                        val size = source.read(buffer)
+                        if (size < 0) break
+                        destination.write(buffer, 0, size)
+                    }
+                }
+            }
+            backup.result
+        } catch (failure: Exception) {
+            val removed = when (uri.scheme) {
+                "file" -> newFile?.let { !it.exists() || it.delete() } == true
+                else -> discardExportDestination(uri)
+            }
+            if (failure is CancellationException) throw failure
+            val message = if (removed) "ChatDeck couldn’t save this backup."
+            else "ChatDeck couldn’t save this backup. The destination may contain an incomplete file."
+            throw BackupException(message, failure)
+        }
+    }
+
+    // The picker grants access to a new document. Some providers do not allow deleting it.
+    internal fun discardExportDestination(uri: Uri): Boolean = runCatching {
+        DocumentsContract.deleteDocument(applicationContext.contentResolver, uri)
+    }.getOrDefault(false)
 
     internal suspend fun prepareRestore(uri: Uri): PreparedRestore {
         var directory: File? = null
@@ -371,6 +438,7 @@ class ChatBackupService(context: Context) {
     )
 
     private companion object {
+        val exportStaging = BackupExportStaging()
         const val MAX_INSERT_BATCH = 500
     }
 }

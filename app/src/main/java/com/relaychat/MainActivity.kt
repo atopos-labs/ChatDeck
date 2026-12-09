@@ -26,7 +26,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
             receiveLaunch(intent)
-            runCatching { BackupReminders(this).schedule() }
         }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
@@ -59,6 +58,11 @@ class MainActivity : ComponentActivity() {
                 RelayApp(chatViewModel, appearance, chatAppearance)
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        runCatching { BackupReminders(this).notifyIfDue() }
     }
 
     override fun onNewIntent(intent: Intent) {

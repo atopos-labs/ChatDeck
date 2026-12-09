@@ -5,15 +5,19 @@ import com.relaychat.data.ProviderProfile
 import com.relaychat.data.ReplySource
 import com.relaychat.data.ReplyTool
 import com.relaychat.data.ReplyUsage
+import com.relaychat.data.addTokenCounts
 import com.relaychat.data.count
 import com.relaychat.data.objects
 import com.relaychat.data.string
 import com.relaychat.network.ChatStreamEvent.*
 import okio.BufferedSource
+import okio.ByteString.Companion.encodeUtf8
 import org.json.JSONArray
 import org.json.JSONObject
 
 internal data class ServerEvent(val name: String, val data: String)
+
+private val lineEndBytes = "\r\n".encodeUtf8()
 
 internal fun readEvents(source: BufferedSource, consume: (ServerEvent) -> Boolean) {
     val data = mutableListOf<String>()
@@ -26,8 +30,19 @@ internal fun readEvents(source: BufferedSource, consume: (ServerEvent) -> Boolea
         return keepReading
     }
 
-    while (true) {
-        val line = source.readUtf8Line() ?: break
+    var firstLine = true
+    var afterCarriageReturn = false
+    while (!source.exhausted()) {
+        if (afterCarriageReturn && source.buffer[0] == '\n'.code.toByte()) {
+            source.skip(1)
+            afterCarriageReturn = false
+            continue
+        }
+        val end = source.indexOfElement(lineEndBytes)
+        val rawLine = if (end < 0) source.readUtf8() else source.readUtf8(end)
+        afterCarriageReturn = end >= 0 && source.readByte() == '\r'.code.toByte()
+        val line = if (firstLine) rawLine.removePrefix("\uFEFF") else rawLine
+        firstLine = false
         if (line.isEmpty()) {
             if (!dispatch()) return
             continue
@@ -60,6 +75,7 @@ internal class StreamEvents(
     private val streamedReasoning = mutableSetOf<Pair<String, Int>>()
     private val textPartStarts = mutableMapOf<Pair<String, Int>, Int>()
     private var answerLength = 0
+    private var anthropicUsageTotals = ReplyUsage()
 
     fun consume(event: ServerEvent): List<ChatStreamEvent> {
         if (event.data.trim() == "[DONE]") {
@@ -88,12 +104,14 @@ internal class StreamEvents(
     }
 
     private fun MutableList<ChatStreamEvent>.chatCompletions(json: JSONObject) {
-        val usage = json.optJSONObject("usage")
-        reportUsage(usage?.let {
+        fun usageOf(usage: JSONObject?) = usage?.let {
             ReplyUsage(it.count("prompt_tokens"), it.count("completion_tokens"), it.count("total_tokens"),
                 it.optJSONObject("completion_tokens_details")?.count("reasoning_tokens"),
                 it.optJSONObject("prompt_tokens_details")?.count("cached_tokens"))
-        })
+        }
+        val nested = usageOf(json.optJSONObject("x_groq")?.optJSONObject("usage"))
+        val standard = usageOf(json.optJSONObject("usage"))
+        reportUsage(if (standard == null) nested else nested?.updatedWith(standard) ?: standard)
         if (finished) return
         val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: return
         val reason = choice.opt("finish_reason") as? String
@@ -279,10 +297,28 @@ internal class StreamEvents(
         }
     }
 
-    private fun MutableList<ChatStreamEvent>.anthropicUsage(usage: JSONObject?) = reportUsage(usage?.let {
-        ReplyUsage(inputTokens = it.count("input_tokens"), outputTokens = it.count("output_tokens"),
-            cachedTokens = it.count("cache_read_input_tokens"))
-    })
+    private fun MutableList<ChatStreamEvent>.anthropicUsage(usage: JSONObject?) {
+        if (usage == null) return
+        val cacheCreation = usage.optJSONObject("cache_creation")
+        val oneHour = cacheCreation?.count("ephemeral_1h_input_tokens")
+        val fiveMinutes = cacheCreation?.count("ephemeral_5m_input_tokens")
+        val writes = usage.count("cache_creation_input_tokens") ?: if (oneHour != null || fiveMinutes != null) {
+            addTokenCounts(oneHour ?: 0, fiveMinutes ?: 0)
+        } else null
+        val update = ReplyUsage(
+            inputTokens = usage.count("input_tokens"), outputTokens = usage.count("output_tokens"),
+            cachedTokens = usage.count("cache_read_input_tokens"), cacheWriteTokens = writes,
+            cacheWriteOneHourTokens = oneHour
+        )
+        anthropicUsageTotals = anthropicUsageTotals.updatedWith(update)
+        val totals = anthropicUsageTotals
+        val updatedInput = if (update.inputTokens != null || update.cachedTokens != null || writes != null) {
+            totals.inputTokens?.let {
+                addTokenCounts(addTokenCounts(it, totals.cachedTokens ?: 0), totals.cacheWriteTokens ?: 0)
+            }
+        } else null
+        reportUsage(update.copy(inputTokens = updatedInput))
+    }
 
     private fun MutableList<ChatStreamEvent>.anthropicSearchResults(block: JSONObject): String? {
         val items = block.optJSONArray("content") ?: return block.optJSONObject("content")?.string("error_code")

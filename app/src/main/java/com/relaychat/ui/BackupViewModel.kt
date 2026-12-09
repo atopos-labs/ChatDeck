@@ -12,6 +12,7 @@ import com.relaychat.BackupReminders
 import com.relaychat.data.backup.BackupException
 import com.relaychat.data.backup.BackupExport
 import com.relaychat.data.backup.ChatBackupService
+import com.relaychat.data.backup.PreparedBackup
 import com.relaychat.data.backup.PreparedRestore
 import com.relaychat.data.backup.RestorePreview
 import com.relaychat.data.backup.RestorePreviewChanged
@@ -27,6 +28,9 @@ enum class BackupOperation { EXPORT, REVIEW, RESTORE }
 class BackupViewModel(application: Application) : AndroidViewModel(application) {
     private val service = ChatBackupService(application)
     private val reminders = BackupReminders(application)
+    private var pendingExport: PreparedBackup? = null
+    internal var chooseExportLocation by mutableStateOf(false)
+        private set
     private var prepared: PreparedRestore? = null
     internal var restorePreview by mutableStateOf<RestorePreview?>(null)
         private set
@@ -59,27 +63,67 @@ class BackupViewModel(application: Application) : AndroidViewModel(application) 
     var error by mutableStateOf<String?>(null)
         private set
 
-    fun export(uri: Uri) {
+    internal fun prepareExport() {
         if (working) return
         clearFeedback()
         working = true
         operation = BackupOperation.EXPORT
         viewModelScope.launch {
             try {
-                exportResult = service.export(uri)
-                runCatching { reminders.backupCompleted() }
-                lastBackupAt = reminders.lastBackupAt
+                pendingExport = service.prepareExport()
+                chooseExportLocation = true
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: BackupException) {
                 error = failure.message ?: "ChatDeck couldn’t create this backup."
-            } catch (_: Exception) {
-                error = "ChatDeck couldn’t create this backup."
             } finally {
-                operation = null
-                working = false
+                if (pendingExport == null) endExport()
             }
         }
+    }
+
+    internal fun consumeExportLocationRequest() {
+        chooseExportLocation = false
+    }
+
+    internal fun exportLocationUnavailable() {
+        finishExport(null)
+        error = "ChatDeck couldn’t open the file picker."
+    }
+
+    internal fun finishExport(uri: Uri?) {
+        val backup = pendingExport
+        pendingExport = null
+        if (backup == null) {
+            // A process restart while the picker was open can leave a new document without its archive.
+            if (uri != null) viewModelScope.launch {
+                val removed = withContext(Dispatchers.IO) { service.discardExportDestination(uri) }
+                error = if (removed) "The backup was interrupted. Create it again."
+                else "The backup was interrupted. The destination may contain an empty file."
+            }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                if (uri != null) {
+                    exportResult = service.saveExport(backup, uri)
+                    runCatching { reminders.backupCompleted() }
+                    lastBackupAt = reminders.lastBackupAt
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: BackupException) {
+                error = failure.message ?: "ChatDeck couldn’t save this backup."
+            } finally {
+                withContext(NonCancellable + Dispatchers.IO) { backup.close() }
+                endExport()
+            }
+        }
+    }
+
+    private fun endExport() {
+        operation = null
+        working = false
     }
 
     internal fun reviewRestore(uri: Uri) {
@@ -152,6 +196,7 @@ class BackupViewModel(application: Application) : AndroidViewModel(application) 
         withContext(NonCancellable + Dispatchers.IO) { runCatching { backup.close() } }
 
     override fun onCleared() {
+        pendingExport?.close()
         prepared?.let { runCatching { it.close() } }
         super.onCleared()
     }

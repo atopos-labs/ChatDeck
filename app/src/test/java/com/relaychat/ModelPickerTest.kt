@@ -73,6 +73,21 @@ class ModelPickerTest {
     }
 
     @Test
+    fun textRequirementsExcludeAnImageOnlyModel() {
+        val imageOnly = vision.withModelSettings(ModelSettings(inputModalities = setOf(ModelModality.IMAGE)))
+        val models = listOf(text, imageOnly)
+        val byId = models.associateBy { it.id }
+        val textChoices = pickerSections(models, listOf(imageOnly.id), emptyList(), byId,
+            setOf(ModelModality.TEXT), emptyList()) { it }
+        val imageChoices = pickerSections(models, emptyList(), emptyList(), byId,
+            setOf(ModelModality.IMAGE), emptyList()) { it }
+
+        assertTrue(textChoices.favorites.isEmpty())
+        assertEquals(listOf(text), textChoices.catalog)
+        assertEquals(listOf(imageOnly), imageChoices.catalog)
+    }
+
+    @Test
     fun compactHeaderKeepsWholeVariantWords() {
         val name = "DeepSeek V4.1 Flash 1017 Uncensored"
 

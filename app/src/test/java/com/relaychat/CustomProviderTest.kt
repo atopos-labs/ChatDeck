@@ -1,7 +1,10 @@
 package com.relaychat
 
+import com.relaychat.data.AttachmentInput
 import com.relaychat.data.ChatModel
 import com.relaychat.data.ChatProtocol
+import com.relaychat.data.GenerationPreferences
+import com.relaychat.network.applyGenerationPreferences
 import com.relaychat.data.ChatTurn
 import com.relaychat.data.CustomProvider
 import com.relaychat.data.ModelCapability
@@ -74,6 +77,32 @@ class CustomProviderTest {
         server.enqueue(MockResponse().setResponseCode(404))
         val failure = runCatching { api.testConnection(profile, "profile-key", options) }.exceptionOrNull()
         assertEquals(404, (failure as ChatFailure).statusCode)
+    }
+
+    @Test
+    fun chatCatalogIncludesImageToTextModelsSupportedByTheTransport() = runBlocking {
+        val provider = profile()
+        server.enqueue(MockResponse().setBody("""
+            {"data":[
+              {"id":"vision-captioner","input_modalities":["image"],"output_modalities":["text"]},
+              {"id":"audio-captioner","input_modalities":["audio"],"output_modalities":["text"]},
+              {"id":"image-generator","input_modalities":["image"],"output_modalities":["image"]}
+            ]}
+        """.trimIndent()))
+        val model = api.listModels(provider, "fixture").single()
+        assertEquals("vision-captioner", model.id)
+        assertFalse(model.supportsInput(ModelModality.TEXT))
+        assertTrue(model.supportsInput(ModelModality.IMAGE))
+        assertEquals(true, model.catalogInfo?.chatCompatible)
+        assertEquals("/proxy/v1/catalog/", server.takeRequest().path)
+
+        chatCompletion()
+        val mediaTurn = ChatTurn(Role.USER, "", listOf(AttachmentInput("image/png", "AA==")))
+        assertEquals(listOf("Reply"), api.stream(model, "fixture", listOf(mediaTurn)).toList())
+        val message = JSONObject(server.takeRequest().body.readUtf8()).getJSONArray("messages").getJSONObject(0)
+        val content = message.getJSONArray("content")
+        assertEquals(1, content.length())
+        assertEquals("data:image/png;base64,AA==", content.getJSONObject(0).getJSONObject("image_url").getString("url"))
     }
 
     @Test
@@ -190,6 +219,18 @@ class CustomProviderTest {
         assertEquals(mapOf("Authorization" to "Token independent"), parseHeaders("Authorization: Token independent", false))
         assertThrows(IllegalArgumentException::class.java) { requestFields("""{"stream":false}""") }
         assertThrows(IllegalArgumentException::class.java) { requestFields("""{"generationConfig":{"maxOutputTokens":10}}""") }
+    }
+
+    @Test
+    fun messagesProviderUsesOneSamplingControl() {
+        val model = ChatModel(profile().copy(protocol = ChatProtocol.MESSAGES), "claude-sonnet-4-5", "Claude")
+        val body = JSONObject().put("top_p", 0.5)
+        body.applyGenerationPreferences(model, GenerationPreferences(temperature = 0.6, topP = 0.9))
+        assertEquals(0.6, body.getDouble("temperature"), 0.0)
+        assertFalse(body.has("top_p"))
+        body.applyGenerationPreferences(model, GenerationPreferences(topP = 0.8))
+        assertEquals(0.8, body.getDouble("top_p"), 0.0)
+        assertFalse(body.has("temperature"))
     }
 
     private fun profile() = CustomProvider(

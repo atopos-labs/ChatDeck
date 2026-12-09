@@ -431,35 +431,37 @@ class ChatApi(
         return when (provider.protocol) {
             ChatProtocol.RESPONSES -> if (provider == Provider.OPENAI) {
                 (id.startsWith("gpt-") || id.matches(Regex("^o[0-9].*"))) && openAiNonChatModels.none { it in id }
-            } else compatibleTextModel(item, id)
+            } else compatibleTextModel(item, id, provider.protocol)
             ChatProtocol.GEMINI -> {
                 val generates = item.optJSONArray("supportedGenerationMethods")?.let { methods ->
                     (0 until methods.length()).any { methods.optString(it) == "generateContent" }
                 }
-                if (provider is CustomProvider) generates != false && compatibleTextModel(item, id)
+                if (provider is CustomProvider) generates != false && compatibleTextModel(item, id, provider.protocol)
                 else generates == true && id.startsWith("gemini-") && geminiNonChatModels.none { it in id }
             }
-            ChatProtocol.CHAT_COMPLETIONS -> compatibleTextModel(item, id)
+            ChatProtocol.CHAT_COMPLETIONS -> compatibleTextModel(item, id, provider.protocol)
             ChatProtocol.MESSAGES -> true
         }
     }
 
-    private fun compatibleTextModel(item: JSONObject, id: String): Boolean {
+    private fun compatibleTextModel(item: JSONObject, id: String, protocol: ChatProtocol): Boolean {
         val chatCapability = item.optJSONObject("capabilities")?.opt("completion_chat")
         if (chatCapability == false) return false
 
         val type = item.optString("model_type").ifBlank { item.optString("type") }.lowercase()
         if (type in nonChatTypes || type.split('-', '_').any { it in nonChatIdParts }) return false
 
-        if (!allowsText(item.catalogModalities("input"))) return false
-        if (!allowsText(item.catalogModalities("output"))) return false
+        val supportedInputs = if (protocol == ChatProtocol.GEMINI) setOf("text", "image", "audio", "video")
+        else setOf("text", "image")
+        if (!allowsModalities(item.catalogModalities("input"), supportedInputs)) return false
+        if (!allowsModalities(item.catalogModalities("output"), setOf("text"))) return false
 
         return id.lowercase().split('/', '-', '_', '.', ':').none { it in nonChatIdParts }
     }
 
-    private fun allowsText(modalities: JSONArray?): Boolean =
+    private fun allowsModalities(modalities: JSONArray?, supported: Set<String>): Boolean =
         modalities == null || modalities.length() == 0 ||
-            (0 until modalities.length()).any { modalities.optString(it).equals("text", ignoreCase = true) }
+            (0 until modalities.length()).any { modalities.optString(it).lowercase() in supported }
 
     private companion object {
         val JSON = "application/json; charset=utf-8".toMediaType()

@@ -67,7 +67,7 @@ internal fun JSONObject.applyGenerationPreferences(model: ChatModel, preferences
     if (protocol == ChatProtocol.CHAT_COMPLETIONS && preferences.streaming == false) remove("stream_options")
     if (supportsSampling(model, effort)) {
         val config = geminiConfig ?: this
-        if (model.provider == Provider.ANTHROPIC) {
+        if (protocol == ChatProtocol.MESSAGES) {
             // Anthropic rejects requests with both sampling controls.
             if (preferences.temperature != null) config.remove("top_p")
             else if (preferences.topP != null) config.remove("temperature")
@@ -78,7 +78,7 @@ internal fun JSONObject.applyGenerationPreferences(model: ChatModel, preferences
             }
             config.put("temperature", it)
         }
-        if (model.provider != Provider.ANTHROPIC || preferences.temperature == null) {
+        if (protocol != ChatProtocol.MESSAGES || preferences.temperature == null) {
             preferences.topP?.let { config.put(if (geminiConfig != null) "topP" else "top_p", it) }
         }
     }

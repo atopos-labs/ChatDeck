@@ -3,6 +3,8 @@ package com.relaychat.data
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.room.withTransaction
@@ -130,6 +132,7 @@ internal class AttachmentStore(
         val largestSide = maxOf(options.outWidth, options.outHeight)
         while (largestSide / sample > 720) sample *= 2
         return BitmapFactory.decodeFile(source.path, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?.orientFromExif(source)
     }
 
     fun input(attachment: ChatAttachment): AttachmentInput = AttachmentInput(
@@ -185,6 +188,24 @@ internal class AttachmentStore(
         )
         private val textExtensions = setOf("txt", "md", "markdown", "csv", "tsv", "json", "xml", "log")
     }
+}
+
+internal fun Bitmap.orientFromExif(file: File): Bitmap {
+    val orientation = runCatching {
+        ExifInterface(file.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+    val matrix = Matrix().apply {
+        when (orientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> setScale(-1f, 1f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> setRotate(180f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> setScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> { setRotate(90f); postScale(-1f, 1f) }
+            ExifInterface.ORIENTATION_ROTATE_90 -> setRotate(90f)
+            ExifInterface.ORIENTATION_TRANSVERSE -> { setRotate(-90f); postScale(-1f, 1f) }
+            ExifInterface.ORIENTATION_ROTATE_270 -> setRotate(-90f)
+        }
+    }
+    return if (matrix.isIdentity) this else Bitmap.createBitmap(this, 0, 0, width, height, matrix, true)
 }
 
 internal fun Iterable<String>.attachmentIds(): Set<String> =

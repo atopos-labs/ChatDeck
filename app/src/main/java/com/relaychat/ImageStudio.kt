@@ -63,7 +63,9 @@ internal class ImageStudio(
     private val directory = File(context.filesDir, "created_images")
     val history = dao.observeImageCreations()
     private var routerImageCatalog by mutableStateOf(emptyList<StudioModel>())
-    private var customImageCatalogs by mutableStateOf(emptyMap<String, List<ChatModel>>())
+    private var customImageCatalogs by mutableStateOf(emptyMap<CustomProvider, List<ChatModel>>())
+    private var catalogTargets = emptySet<ProviderProfile>()
+    private var catalogJob: Job? = null
     var loadingCatalog by mutableStateOf(false)
         private set
     var catalogError by mutableStateOf<String?>(null)
@@ -78,12 +80,14 @@ internal class ImageStudio(
 
     fun models(configured: Set<ProviderProfile>, catalogs: Map<ProviderProfile, List<ChatModel>>): List<StudioModel> =
         ((routerImageCatalog + studioPresets).mapNotNull(::resolveStudioModel) +
-            (customImageCatalogs.values.flatten() + catalogs.values.flatten() + providers.configuredCustomModels())
+            (customImageCatalogs.filterKeys { it in configured }.values.flatten() +
+                catalogs.filterKeys { it in configured }.values.flatten() + providers.configuredCustomModels())
                 .mapNotNull { providers.resolveModel(it).toStudioModel() })
             .filter { it.model.provider in configured }.distinctBy(StudioModel::key)
 
     private fun resolveStudioModel(model: StudioModel): StudioModel? {
         val resolved = providers.resolveModel(model.model)
+        if (resolved.provider != model.model.provider) return null
         return if (model.route == ImageRoute.OPENROUTER) {
             model.copy(model = resolved).takeIf(StudioModel::canGenerate)
         } else {
@@ -91,33 +95,55 @@ internal class ImageStudio(
         }
     }
 
+    fun invalidateCatalog(providerName: String) {
+        if (providerName == Provider.OPENROUTER.name) routerImageCatalog = emptyList()
+        customImageCatalogs = customImageCatalogs.filterKeys { it.name != providerName }
+        if (catalogTargets.any { it.name == providerName }) {
+            catalogJob?.cancel()
+            catalogTargets = emptySet()
+            loadingCatalog = false
+            catalogError = null
+        }
+    }
+
     fun refreshCatalog(configured: Set<ProviderProfile>) {
-        val missing = configured.filter {
+        val targets = configured.filterTo(mutableSetOf()) {
             it == Provider.OPENROUTER || it is CustomProvider && it.protocol == ChatProtocol.CHAT_COMPLETIONS
         }
-        if (loadingCatalog || missing.isEmpty()) return
-        loadingCatalog = true
+        if (loadingCatalog && targets == catalogTargets) return
+        catalogJob?.cancel()
+        catalogTargets = targets
+        if (Provider.OPENROUTER !in targets) routerImageCatalog = emptyList()
+        customImageCatalogs = customImageCatalogs.filterKeys { it in targets }
         catalogError = null
-        scope.launch {
+        loadingCatalog = targets.isNotEmpty()
+        if (targets.isEmpty()) return
+        catalogJob = scope.launch {
             try {
                 coroutineScope {
-                    missing.forEach { provider -> launch {
+                    targets.forEach { provider -> launch {
                         try {
                             val connection = providers.connection(provider)
                             if (provider == Provider.OPENROUTER) {
-                                routerImageCatalog = api.routerImageModels(connection.key, connection.options)
-                            } else {
+                                val models = api.routerImageModels(connection.key, connection.options)
+                                ensureActive()
+                                routerImageCatalog = models
+                            } else if (provider is CustomProvider) {
                                 val models = api.listModels(provider, connection.key, connection.options, includeAll = true)
-                                customImageCatalogs = customImageCatalogs + (provider.name to models)
+                                ensureActive()
+                                customImageCatalogs = customImageCatalogs + (provider to models)
                             }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (failure: Exception) {
+                            ensureActive()
                             catalogError = (failure as? ChatFailure)?.message ?: "Could not refresh ${provider.label} image models."
                         }
                     } }
                 }
-            } finally { loadingCatalog = false }
+            } finally {
+                if (catalogTargets === targets) loadingCatalog = false
+            }
         }
     }
 

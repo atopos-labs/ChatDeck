@@ -56,30 +56,34 @@ internal class BackupReminders(context: Context) {
         if (cadence == BackupFrequency.OFF) return@synchronized
         val now = System.currentTimeMillis()
         if (now >= prefs.getLong("due", 0)) {
-            postNotification()
+            if (!postNotification()) {
+                scheduleLocked(notBefore = now + RETRY_INTERVAL)
+                return@synchronized
+            }
             prefs.edit().putLong("due", now + cadence.interval).apply()
         }
         scheduleLocked()
     }
 
-    private fun scheduleLocked() {
+    private fun scheduleLocked(notBefore: Long = System.currentTimeMillis()) {
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val alarm = PendingIntent.getBroadcast(app, 0, Intent(app, BackupReminderReceiver::class.java).setAction(REMINDER_ACTION), flags)
         alarms.cancel(alarm)
         if (frequency == BackupFrequency.OFF) {
             app.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
         } else {
-            alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, prefs.getLong("due", 0).coerceAtLeast(System.currentTimeMillis()), alarm)
+            alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, prefs.getLong("due", 0).coerceAtLeast(notBefore), alarm)
         }
     }
 
-    private fun postNotification() {
+    private fun postNotification(): Boolean {
         val manager = app.getSystemService(NotificationManager::class.java)
-        if (!NotificationManagerCompat.from(app).areNotificationsEnabled()) return
+        if (!NotificationManagerCompat.from(app).areNotificationsEnabled()) return false
         if (Build.VERSION.SDK_INT >= 33 && app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
-        ) return
+        ) return false
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "Backup reminders", NotificationManager.IMPORTANCE_DEFAULT))
+        if (manager.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) return false
         val intent = Intent(app, MainActivity::class.java).setAction(OPEN_BACKUP_ACTION)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val openBackup = PendingIntent.getActivity(app, 0, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -91,12 +95,13 @@ internal class BackupReminders(context: Context) {
             .setAutoCancel(true)
             .build()
         // Notification permission can change after the check.
-        runCatching { manager.notify(NOTIFICATION_ID, notification) }
+        return runCatching { manager.notify(NOTIFICATION_ID, notification) }.isSuccess
     }
 
     companion object {
         private const val CHANNEL = "backup_reminders"
         private const val NOTIFICATION_ID = 102
+        private val RETRY_INTERVAL = TimeUnit.HOURS.toMillis(1)
         internal const val REMINDER_ACTION = "com.relaychat.action.BACKUP_REMINDER"
         private val lock = Any()
     }

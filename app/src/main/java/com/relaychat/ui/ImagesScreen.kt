@@ -98,7 +98,7 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
     val configured = viewModel.configured
     val discoverable = configured.any { it == Provider.OPENROUTER || it is CustomProvider && it.protocol == ChatProtocol.CHAT_COMPLETIONS }
     val refresh: (() -> Unit)? = ({ studio.refreshCatalog(configured) }).takeIf { discoverable }
-    LaunchedEffect(configured) { refresh?.invoke() }
+    LaunchedEffect(configured, viewModel.providerCatalogRevision) { studio.refreshCatalog(configured) }
     LaunchedEffect(studio.created?.id) {
         studio.created?.let { image ->
             inHistory = true

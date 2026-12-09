@@ -68,6 +68,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.relaychat.AppearanceMode
 import com.relaychat.ChatViewModel
 import com.relaychat.data.GenerationPreferences
+import com.relaychat.data.ModelModality
 import com.relaychat.data.Role
 import com.relaychat.data.branchMessages
 import com.relaychat.data.decodeAttachments
@@ -525,11 +526,18 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
             }
             Screen.MODEL_PICKER -> ChatPageState(pageState, Screen.MODEL_PICKER.name, privateSession?.id) {
                 val source = branchMessageId
+                val branchMessages = source?.let { transcript?.messages.orEmpty().branchMessages(it) }.orEmpty()
+                val branchCompaction = branchMessages.validBranchCompaction(compaction)
                 val pickerFiles = if (source == null) attachments + historyAttachments else {
-                    val messages = transcript?.messages.orEmpty().branchMessages(source)
-                    val branchCompaction = messages.validBranchCompaction(compaction)
-                    messages.recentMessages(branchCompaction).filter { it.role == Role.USER }
+                    branchMessages.recentMessages(branchCompaction).filter { it.role == Role.USER }
                         .flatMap { runCatching { decodeAttachments(it.attachmentData) }.getOrDefault(emptyList()) }
+                }
+                val requiredInputs = pickerFiles.mapNotNull { it.inputModality }.toMutableSet()
+                val branchPrompt = branchMessages.lastOrNull()
+                val branchPromptFiles = branchPrompt?.let { runCatching { decodeAttachments(it.attachmentData) }.getOrDefault(emptyList()) }.orEmpty()
+                if (branchPrompt != null && (branchPrompt.text.isNotBlank() || !generation.systemPrompt.isNullOrBlank() ||
+                        branchPromptFiles.isEmpty() || branchPromptFiles.any { it.isText })) {
+                    requiredInputs += ModelModality.TEXT
                 }
                 ModelPicker(
                     viewModel = viewModel,
@@ -537,7 +545,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                     branching = branchMessageId != null,
                     onDismiss = closePage,
                     onSettings = openKeys,
-                    requiredInputs = pickerFiles.mapNotNull { it.inputModality }.toSet(),
+                    requiredInputs = requiredInputs,
                     onSelect = { choice ->
                         val id = selectedId
                         closePage()

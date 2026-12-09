@@ -10,18 +10,23 @@ data class ReplyUsage(
     val outputTokens: Long? = null,
     val totalTokens: Long? = null,
     val reasoningTokens: Long? = null,
-    val cachedTokens: Long? = null
+    val cachedTokens: Long? = null,
+    val cacheWriteTokens: Long? = null,
+    val cacheWriteOneHourTokens: Long? = null
 ) {
     internal fun updatedWith(new: ReplyUsage) = ReplyUsage(
         new.inputTokens ?: inputTokens,
         new.outputTokens ?: outputTokens,
         new.totalTokens ?: totalTokens,
         new.reasoningTokens ?: reasoningTokens,
-        new.cachedTokens ?: cachedTokens
+        new.cachedTokens ?: cachedTokens,
+        new.cacheWriteTokens ?: cacheWriteTokens,
+        new.cacheWriteOneHourTokens ?: cacheWriteOneHourTokens
     )
 
     internal fun toJson() = JSONObject().put("input", inputTokens).put("output", outputTokens)
         .put("total", totalTokens).put("reasoning", reasoningTokens).put("cached", cachedTokens)
+        .put("cacheWrite", cacheWriteTokens).put("cacheWriteOneHour", cacheWriteOneHourTokens)
 }
 
 data class ReplyTool(
@@ -79,7 +84,8 @@ internal fun decodeReplyMetadata(data: String?): ReplyMetadata {
     return ReplyMetadata(
         reasoning = json.string("reasoning"),
         usage = json.optJSONObject("usage")?.let {
-            ReplyUsage(it.count("input"), it.count("output"), it.count("total"), it.count("reasoning"), it.count("cached"))
+            ReplyUsage(it.count("input"), it.count("output"), it.count("total"), it.count("reasoning"), it.count("cached"),
+                it.count("cacheWrite"), it.count("cacheWriteOneHour"))
         },
         tools = json.optJSONArray("tools").objects().mapNotNull { tool ->
             val id = tool.string("id") ?: return@mapNotNull null

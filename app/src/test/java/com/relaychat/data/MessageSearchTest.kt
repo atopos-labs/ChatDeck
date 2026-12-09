@@ -28,6 +28,16 @@ class MessageSearchTest {
         assertEquals("Closing sentence!", search("Closing sentence!", "!").snippet)
     }
 
+    @Test fun findsGreekSigmaInAllFormsWithinWords() {
+        val context = "An example is ΑΣΑ world."
+        val body = "Opening sentence. ".repeat(20) + context
+        for (term in listOf("Σ", "σ", "ς")) {
+            val hit = search(body, term)
+            assertTrue(hit.snippet.endsWith(context))
+            assertTrue(hit.clippedBefore)
+        }
+    }
+
     private fun search(body: String, term: String): MessageSearchHit =
         DriverManager.getConnection("jdbc:sqlite::memory:").use { db ->
             db.createStatement().use { statement ->

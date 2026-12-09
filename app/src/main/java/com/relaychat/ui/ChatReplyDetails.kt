@@ -75,6 +75,7 @@ internal fun ReplyDetails(id: String, metadata: ReplyMetadata, status: MessageSt
             metadata.usage?.totalTokens?.let { add("${number(it)} total tokens") }
             metadata.usage?.reasoningTokens?.let { add("${number(it)} reasoning tokens") }
             metadata.usage?.cachedTokens?.let { add("${number(it)} cached tokens") }
+            metadata.usage?.cacheWriteTokens?.takeIf { it > 0 }?.let { add("${number(it)} cache write tokens") }
             metadata.firstTextMillis?.let { add("First text ${duration(it)}") }
             metadata.elapsedMillis?.let { elapsed ->
                 add("${duration(elapsed)} elapsed")

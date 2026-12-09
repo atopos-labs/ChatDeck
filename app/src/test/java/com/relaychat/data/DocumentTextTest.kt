@@ -28,6 +28,61 @@ class DocumentTextTest {
         "OEBPS/b.xhtml" to """<html xmlns="http://www.w3.org/1999/xhtml"><body><p>First</p></body></html>"""
     )
 
+    @Test fun docxDoesNotSilentlyDiscardTextPastTheLimit() {
+        val exact = "a".repeat(DocumentText.MAX_TEXT_CHARS)
+        fun document(text: String) = mapOf(
+            "word/document.xml" to """
+                <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                    <w:body><w:p><w:r><w:t>$text</w:t></w:r></w:p></w:body>
+                </w:document>
+            """.trimIndent()
+        )
+        archive("docx", document(exact)) { assertEquals(exact, DocumentText.extract(it, null)) }
+        archive("docx", document(exact + "b"), ::assertTextLimit)
+    }
+
+    @Test fun epubChecksTheTextLimitAcrossChapters() {
+        val chapter = "<html><body><p>${"b".repeat(DocumentText.MAX_TEXT_CHARS)}</p></body></html>"
+        archive("epub", epub(chapter), ::assertTextLimit)
+    }
+
+    @Test fun epubPreservesRowsAndColumnsOfMergedTableCells() {
+        val chapter = """
+            <html><body><p>Inventory</p><table><caption>Stock</caption>
+                <thead><tr><th rowspan="2">Item</th><th colspan="2">Count</th></tr>
+                    <tr><th>On hand</th><th>On order</th></tr></thead>
+                <tbody><tr><td rowspan="0">Parts</td><td>12</td><td>7</td></tr>
+                    <tr><td colspan="2">Awaiting <b>confirmation</b></td></tr></tbody>
+                <tbody><tr><td>Tools</td><td>4</td><td>9</td></tr></tbody>
+            </table><p>End</p></body></html>
+        """.trimIndent()
+        archive("epub", epub(chapter)) {
+            assertTrue(DocumentText.extract(it, null).contains("""
+                Stock
+                | Item | Count | |
+                | | On hand | On order |
+                | Parts | 12 | 7 |
+                | | Awaiting confirmation | |
+                | Tools | 4 | 9 |
+            """.trimIndent()))
+        }
+    }
+
+    @Test fun pptxDoesNotSilentlyDiscardTextPastTheLimit() {
+        val slideText = "a".repeat(DocumentText.MAX_TEXT_CHARS)
+        val entries = mapOf(
+            "ppt/presentation.xml" to """<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId r:id="r1"/></p:sldIdLst></p:presentation>""",
+            "ppt/_rels/presentation.xml.rels" to """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Target="slides/slide1.xml"/></Relationships>""",
+            "ppt/slides/slide1.xml" to """<a:t xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">$slideText</a:t>"""
+        )
+        archive("pptx", entries, ::assertTextLimit)
+    }
+
+    private fun assertTextLimit(file: File) {
+        val error = assertThrows(DocumentTextException::class.java) { DocumentText.extract(file, null) }
+        assertTrue(error.message.orEmpty().contains("${DocumentText.MAX_TEXT_CHARS}-character text limit"))
+    }
+
     @Test fun docxPreservesTabsBreaksAndParagraphs() {
         val entries = mapOf("word/document.xml" to """
             <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">

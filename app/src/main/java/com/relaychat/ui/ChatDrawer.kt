@@ -33,6 +33,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -426,8 +427,10 @@ fun ChatDrawer(
             }
             BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
                 val textOnly = maxWidth / density.fontScale < 240.dp
+                val buttonPadding = if (textOnly) PaddingValues(horizontal = 2.dp) else ButtonDefaults.TextButtonContentPadding
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(
+                        contentPadding = buttonPadding,
                         onClick = { focus.clearFocus(); onBookmarks() },
                         modifier = Modifier.weight(1f).heightIn(min = 56.dp)
                     ) {
@@ -435,6 +438,7 @@ fun ChatDrawer(
                         else ActionLabel(GlyphShape.BOOKMARK, "Bookmarks")
                     }
                     TextButton(
+                        contentPadding = buttonPadding,
                         onClick = { focus.clearFocus(); onSettings() },
                         modifier = Modifier.weight(1f).heightIn(min = 56.dp)
                     ) {

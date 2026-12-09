@@ -45,7 +45,10 @@ data class RequestActivity(
     val outputTokens: Long? = null,
     val failure: RequestFailure? = null,
     val conversationId: String? = null,
-    val scheduleId: String? = null
+    val scheduleId: String? = null,
+    val cacheReadTokens: Long? = null,
+    val cacheWriteTokens: Long? = null,
+    val cacheWriteOneHourTokens: Long? = null
 )
 
 /** App-private, bounded history. Totals derived from it cover retained entries only. */
@@ -63,7 +66,10 @@ class RequestActivityStore private constructor(context: Context) {
             outputTokens = activity.outputTokens?.takeIf { it >= 0 },
             failure = activity.failure.takeIf { activity.status == RequestStatus.ERROR },
             conversationId = safeReference(activity.conversationId),
-            scheduleId = safeReference(activity.scheduleId)
+            scheduleId = safeReference(activity.scheduleId),
+            cacheReadTokens = activity.cacheReadTokens?.takeIf { it >= 0 },
+            cacheWriteTokens = activity.cacheWriteTokens?.takeIf { it >= 0 },
+            cacheWriteOneHourTokens = activity.cacheWriteOneHourTokens?.takeIf { it >= 0 }
         )
         val next = (listOf(clean) + mutableEntries.value).take(MAX_ENTRIES)
         val array = JSONArray()
@@ -72,6 +78,9 @@ class RequestActivityStore private constructor(context: Context) {
                 put("timestamp", entry.timestampMs); put("provider", entry.provider); put("model", entry.model)
                 put("source", entry.source.name); put("status", entry.status.name); put("elapsed", entry.elapsedMs)
                 entry.inputTokens?.let { put("input", it) }; entry.outputTokens?.let { put("output", it) }
+                put("cacheRead", entry.cacheReadTokens)
+                put("cacheWrite", entry.cacheWriteTokens)
+                put("cacheWriteOneHour", entry.cacheWriteOneHourTokens)
                 entry.failure?.let { put("failure", it.name) }
                 put("conversationId", entry.conversationId)
                 put("scheduleId", entry.scheduleId)
@@ -95,7 +104,8 @@ class RequestActivityStore private constructor(context: Context) {
                     if (item.has("input")) item.getLong("input").takeIf { it >= 0 } else null,
                     if (item.has("output")) item.getLong("output").takeIf { it >= 0 } else null,
                     item.optString("failure").let { value -> RequestFailure.entries.firstOrNull { it.name == value } },
-                    safeReference(item.string("conversationId")), safeReference(item.string("scheduleId")))
+                    safeReference(item.string("conversationId")), safeReference(item.string("scheduleId")),
+                    item.count("cacheRead"), item.count("cacheWrite"), item.count("cacheWriteOneHour"))
             } catch (_: Exception) { null }
         }
     } catch (_: Exception) { emptyList() }
@@ -126,6 +136,17 @@ internal fun safeActivityModelId(value: String): String = value.trim().takeIf {
     (isStandardModelId(it) || activityIdentityPattern.matches(it)) && !isSensitiveActivityIdentity(it)
 } ?: "Unknown"
 
+internal fun RequestActivity.withTokenUsage(usage: ReplyUsage?, protocol: ChatProtocol): RequestActivity {
+    if (usage == null) return this
+    return copy(
+        inputTokens = usage.inputTokens,
+        outputTokens = usage.activityOutputTokens(protocol),
+        cacheReadTokens = usage.cachedTokens.takeIf { protocol == ChatProtocol.MESSAGES },
+        cacheWriteTokens = usage.cacheWriteTokens,
+        cacheWriteOneHourTokens = usage.cacheWriteOneHourTokens
+    )
+}
+
 internal fun ReplyUsage.activityOutputTokens(protocol: ChatProtocol): Long? {
     // Gemini reports thinking separately; other protocols' output counts already include it.
     if (protocol != ChatProtocol.GEMINI) return outputTokens
@@ -149,5 +170,5 @@ fun requestUsage(entries: List<RequestActivity>): RequestUsage = RequestUsage(
     entries.count { it.inputTokens == null }, entries.count { it.outputTokens == null }
 )
 
-private fun addTokenCounts(left: Long, right: Long): Long =
+internal fun addTokenCounts(left: Long, right: Long): Long =
     left + right.coerceIn(0, Long.MAX_VALUE - left)

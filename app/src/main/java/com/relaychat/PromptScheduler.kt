@@ -19,9 +19,11 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.Operation
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.await
 import androidx.work.workDataOf
 import com.relaychat.data.ChatDatabase
 import com.relaychat.data.ChatModel
@@ -41,7 +43,7 @@ import com.relaychat.data.RequestStatus
 import com.relaychat.data.Role
 import com.relaychat.data.ScheduledPrompt
 import com.relaychat.data.UsageSpendStore
-import com.relaychat.data.activityOutputTokens
+import com.relaychat.data.withTokenUsage
 import com.relaychat.data.encode
 import com.relaychat.network.ChatApi
 import com.relaychat.network.ChatFailure
@@ -108,14 +110,20 @@ internal class PromptScheduler(context: Context) {
         }
     }
 
-    private fun enqueue(id: String, name: String, dueAt: Long?, manual: String?) {
+    suspend fun deferTimedRun(id: String, dueAt: Long) {
+        enqueue(id, timedName(id, dueAt), dueAt, null, ExistingWorkPolicy.APPEND_OR_REPLACE).await()
+    }
+
+    private fun enqueue(
+        id: String, name: String, dueAt: Long?, manual: String?, policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP
+    ): Operation {
         val request = OneTimeWorkRequestBuilder<ScheduledPromptWorker>()
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setInitialDelay(((dueAt ?: 0L) - System.currentTimeMillis()).coerceAtLeast(0), TimeUnit.MILLISECONDS)
             .setInputData(workDataOf(PROMPT_ID to id, DUE_AT to (dueAt ?: 0L), MANUAL_RUN to manual))
             .addTag(workTag(id))
             .build()
-        work.enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, request)
+        return work.enqueueUniqueWork(name, policy, request)
     }
 
     private fun workTag(id: String) = "scheduled-prompt:$id"
@@ -134,13 +142,16 @@ class ScheduledPromptWorker(context: Context, parameters: WorkerParameters) : Co
             return Result.success()
         }
         val manual = inputData.getString(MANUAL_RUN)
+        val dueAt = inputData.getLong(DUE_AT, 0)
         val token = id.toString()
+        var beforeDue = false
         val prompt = database.withTransaction {
             val current = dao.scheduledPrompt(promptId) ?: return@withTransaction null
             val expected = if (manual != null) current.queuedRun == manual else
-                current.enabled && current.nextAt == inputData.getLong(DUE_AT, 0)
+                current.enabled && current.nextAt == dueAt
             if (!expected) return@withTransaction null
-            if (current.runningToken == null && (manual != null || current.queuedRun == null)) {
+            beforeDue = manual == null && System.currentTimeMillis() < dueAt
+            if (!beforeDue && current.runningToken == null && (manual != null || current.queuedRun == null)) {
                 dao.saveScheduledPrompt(current.copy(runningToken = token))
             }
             current
@@ -148,6 +159,19 @@ class ScheduledPromptWorker(context: Context, parameters: WorkerParameters) : Co
         if (prompt == null) {
             dao.scheduledPrompt(promptId)?.let(scheduler::enqueue)
             return Result.success()
+        }
+        // A queued job can arrive early if the wall clock moved back after scheduling.
+        if (beforeDue) {
+            // A persisted claim must be recovered by the original WorkManager ID.
+            if (prompt.runningToken != null) return Result.retry()
+            return try {
+                scheduler.deferTimedRun(promptId, dueAt)
+                Result.success()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                Result.retry()
+            }
         }
         // Keep timed work pending while a manual run can still leave its occurrence due.
         if (prompt.runningToken != token && (prompt.runningToken != null || (manual == null && prompt.queuedRun != null))) {
@@ -202,9 +226,8 @@ class ScheduledPromptWorker(context: Context, parameters: WorkerParameters) : Co
                         val activity = RequestActivity(
                             provider = prompt.providerId, model = prompt.modelId, source = RequestSource.SCHEDULED_PROMPT,
                             status = outcome, elapsedMs = SystemClock.elapsedRealtime() - started,
-                            inputTokens = usage?.inputTokens, outputTokens = usage?.activityOutputTokens(protocol),
                             failure = failure, scheduleId = prompt.id
-                        )
+                        ).withTokenUsage(usage, protocol)
                         val spend = UsageSpendStore.get(applicationContext)
                         if (spend.preferences.value.dailyBudget != null) runCatching { spend.refreshPrices() }
                         RequestActivityStore.get(applicationContext).record(activity, notificationContext = applicationContext)
