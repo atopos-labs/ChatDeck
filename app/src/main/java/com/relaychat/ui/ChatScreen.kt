@@ -115,6 +115,7 @@ import com.relaychat.data.decodeAttachments
 import com.relaychat.data.hasRetryableReply
 import com.relaychat.data.inputModality
 import com.relaychat.data.supportsChatInput
+import com.relaychat.data.replyChartHint
 import com.relaychat.data.ChatInputHistory
 import com.relaychat.data.chatInputRequirements
 import com.relaychat.data.ModelModality
@@ -263,8 +264,9 @@ internal fun ChatScreen(
             )
         }
         if (!finding) {
+            val estimatedInstructions = listOfNotNull(systemPrompt, model?.replyChartHint).joinToString("\n\n")
             ChatContextMeter(privateSession?.id ?: chatId, contextLimit,
-                messages, draft, attachments, systemPrompt, model?.supportsChatInput(ModelModality.TEXT) != false, compaction, compacting, fullContextNextSend, !busy && !loadingChat && !importingAttachment,
+                messages, draft, attachments, estimatedInstructions, model?.supportsChatInput(ModelModality.TEXT) != false, compaction, compacting, fullContextNextSend, !busy && !loadingChat && !importingAttachment,
                 onCompactChat, onToggleFullContext)
             if (setup != null && messages.isNotEmpty()) {
                 Text(
@@ -1037,7 +1039,6 @@ private fun MessageItem(
     }
 
     val metadata = live?.metadata ?: remember(message.replyMetadata) { decodeReplyMetadata(message.replyMetadata) }
-    val answer = remember(text, metadata.sources) { inlineReplyCitations(text, metadata.sources) }
     Column(Modifier.fillMaxWidth()) {
         val attribution = listOfNotNull(metadata.modelLabel, metadata.providerLabel)
             .filter { it.isNotBlank() }.distinct().joinToString(" · ")
@@ -1046,7 +1047,12 @@ private fun MessageItem(
                 color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         ReplyReasoning(message.id, metadata.reasoning, messageStyle)
-        if (answer.isNotEmpty()) MarkdownWithCodeBlocks(answer, appearance.textSizeSp) { Markdown(it, appearance) }
+        if (text.isNotEmpty()) {
+            MarkdownWithCodeBlocks(
+                text, appearance.textSizeSp, streaming = message.status == MessageStatus.STREAMING,
+                animateCharts = isLast, sources = metadata.sources
+            ) { Markdown(it, appearance) }
+        }
         when (message.status) {
             MessageStatus.STREAMING -> {
                 if (live != null && live.retryNumber > 0) {

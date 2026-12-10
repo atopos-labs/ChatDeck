@@ -41,6 +41,8 @@ ChatDeck uses OpenAI’s on-device sign-in flow. For a paid or remotely hosted d
 
 Long-press the ChatDeck launcher icon to open **New chat** or **Images**.
 
+Ask a text model to chart a comparison or a trend. Supported replies render animated bars or lines in the chat. Tap the chart for a value or open **View data** for the full table.
+
 For drafts of 2,000 characters or more, **Move draft to .txt file** preserves the text and frees the composer for a question. If a paste exceeds the 32,000-character message limit, ChatDeck offers to attach the full text, up to 100,000 characters.
 
 Scheduled prompts run on your Android device. Android can defer a run while the device is offline or background work is restricted. The **Run now** action uses the same scheduler. In **Settings → Automatic retries**, choose zero to three retries for temporary failures in chats and scheduled prompts. The default is three.

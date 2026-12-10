@@ -75,12 +75,14 @@ import com.relaychat.data.chatContextHistory
 import com.relaychat.data.hasRetryableReply
 import com.relaychat.data.modelKey
 import com.relaychat.data.recentMessages
+import com.relaychat.data.replyChartHint
 import com.relaychat.data.requestMessages
 import com.relaychat.data.searchBookmarks
 import com.relaychat.data.searchMessages
 import com.relaychat.data.shouldAutoCompact
 import com.relaychat.data.toAlternative
 import com.relaychat.data.validCompaction
+import com.relaychat.data.withReplyChartHint
 import com.relaychat.data.encode
 import com.relaychat.data.ModelModality
 import com.relaychat.data.normalizeModelId
@@ -1220,7 +1222,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             prompt, attachments, snapshot.history.chatInputHistory(snapshot.active),
             settings.generation.systemPrompt, hasSummary = snapshot.active != null
         ).failureFor(model)?.let { throw ChatFailure(it) }
-        val estimate = snapshot.history.chatContextHistory(snapshot.active).estimate(prompt, attachments, settings.generation.systemPrompt)
+        val instructions = listOfNotNull(settings.generation.systemPrompt, model.replyChartHint).joinToString("\n\n")
+        val estimate = snapshot.history.chatContextHistory(snapshot.active).estimate(prompt, attachments, instructions)
         val reservedOutput = settings.generation.maxOutputTokens ?: model.settings.maxOutputTokens ?: 0
         // Unknown media tokens cannot be used as a trigger. Compact when text alone meets the threshold.
         if (!shouldAutoCompact(contextLimitFor(model), estimate.textTokens, reservedOutput)) return
@@ -1872,6 +1875,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             val options = (connection.options ?: ChatRequestOptions()).withGeneration(generation)
             progress.startedAt = SystemClock.elapsedRealtime()
             var searchHits: List<WebSearchHit>? = null
+            val chartHint = model.replyChartHint
             flow<ChatStreamEvent> {
                 val turns = upload.turns
                 val modelTurns = if (mode == WebSearchMode.TAVILY) {
@@ -1884,7 +1888,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     hits.forEach { emit(ChatStreamEvent.Source(it.source)) }
                     turns.withSearchHits(hits)
                 } else turns
-                emitAll(api.streamEvents(model, connection.key, modelTurns, options))
+                val formattedTurns = chartHint?.let { modelTurns.withReplyChartHint(it) } ?: modelTurns
+                emitAll(api.streamEvents(model, connection.key, formattedTurns, options))
             }.retryPrompt(retryLimit, upload::reduceRejectedPhotos) { retry ->
                 val now = SystemClock.elapsedRealtime()
                 val partial = progress.content.toString()

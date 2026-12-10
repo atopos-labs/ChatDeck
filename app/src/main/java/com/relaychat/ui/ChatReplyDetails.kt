@@ -172,11 +172,12 @@ private fun ToolField(label: String, value: String) {
     SelectionContainer { Text(value, style = MaterialTheme.typography.bodySmall) }
 }
 
-internal fun inlineReplyCitations(answer: String, sources: List<ReplySource>): String {
+internal fun inlineReplyCitations(answer: String, sources: List<ReplySource>, answerOffset: Int = 0): String {
+    if (sources.isEmpty()) return answer
     val numbers = sources.distinctBy { it.url }.mapIndexed { index, source -> source.url to index + 1 }.toMap()
     val anchored = sources.distinctBy { it.url to it.answerEnd }
-        .filter { (it.answerEnd ?: 0) in 1..answer.length }
-        .groupBy { requireNotNull(it.answerEnd) }
+        .filter { (it.answerEnd ?: 0) in (answerOffset + 1)..(answerOffset + answer.length) }
+        .groupBy { requireNotNull(it.answerEnd) - answerOffset }
     if (anchored.isEmpty()) return answer
     return buildString {
         var offset = 0

@@ -13,10 +13,15 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import com.relaychat.data.REPLY_CHART_FENCE
+import com.relaychat.data.ReplySource
+import com.relaychat.data.parseReplyChart
 
 internal sealed interface MarkdownPart {
     data class Prose(val text: String) : MarkdownPart
     data class Code(val language: String, val code: String) : MarkdownPart
+    data class Chart(val data: String) : MarkdownPart
+    data object PendingChart : MarkdownPart
 }
 
 private val markdownLines = Regex("[^\\n]*\\n|[^\\n]+$")
@@ -25,7 +30,11 @@ private val quoteMarker = Regex("^ {0,3}> ?")
 
 // Keep line endings and non-code text intact for Markwon. A streaming, unclosed fence
 // is deliberately rendered as code, so it does not flash back to prose while arriving.
-internal fun splitCodeFences(text: String): List<MarkdownPart> {
+internal fun splitCodeFences(
+    text: String,
+    streaming: Boolean = false,
+    sources: List<ReplySource> = emptyList()
+): List<MarkdownPart> {
     val parts = mutableListOf<MarkdownPart>()
     val prose = StringBuilder()
     val code = StringBuilder()
@@ -34,6 +43,7 @@ internal fun splitCodeFences(text: String): List<MarkdownPart> {
     var fenceIndent = 0
     var language = ""
     var quoteDepth = 0
+    var proseStart = 0
     fun unquote(line: String, maximum: Int = Int.MAX_VALUE): Pair<String, Int> {
         var rest = line
         var depth = 0
@@ -45,10 +55,22 @@ internal fun splitCodeFences(text: String): List<MarkdownPart> {
         return rest to depth
     }
     fun flushProse() {
-        if (prose.isNotEmpty()) { parts.add(MarkdownPart.Prose(prose.toString())); prose.clear() }
+        if (prose.isNotEmpty()) {
+            val content = prose.toString()
+            parts.add(MarkdownPart.Prose(inlineReplyCitations(content, sources, proseStart)))
+            prose.clear()
+        }
     }
-    fun finishCode() {
-        parts.add(MarkdownPart.Code(language, code.toString().removeSuffix("\n")))
+    fun finishCode(closed: Boolean = false) {
+        val body = code.toString().removeSuffix("\n")
+        val part = if (language == REPLY_CHART_FENCE && quoteDepth == 0) {
+            when {
+                closed -> MarkdownPart.Chart(body)
+                streaming -> MarkdownPart.PendingChart
+                else -> MarkdownPart.Code(language, body)
+            }
+        } else MarkdownPart.Code(language, body)
+        parts.add(part)
         code.clear()
         fenceChar = null
     }
@@ -69,13 +91,17 @@ internal fun splitCodeFences(text: String): List<MarkdownPart> {
                 fenceIndent = opening.groupValues[1].length
                 language = info.substringBefore(' ').substringBefore('\t')
                 quoteDepth = depth
-            } else prose.append(line)
+            } else {
+                if (prose.isEmpty()) proseStart = match.range.first
+                prose.append(line)
+            }
         } else {
             val trimmed = candidate.trimStart(' ')
             val indent = candidate.length - trimmed.length
             val count = trimmed.takeWhile { it == fenceChar }.length
             if (indent <= 3 && count >= fenceLength && trimmed.drop(count).isBlank()) {
-                finishCode()
+                val closed = language != REPLY_CHART_FENCE || !streaming || line.endsWith('\n')
+                finishCode(closed)
             } else {
                 code.append(candidate, minOf(indent, fenceIndent), candidate.length)
                 if (line.endsWith('\n')) code.append('\n')
@@ -88,13 +114,31 @@ internal fun splitCodeFences(text: String): List<MarkdownPart> {
 }
 
 @Composable
-internal fun MarkdownWithCodeBlocks(text: String, textSizeSp: Int, markdown: @Composable (String) -> Unit) {
-    val parts = remember(text) { splitCodeFences(text) }
+internal fun MarkdownWithCodeBlocks(
+    text: String,
+    textSizeSp: Int,
+    streaming: Boolean,
+    animateCharts: Boolean,
+    sources: List<ReplySource>,
+    markdown: @Composable (String) -> Unit
+) {
+    val parts = remember(text, streaming, sources) { splitCodeFences(text, streaming, sources) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        parts.forEach { part ->
-            when (part) {
-                is MarkdownPart.Prose -> markdown(part.text)
-                is MarkdownPart.Code -> ChatCodeBlock(part, textSizeSp)
+        parts.forEachIndexed { index, part ->
+            key(index) {
+                when (part) {
+                    is MarkdownPart.Prose -> markdown(part.text)
+                    is MarkdownPart.Code -> ChatCodeBlock(part, textSizeSp)
+                    is MarkdownPart.Chart -> {
+                        val chart = remember(part.data) { parseReplyChart(part.data) }
+                        if (chart != null) ReplyChartCard(chart, animate = animateCharts)
+                        else ChatCodeBlock(MarkdownPart.Code("Chart data", part.data), textSizeSp)
+                    }
+                    MarkdownPart.PendingChart -> Text(
+                        "Preparing chart…", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }

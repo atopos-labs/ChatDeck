@@ -1,5 +1,6 @@
 ﻿package com.relaychat.ui
 
+import com.relaychat.data.ReplySource
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -38,6 +39,35 @@ class ChatCodeBlocksTest {
         assertEquals(
             listOf(MarkdownPart.Code("python", "print(42)")),
             splitCodeFences(">   ~~~python\n>   print(42)")
+        )
+    }
+
+    @Test fun keepsChartDataHiddenUntilTheFenceCloses() {
+        val prefix = "Totals fell.\n```chatdeck-chart\n"
+        val data = """{"type":"line","title":"Totals","rows":[["Jan",8],["Feb",5]]}"""
+        val pending = listOf(MarkdownPart.Prose("Totals fell.\n"), MarkdownPart.PendingChart)
+        val complete = listOf(MarkdownPart.Prose("Totals fell.\n"), MarkdownPart.Chart(data))
+        assertEquals(pending, splitCodeFences(prefix + data, streaming = true))
+        assertEquals(pending, splitCodeFences("$prefix$data\n```", streaming = true))
+        assertEquals(complete, splitCodeFences("$prefix$data\n```"))
+        assertEquals(complete + MarkdownPart.Prose("After."), splitCodeFences("$prefix$data\n```\nAfter.", streaming = true))
+        assertEquals(MarkdownPart.Code("chatdeck-chart", data), splitCodeFences(prefix + data).last())
+        assertEquals(listOf(MarkdownPart.Code("chatdeck-chart", data)), splitCodeFences("> ```chatdeck-chart\n> $data\n> ```"))
+    }
+
+    @Test fun anchorsCitationsToTheirOriginalOffsetsAroundAChart() {
+        val before = "Before.\n"
+        val chart = "```chatdeck-chart\ndata\n```\n"
+        val after = "After."
+        val source = "https://example.com"
+        val refs = listOf(
+            ReplySource(source, answerEnd = before.length - 1),
+            ReplySource(source, answerEnd = before.length + chart.length + after.length)
+        )
+        assertEquals(
+            listOf(MarkdownPart.Prose("Before. [1](<https://example.com>)\n"), MarkdownPart.Chart("data"),
+                MarkdownPart.Prose("After. [1](<https://example.com>)")),
+            splitCodeFences(before + chart + after, sources = refs)
         )
     }
 }
