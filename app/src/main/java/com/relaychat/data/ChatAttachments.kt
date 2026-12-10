@@ -53,7 +53,13 @@ internal class AttachmentStore(
         val destination = file(id)
         var keep = false
         try {
-            val max = if (declaredType.startsWith("audio/") || declaredType.startsWith("video/")) MEDIA_LIMIT else FILE_LIMIT
+            val media = declaredType.startsWith("audio/") || declaredType.startsWith("video/")
+            val image = declaredType.startsWith("image/") || name.substringAfterLast('.', "").lowercase() in imageExtensions
+            val inputLimit = when {
+                media -> MEDIA_LIMIT
+                image -> IMAGE_SOURCE_LIMIT
+                else -> FILE_LIMIT
+            }
             val source = resolver.openInputStream(uri) ?: throw IOException("Could not open $name.")
             val bytes = source.use { input ->
                 destination.outputStream().use { output ->
@@ -63,7 +69,7 @@ internal class AttachmentStore(
                         val read = input.read(buffer)
                         if (read < 0) break
                         size += read
-                        if (size > max) throw IOException("$name exceeds the ${max / MIB} MB attachment limit.")
+                        if (size > inputLimit) throw IOException("$name exceeds the ${inputLimit / MIB} MB attachment limit.")
                         output.write(buffer, 0, read)
                     }
                     size
@@ -73,20 +79,30 @@ internal class AttachmentStore(
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(destination.path, bounds)
             val detectedType = bounds.outMimeType.orEmpty()
-            if (detectedType in imageTypes && (bounds.outWidth > MAX_IMAGE_SIDE || bounds.outHeight > MAX_IMAGE_SIDE)) {
-                throw IOException("$name exceeds the ${MAX_IMAGE_SIDE}px image dimension limit.")
-            }
             val mediaType = when {
-                detectedType in imageTypes -> detectedType
+                detectedType in imageTypes -> {
+                    if (bounds.outWidth > MAX_IMAGE_SIDE || bounds.outHeight > MAX_IMAGE_SIDE) {
+                        throw IOException("$name exceeds the ${MAX_IMAGE_SIDE}px image dimension limit.")
+                    }
+                    val compressedType = compressAttachmentImage(destination, bounds)
+                    if (destination.length() > FILE_LIMIT) {
+                        throw IOException("$name could not be reduced to the ${FILE_LIMIT / MIB} MB image limit at high quality.")
+                    }
+                    compressedType
+                }
                 declaredType in geminiMediaTypes -> declaredType
                 else -> {
+                    if (bytes > FILE_LIMIT) throw IOException("$name exceeds the ${FILE_LIMIT / MIB} MB attachment limit.")
                     val text = extractText(destination, name, declaredType)
                     destination.writeText(text)
                     "text/plain"
                 }
             }
+            val attachmentName = if (mediaType == JPEG_MIME_TYPE) {
+                name.substringBeforeLast('.').ifBlank { "Image" }.take(156) + ".jpg"
+            } else name
             keep = true
-            return ChatAttachment(id, name, mediaType, destination.length())
+            return ChatAttachment(id, attachmentName, mediaType, destination.length())
         } finally {
             if (!keep) destination.delete()
         }
@@ -180,8 +196,10 @@ internal class AttachmentStore(
         const val TEXT_LIMIT = 100_000
         private const val FILE_LIMIT = 8 * MIB
         private const val MEDIA_LIMIT = 12 * MIB
+        private const val IMAGE_SOURCE_LIMIT = 32 * MIB
         private const val MAX_IMAGE_SIDE = 16_384
-        private val imageTypes = setOf("image/jpeg", "image/png", "image/webp", "image/gif")
+        private val imageTypes = setOf(JPEG_MIME_TYPE, "image/png", "image/webp", "image/gif")
+        private val imageExtensions = setOf("jpg", "jpeg", "png", "webp", "gif")
         private val geminiMediaTypes = setOf(
             "audio/mpeg", "audio/mp3", "audio/wav", "audio/aac", "audio/flac", "audio/ogg", "audio/mp4",
             "video/mp4", "video/mpeg", "video/mov", "video/quicktime", "video/webm"
