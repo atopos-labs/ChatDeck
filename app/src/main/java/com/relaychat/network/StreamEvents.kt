@@ -420,6 +420,7 @@ internal class StreamEvents(
 
     private fun providerError(json: JSONObject): ChatFailure {
         if (provider == Provider.CHATGPT) chatGptFailure(json)?.let { return it }
+        json.quotaFailure(provider)?.let { return it }
         json.inputFailure()?.let { return it }
         val error = json.optJSONObject("error") ?: json
         val type = error.optString("code").ifBlank { error.optString("type") }
@@ -430,9 +431,9 @@ internal class StreamEvents(
                 ChatFailure("${provider.label} couldn’t find this model.", requestFailure = RequestFailure.MODEL_NOT_FOUND)
             "429", "rate_limit_exceeded", "rate_limit_error" ->
                 ChatFailure("${provider.label} limited this request. Check your quota or retry shortly.", retryDelayMs = SHORT_RETRY_DELAY_MS, requestFailure = RequestFailure.RATE_LIMIT)
-            "402", "insufficient_credits", "insufficient_quota" ->
+            "402" ->
                 ChatFailure("${provider.label} requires more credits for this request. Check your provider balance.", requestFailure = RequestFailure.PAYMENT)
-            "500", "502", "503", "overloaded_error", "server_error" ->
+            "500", "502", "503", "504", "529", "overloaded_error", "server_error", "api_error", "service_unavailable", "UNAVAILABLE" ->
                 ChatFailure("${provider.label} is temporarily unavailable. Try again shortly.", retryDelayMs = SHORT_RETRY_DELAY_MS, requestFailure = RequestFailure.PROVIDER)
             else -> ChatFailure("${provider.label} couldn’t finish this reply. You can retry.")
         }

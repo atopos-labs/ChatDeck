@@ -50,7 +50,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 ### Composer and background work
 
 - [x] **P0** Save a separate draft for each conversation and restore it after restart.
-- [x] Retry temporary send failures once before reply text arrives and return unsent prompts to the draft.
+- [x] Retry temporary failures in chat and scheduled prompts with bounded backoff. Recover an interrupted text reply once and return unsent chat prompts to the draft.
 - [x] Save reusable quick messages and insert them into the composer.
 - [x] **P1** Generate and regenerate chat titles using an AI model.
 - [ ] Generate suggested follow-up questions.

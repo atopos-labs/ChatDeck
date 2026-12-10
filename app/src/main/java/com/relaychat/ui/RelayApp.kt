@@ -104,6 +104,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
     ) {
         LaunchedEffect(liveReply) { viewModel.clearSettledReply(liveReply) }
     }
+    val draft = privateSession?.draft ?: viewModel.draft
     val attachments = privateSession?.draftAttachments ?: viewModel.draftAttachments
     val savedCompaction = transcript?.compaction
     val summarizedPrefix = remember(transcript?.messages, savedCompaction) {
@@ -433,7 +434,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                     searchTargetMessageId = searchTargetMessageId,
                     searchJump = searchJump,
                     liveReply = liveReply,
-                    draft = privateSession?.draft ?: viewModel.draft,
+                    draft = draft,
                     attachments = attachments,
                     inputHistory = inputHistory,
                     importingAttachment = viewModel.importingAttachment,
@@ -474,7 +475,9 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                     webSearchMode = model?.searchMode(viewModel.tavilyConfigured, privateChat = privateSession != null),
                     onConfigureSearch = openWebSearch.takeIf { privateSession == null },
                     onWebSearchChange = viewModel::updateWebSearch,
-                    sendError = viewModel.sendIssue?.takeIf { it.chatId == (privateSession?.id ?: selectedId) }?.reason,
+                    sendError = viewModel.sendIssue?.takeIf {
+                        it.chatId == (privateSession?.id ?: selectedId) && it.draft == draft && it.attachments == attachments
+                    }?.reason,
                     onDismissSendError = viewModel::clearSendIssue,
                     notices = { if (!drawerVisible) SnackbarHost(snackbars, Modifier.padding(horizontal = 12.dp)) }
                 )

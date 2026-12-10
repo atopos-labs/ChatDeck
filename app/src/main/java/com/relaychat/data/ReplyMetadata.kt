@@ -29,6 +29,19 @@ data class ReplyUsage(
         .put("cacheWrite", cacheWriteTokens).put("cacheWriteOneHour", cacheWriteOneHourTokens)
 }
 
+/** Add the usage actually reported by separate attempts; an absent counter stays unknown. */
+internal fun ReplyUsage.addAttempt(other: ReplyUsage): ReplyUsage {
+    fun sum(first: Long?, second: Long?): Long? = when {
+        first == null -> second
+        second == null -> first
+        else -> addTokenCounts(first, second)
+    }
+    return ReplyUsage(sum(inputTokens, other.inputTokens), sum(outputTokens, other.outputTokens),
+        sum(totalTokens, other.totalTokens), sum(reasoningTokens, other.reasoningTokens),
+        sum(cachedTokens, other.cachedTokens), sum(cacheWriteTokens, other.cacheWriteTokens),
+        sum(cacheWriteOneHourTokens, other.cacheWriteOneHourTokens))
+}
+
 data class ReplyTool(
     val id: String,
     val name: String,

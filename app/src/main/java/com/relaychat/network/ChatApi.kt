@@ -637,7 +637,7 @@ internal fun JSONObject.inputFailure(status: Int? = null): ChatFailure? {
     }
 }
 
-internal fun chatGptFailure(json: JSONObject, status: Int? = null): ChatFailure? {
+internal fun chatGptFailure(json: JSONObject, status: Int? = null, retryAfter: String? = null): ChatFailure? {
     val code = (json.optJSONObject("error") ?: json).optString("code")
     val message = when (code) {
         "subscription_sharing_usage_limit_exceeded" -> "ChatGPT plan usage limit reached. Review your limit in ChatGPT usage settings."
@@ -652,18 +652,32 @@ internal fun chatGptFailure(json: JSONObject, status: Int? = null): ChatFailure?
             else -> return null
         }
     }
-    return ChatFailure(message, statusCode = status, requestFailure = when (code) {
+    val reason = when (code) {
         "subscription_sharing_usage_limit_exceeded" -> RequestFailure.RATE_LIMIT
         "subscription_sharing_user_unavailable", "subscription_sharing_usage_unavailable" -> RequestFailure.PROVIDER
         "subscription_sharing_unsupported_capability" -> RequestFailure.UNSUPPORTED_INPUT
         else -> RequestFailure.AUTHENTICATION
-    })
+    }
+    val delay = if (reason == RequestFailure.PROVIDER) httpRetryDelay(status ?: 503, retryAfter) else null
+    return ChatFailure(message, statusCode = status, retryDelayMs = delay, requestFailure = reason)
+}
+
+private val quotaErrors = setOf("insufficient_quota", "insufficient_credits", "billing_hard_limit_reached")
+
+internal fun JSONObject.quotaFailure(provider: ProviderProfile, status: Int? = null): ChatFailure? {
+    val error = optJSONObject("error") ?: this
+    if (error.optString("code") !in quotaErrors && error.optString("type") !in quotaErrors) return null
+    return ChatFailure("${provider.label} has no available quota. Check your provider balance.", status, requestFailure = RequestFailure.PAYMENT)
 }
 
 private fun chatHttpFailure(provider: ProviderProfile, response: Response): ChatFailure {
     if (provider == Provider.CHATGPT) {
         val detail = runCatching { JSONObject(response.peekBody(16L * 1024).string()) }.getOrElse { JSONObject() }
-        chatGptFailure(detail, response.code)?.let { return it }
+        chatGptFailure(detail, response.code, response.header("Retry-After"))?.let { return it }
+    }
+    if (response.code == 429) {
+        val detail = runCatching { JSONObject(response.peekBody(16L * 1024).string()) }.getOrNull()
+        detail?.quotaFailure(provider, response.code)?.let { return it }
     }
     if (response.code == 400 || response.code == 422) {
         val specific = try {

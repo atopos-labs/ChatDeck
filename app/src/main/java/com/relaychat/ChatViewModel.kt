@@ -88,7 +88,7 @@ import com.relaychat.network.ChatStreamEvent
 import com.relaychat.network.TavilySearch
 import com.relaychat.network.WebSearchMode
 import com.relaychat.network.WebSearchHit
-import com.relaychat.network.retryBeforeReply
+import com.relaychat.network.retryPrompt
 import com.relaychat.network.searchMode
 import com.relaychat.network.withSearchHits
 import kotlinx.coroutines.CancellationException
@@ -142,9 +142,9 @@ internal fun ChatDao.observeTranscript(id: String) =
         Transcript(id, messages, alternatives.associate { it.messageId to it.total }, compaction)
     }
 
-data class LiveReply(val messageId: String, val text: String, val metadata: ReplyMetadata = ReplyMetadata(), val retrying: Boolean = false)
+data class LiveReply(val messageId: String, val text: String, val metadata: ReplyMetadata = ReplyMetadata(), val retryNumber: Int = 0)
 data class CompletedReply(val chatId: String, val messageId: String, val text: String)
-internal data class SendIssue(val chatId: String, val reason: String)
+internal data class SendIssue(val chatId: String, val reason: String, val draft: String, val attachments: List<ChatAttachment>)
 
 class ChatViewModel(application: Application, private val savedState: SavedStateHandle) :
     AndroidViewModel(application) {
@@ -848,7 +848,9 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 autoCompactBeforeSend(target, chatId, session, prompt, attachments)
             }
         }, onFailedBeforeReply = { reply, reason ->
-            returnFailedSendToDraft(reply, originalDraft, attachments, session, reason)
+            val restored = returnFailedSendToDraft(reply, originalDraft, attachments, session, reason)
+            if (restored && useFullContext && chatId != null && chatId !in fullContextSends) fullContextSends.add(chatId)
+            restored
         }, onPrepared = {
             if (useFullContext && chatId != null) fullContextSends.remove(chatId)
             if (session != null) {
@@ -949,7 +951,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             }
             return false
         }
-        if (session == null || session === privateChat) sendIssue = SendIssue(id, reason)
+        if (session == null || session === privateChat) sendIssue = SendIssue(id, reason, text, attachments)
         return true
     }
 
@@ -1774,22 +1776,28 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     turns = prepareTurns(SMALL_JPEG_BYTES)
                     searchHits?.let { turns.withSearchHits(it) } ?: turns
                 })
-            }.retryBeforeReply {
-                val startedAt = progress.startedAt
-                progress = ReplyProgress().apply { this.startedAt = startedAt }
-                liveReply = LiveReply(reply.message.id, "", metadata(SystemClock.elapsedRealtime()), retrying = true)
-                if (session == null && originalPrompt == null) dao.update(reply.message)
+            }.retryPrompt { retry ->
+                val now = SystemClock.elapsedRealtime()
+                val partial = progress.content.toString()
+                val details = metadata(now)
+                liveReply = LiveReply(reply.message.id, partial, details, retryNumber = retry)
+                if (originalPrompt == null && partial.isNotEmpty()) {
+                    dao.update(reply.message.copy(text = partial, replyMetadata = details.encode()))
+                }
+                progress = progress.nextAttempt()
             }.collect { event ->
                 val now = SystemClock.elapsedRealtime()
                 if (session == null && event is ChatStreamEvent.TextDelta && progress.content.isEmpty()) {
                     ReplyNotificationProgress.update(getApplication<Application>())
                 }
                 progress.consume(event, now)
+                if (progress.waitingForReplacementText) return@collect
                 val text = progress.content.toString()
                 val metadata = metadata(now)
                 liveReply = LiveReply(reply.message.id, text, metadata)
                 if (session == null && originalPrompt == null && now - savedAt >= 500) {
-                    dao.update(reply.message.copy(text = text, replyMetadata = metadata.encode()))
+                    // The old partial is already saved. Keep it until the new attempt has caught up.
+                    if (progress.longerPartial() === progress) dao.update(reply.message.copy(text = text, replyMetadata = metadata.encode()))
                     savedAt = now
                 }
             }
@@ -1807,7 +1815,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             requestFailure = RequestFailure.OTHER
             error = "$appName couldn’t finish this reply. You can retry."
         } finally {
-            val details = metadata(SystemClock.elapsedRealtime())
+            // A failed replacement must not erase the more complete partial answer.
+            val lastUsage = progress.usage
+            if (status != MessageStatus.COMPLETE) progress = progress.longerPartial()
+            val details = metadata(SystemClock.elapsedRealtime()).copy(usage = lastUsage)
             val metadata = details.encode()
             withContext(NonCancellable) {
                 val text = progress.content.toString()
@@ -1995,11 +2006,21 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     }
 }
 
-private class ReplyProgress {
+internal class ReplyProgress(private val interrupted: ReplyProgress? = null) {
+    val waitingForReplacementText: Boolean get() = interrupted != null && content.isEmpty()
+
+    fun nextAttempt() = ReplyProgress(takeIf { content.isNotEmpty() } ?: interrupted).also {
+        it.startedAt = startedAt
+        it.usage = usage
+    }
+
+    fun longerPartial(): ReplyProgress = interrupted?.takeIf { it.content.length > content.length } ?: this
+
     val content = StringBuilder()
     var startedAt: Long? = null
     private val reasoning = StringBuilder()
-    private var usage: ReplyUsage? = null
+    var usage: ReplyUsage? = null
+        private set
     private val tools = linkedMapOf<String, ReplyTool>()
     private val sources = linkedMapOf<Pair<String, Int?>, ReplySource>()
     private var firstTextMillis: Long? = null

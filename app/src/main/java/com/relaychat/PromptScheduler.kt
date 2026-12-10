@@ -48,6 +48,7 @@ import com.relaychat.data.withTokenUsage
 import com.relaychat.data.encode
 import com.relaychat.network.ChatApi
 import com.relaychat.network.ChatFailure
+import com.relaychat.network.retryPrompt
 import com.relaychat.network.ChatStreamEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -202,6 +203,7 @@ class ScheduledPromptWorker(context: Context, parameters: WorkerParameters) : Co
             val connection = config.connection(profile)
             val answer = StringBuilder()
             api.streamEvents(model, connection.key, listOf(ChatTurn(Role.USER, prompt.prompt)), connection.options)
+                .retryPrompt { answer.clear() }
                 .collect { event ->
                     when (event) {
                         is ChatStreamEvent.TextDelta -> if (answer.length + event.text.length <= MAX_REPLY_CHARS) {

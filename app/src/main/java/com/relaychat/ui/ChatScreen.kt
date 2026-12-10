@@ -95,6 +95,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.widget.TextViewCompat
+import com.relaychat.network.MAX_PROMPT_RETRIES
 import com.relaychat.ChatViewModel
 import com.relaychat.LiveReply
 import com.relaychat.PrivateChatSession
@@ -310,6 +311,11 @@ internal fun ChatScreen(
                     Column(Modifier.weight(1f).padding(vertical = 7.dp)) {
                         Text("Send failed", style = MaterialTheme.typography.titleSmall)
                         Text(sendError, style = MaterialTheme.typography.bodySmall)
+                        TextButton(
+                            onClick = { focus.clearFocus(); onSend() },
+                            enabled = !busy && !loadingChat && !importingAttachment && canReply &&
+                                (draft.isNotBlank() || attachments.isNotEmpty())
+                        ) { Text("Retry", color = colors.onErrorContainer) }
                     }
                     GlyphButton(GlyphShape.CLOSE, "Dismiss send error", onDismissSendError, tint = colors.onErrorContainer)
                 }
@@ -1015,9 +1021,10 @@ private fun MessageItem(
         if (answer.isNotEmpty()) MarkdownWithCodeBlocks(answer, appearance.textSizeSp) { Markdown(it, appearance) }
         when (message.status) {
             MessageStatus.STREAMING -> {
-                if (text.isBlank()) {
+                if (live != null && live.retryNumber > 0) {
+                    LoadingStatus("Retrying prompt · ${live.retryNumber} of $MAX_PROMPT_RETRIES")
+                } else if (text.isBlank()) {
                     LoadingStatus(when {
-                        live?.retrying == true -> "Retrying request"
                         !metadata.reasoning.isNullOrBlank() -> "Thinking…"
                         else -> "Waiting for reply"
                     })

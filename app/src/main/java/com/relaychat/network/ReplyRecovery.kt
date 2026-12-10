@@ -1,5 +1,7 @@
 package com.relaychat.network
 
+import com.relaychat.data.ReplyUsage
+import com.relaychat.data.addAttempt
 import com.relaychat.data.RequestFailure
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -13,8 +15,9 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import javax.net.ssl.SSLException
 
-internal const val SHORT_RETRY_DELAY_MS = 800L
-private const val MAX_RETRY_DELAY_MS = 5_000L
+internal const val SHORT_RETRY_DELAY_MS = 1_000L
+internal const val MAX_PROMPT_RETRIES = 3
+private const val MAX_RETRY_DELAY_MS = 30_000L
 
 // The flow owns retries. Prevent OkHttp from replaying a 503 with Retry-After: 0 itself.
 internal fun RequestBody.singleAttempt(): RequestBody {
@@ -27,24 +30,35 @@ internal fun RequestBody.singleAttempt(): RequestBody {
     }
 }
 
-internal fun Flow<ChatStreamEvent>.retryBeforeReply(onRetry: suspend () -> Unit): Flow<ChatStreamEvent> = flow {
-    var committed = false
-    this@retryBeforeReply.retryWhen { failure, attempt ->
-        val wait = (failure as? ChatFailure)?.retryDelayMs
-        if (committed || attempt != 0L || wait == null) return@retryWhen false
-        onRetry()
-        delay(wait)
+internal fun Flow<ChatStreamEvent>.retryPrompt(onRetry: suspend (Int) -> Unit): Flow<ChatStreamEvent> = flow {
+    var hasText = false
+    var replayedPartial = false
+    var sawTool = false
+    var previousUsage: ReplyUsage? = null
+    var attemptUsage: ReplyUsage? = null
+    this@retryPrompt.retryWhen { cause, attempt ->
+        val failure = cause as? ChatFailure ?: return@retryWhen false
+        val minimumWait = failure.retryDelayMs ?: return@retryWhen false
+        if (attempt >= MAX_PROMPT_RETRIES || sawTool || replayedPartial) return@retryWhen false
+        if (hasText) replayedPartial = true
+        attemptUsage?.let { previousUsage = previousUsage?.addAttempt(it) ?: it }
+        attemptUsage = null
+        onRetry(attempt.toInt() + 1)
+        delay(maxOf(minimumWait, SHORT_RETRY_DELAY_MS shl attempt.toInt()))
         true
     }.collect { event ->
-        if ((event is ChatStreamEvent.TextDelta && event.text.isNotEmpty()) || event is ChatStreamEvent.Tool) {
-            committed = true
-        }
-        emit(event)
+        if (event is ChatStreamEvent.TextDelta && event.text.isNotEmpty()) hasText = true
+        if (event is ChatStreamEvent.Tool) sawTool = true
+        if (event is ChatStreamEvent.Usage) {
+            val current = attemptUsage?.updatedWith(event.usage) ?: event.usage
+            attemptUsage = current
+            emit(ChatStreamEvent.Usage(previousUsage?.addAttempt(current) ?: current))
+        } else emit(event)
     }
 }
 
 internal fun httpRetryDelay(code: Int, retryAfter: String?, nowMs: Long = System.currentTimeMillis()): Long? {
-    if (code !in setOf(408, 429, 500, 502, 503, 504, 529)) return null
+    if (code !in setOf(408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 529)) return null
     val value = retryAfter?.trim()?.takeIf(String::isNotEmpty) ?: return SHORT_RETRY_DELAY_MS
     val wait = if (value.all { it in '0'..'9' }) {
         val seconds = value.toLongOrNull() ?: return null
