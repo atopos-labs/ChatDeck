@@ -297,7 +297,7 @@ internal fun ScheduledPromptsScreen(
                             task.runningToken != null -> "Running…"
                             task.queuedRun != null -> "Waiting to run"
                             task.enabled && task.nextAt != null -> "Next run ${formatScheduleTime(task.nextAt, task.zone)}"
-                            task.cadence == PromptCadence.ONCE && task.nextAt == null -> "Finished"
+                            task.cadence == PromptCadence.ONCE && task.nextAt == null -> if (task.lastError != null) "Last run failed" else "Finished"
                             else -> "Paused"
                         }, style = MaterialTheme.typography.bodySmall)
                         task.lastError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
@@ -305,9 +305,9 @@ internal fun ScheduledPromptsScreen(
                             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                         FlowRow {
                             task.lastChatId?.takeIf { it in chatIds }?.let { id ->
-                                TextButton(onClick = { onOpenChat(id) }) { ActionLabel(GlyphShape.CHAT, "View result") }
+                                TextButton(onClick = { onOpenChat(id) }) { ActionLabel(GlyphShape.CHAT, if (task.lastError != null) "View previous result" else "View result") }
                             }
-                            TextButton(enabled = !queued && !updating && fitsLimits, onClick = { change { scheduler.runNow(task.id) } }) { ActionLabel(GlyphShape.PLAY, "Run now") }
+                            TextButton(enabled = !queued && !updating && fitsLimits, onClick = { change { scheduler.runNow(task.id) } }) { ActionLabel(GlyphShape.PLAY, if (task.lastError != null) "Retry now" else "Run now") }
                             Box {
                                 GlyphButton(GlyphShape.MORE, "Actions for ${task.title}", { actionMenuId = task.id })
                                 DropdownMenu(expanded = actionMenuId == task.id, onDismissRequest = { actionMenuId = null }) {

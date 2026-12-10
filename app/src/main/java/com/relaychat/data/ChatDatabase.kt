@@ -15,6 +15,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.withTransaction
 import androidx.room.Update
 import androidx.room.Upsert
 import androidx.room.migration.Migration
@@ -273,8 +274,8 @@ interface ChatDao {
     @Query("UPDATE Conversation SET pinned = :pinned WHERE id = :id")
     suspend fun setPinned(id: String, pinned: Boolean)
 
-    @Query("UPDATE Conversation SET archived = :archived WHERE id = :id AND archived != :archived")
-    suspend fun setArchived(id: String, archived: Boolean): Int
+    @Query("UPDATE Conversation SET archived = :archived WHERE id IN (:ids) AND archived != :archived")
+    suspend fun setArchived(ids: List<String>, archived: Boolean): Int
 
     @Query("UPDATE Conversation SET updatedAt = :now WHERE id = :id")
     suspend fun touch(id: String, now: Long)
@@ -294,6 +295,10 @@ interface ChatDao {
 )
 abstract class ChatDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
+
+    suspend fun setArchived(ids: Set<String>, archived: Boolean): Int = withTransaction {
+        ids.chunked(200).sumOf { chatDao().setArchived(it, archived) }
+    }
 
     companion object {
         @Volatile private var instance: ChatDatabase? = null

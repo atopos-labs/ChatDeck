@@ -121,6 +121,8 @@ internal fun imageRequestBody(target: StudioModel, image: StudioRequest, provide
             else payload.remove("input_references")
         }
         ImageRoute.CUSTOM_CHAT -> {
+            // Studio saves one image per generation. Chat Completions defaults to one choice.
+            payload.remove("n")
             val content = JSONArray().put(JSONObject().put("type", "text").put("text", image.prompt))
             references.forEach { content.put(imageUrlPart(it)) }
             val config = payload.optJSONObject("image_config") ?: JSONObject()

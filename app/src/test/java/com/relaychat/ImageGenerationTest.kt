@@ -225,7 +225,7 @@ class ImageGenerationTest {
     }
 
     @Test
-    fun customChatSendsModelImageConfigWithStudioAspectAndModalities() = runBlocking {
+    fun customChatSendsOneChoiceWithStudioAspectAndModalities() = runBlocking {
         MockWebServer().use { server ->
             val certificate = HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
             val serverTls = HandshakeCertificates.Builder().heldCertificate(certificate).build()
@@ -239,9 +239,9 @@ class ImageGenerationTest {
             val provider = CustomProvider("custom_11111111-1111-4111-8111-111111111111", "Fixture",
                 baseUrl, ChatProtocol.CHAT_COMPLETIONS, "models", "chat/completions").validated()
             val model = ChatModel(provider, "editor", "Editor").withModelSettings(
-                imageSettings("""{"image_config":{"aspect_ratio":"1:1","image_size":"2K"},"modalities":["text"]}""")
+                imageSettings("""{"image_config":{"aspect_ratio":"1:1","image_size":"2K"},"modalities":["text"],"n":3}""")
             ).toStudioModel()!!
-            val options = ChatRequestOptions(body = """{"image_config":{"image_size":"1K","extra":true},"seed":42}""")
+            val options = ChatRequestOptions(body = """{"image_config":{"image_size":"1K","extra":true},"seed":42,"n":2}""")
             server.enqueue(MockResponse().setBody(
                 """{"choices":[{"message":{"images":[{"image_url":{"url":"data:image/png;base64,$encoded"}}]}}]}"""
             ))
@@ -254,6 +254,7 @@ class ImageGenerationTest {
             assertEquals("2:3", config.getString("aspect_ratio"))
             assertFalse(config.has("extra"))
             assertEquals(42, body.getInt("seed"))
+            assertFalse(body.has("n"))
             assertEquals(1, body.getJSONArray("modalities").length())
             assertEquals("image", body.getJSONArray("modalities").getString(0))
         }

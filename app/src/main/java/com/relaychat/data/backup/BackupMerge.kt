@@ -14,6 +14,7 @@ import com.relaychat.data.validCompaction
 internal data class BackupMergePlan(
     val conversations: List<Conversation>,
     val messages: List<Message>,
+    val matchingLocalAttachments: List<BackupAttachment>,
     val assistants: List<AssistantProfile> = emptyList(),
     val replyAlternatives: List<ReplyAlternative> = emptyList(),
     val compactions: List<ChatCompaction> = emptyList(),
@@ -72,6 +73,7 @@ internal fun planMerge(
         }
     }
 
+    val matchingLocalAttachments = ArrayList<BackupAttachment>()
     val conversationsToInsert = ArrayList<Conversation>()
     var unchanged = 0
     var conflicted = 0
@@ -86,6 +88,15 @@ internal fun planMerge(
         val current = existingConversationsById[backup.id]
         if (current != null) {
             val localMessages = existingMessagesByConversation[backup.id].orEmpty().sortedBy { it.position }
+            localMessages.forEach { local ->
+                val candidates = attachmentsByMessage[local.id].orEmpty()
+                if (candidates.isNotEmpty()) {
+                    val descriptors = runCatching { decodeAttachments(local.attachmentData) }.getOrNull().orEmpty()
+                    matchingLocalAttachments += candidates.filter {
+                        it.conversationId == local.conversationId && it.toChatAttachment() in descriptors
+                    }
+                }
+            }
             val matches = current.matches(backup, version) &&
                 (version < 7 || localMessages.validCompaction(existingCompactionsByChat[backup.id])
                     .sameSummaryAs(backup.compaction)) &&
@@ -121,6 +132,7 @@ internal fun planMerge(
     return BackupMergePlan(
         conversations = conversationsToInsert,
         messages = messagesToInsert,
+        matchingLocalAttachments = matchingLocalAttachments,
         assistants = assistantsToInsert,
         replyAlternatives = replyAlternatives,
         compactions = compactionsToInsert,
@@ -131,6 +143,16 @@ internal fun planMerge(
         assistantsSkipped = assistantsSkipped,
         replyAlternativesSkipped = snapshot.replyAlternatives.size - replyAlternatives.size
     )
+}
+
+internal fun BackupMergePlan.attachmentsForRestore(
+    snapshot: BackupSnapshot,
+    fileExists: (String) -> Boolean
+): List<BackupAttachment> {
+    val insertedMessageIds = messages.mapTo(HashSet()) { it.id }
+    val newAttachments = snapshot.attachments.filter { it.messageId in insertedMessageIds }
+    val missingAttachments = matchingLocalAttachments.distinctBy { it.id }.filter { !fileExists(it.id) }
+    return (newAttachments + missingAttachments).distinctBy { it.id }
 }
 
 // The transcript is compared separately, so differing encodings of the same valid prefix

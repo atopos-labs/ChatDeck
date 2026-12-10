@@ -95,6 +95,13 @@ internal class ProviderConfiguration(
         modelSettings = modelSettings + (provider.name to record.models)
     }
 
+    suspend fun removeCustom(provider: CustomProvider) {
+        withContext(Dispatchers.IO) { vault.removeCustom(provider.name) }
+        customProviders = customProviders.filterNot { it.name == provider.name }
+        customWithKeys = customWithKeys - provider.name
+        modelSettings = modelSettings - provider.name
+    }
+
     suspend fun testCustom(provider: CustomProvider, key: String, headers: String, body: String): ConnectionTestResult {
         val record = withContext(Dispatchers.IO) { customDraft(provider, key, headers, body) }
         return checkConnection(record.provider, record.key, requestOptions(record))

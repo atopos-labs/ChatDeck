@@ -64,7 +64,8 @@ data class ScheduledPrompt(
             !manual -> true
             !enabled -> false
             cadence == PromptCadence.ONCE -> succeeded || nextAt?.let { it <= started } == true
-            else -> nextAt?.let { it <= finished } == true
+            succeeded -> nextAt?.let { it <= finished } == true
+            else -> nextAt?.let { it <= started } == true
         }
         return if (ranOccurrence) nextOccurrenceAfter(finished) else nextAt
     }

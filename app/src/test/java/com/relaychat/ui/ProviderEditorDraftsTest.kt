@@ -26,6 +26,16 @@ class ProviderEditorDraftsTest {
     }
 
     @Test
+    fun keyDraftSurvivesEditorRecreationAndClearsOnClose() {
+        val drafts = ProviderEditorDrafts()
+        drafts.keyInput(Provider.OPENAI).value = "new-key"
+        assertEquals("new-key", drafts.keyInput(Provider.OPENAI).value)
+        assertEquals("", drafts.keyInput(Provider.ANTHROPIC).value)
+        drafts.clearKey(Provider.OPENAI)
+        assertEquals("", drafts.keyInput(Provider.OPENAI).value)
+    }
+
+    @Test
     fun modelDraftDoesNotReuseAnotherModelsOrADiscardedRequestBody() {
         val editors = ProviderEditorDrafts()
         val model = ChatModel(Provider.OPENAI, "first", "First")

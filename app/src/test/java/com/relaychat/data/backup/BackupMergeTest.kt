@@ -100,6 +100,27 @@ class BackupMergeTest {
     }
 
     @Test
+    fun restoreRepairsOnlyMissingFilesStillReferencedByAnExistingMessage() {
+        val attachment = BackupAttachment("file-id", "msg-1", "chat-1", "photo.png", "image/png", 3)
+        val snapshot = BackupSnapshot(listOf(backupChat), backupMessages, attachments = listOf(attachment))
+        val original = planMerge(snapshot, emptyList(), emptyList())
+
+        fun restoreAfter(messages: List<Message>, exists: Boolean = false): List<BackupAttachment> {
+            val plan = planMerge(snapshot, original.conversations, messages)
+            assertTrue(plan.messages.isEmpty())
+            return plan.attachmentsForRestore(snapshot) { exists }
+        }
+
+        assertEquals(listOf(attachment), restoreAfter(original.messages))
+        assertTrue(restoreAfter(original.messages, exists = true).isEmpty())
+        assertTrue(restoreAfter(original.messages.drop(1)).isEmpty())
+        val renamed = original.messages.first().copy(
+            attachmentData = original.messages.first().attachmentData.replace("photo.png", "renamed.png")
+        )
+        assertTrue(restoreAfter(listOf(renamed) + original.messages.drop(1)).isEmpty())
+    }
+
+    @Test
     fun matchingAttachmentAndReplyAlternativeAreComparedAtTheirIntroducedVersions() {
         val attachment = BackupAttachment("file-id", "msg-1", "chat-1", "photo.png", "image/png", 3)
         val alternative = BackupReplyAlternative("msg-2", 1, "Earlier", MessageStatus.STREAMING, null, null)

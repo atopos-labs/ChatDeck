@@ -38,6 +38,23 @@ internal fun ChatModel.supportsAttachmentInput(modality: ModelModality): Boolean
 
 data class AttachmentInput(val mediaType: String, val base64: String)
 
+private val mediaExtensions = mapOf(
+    "wav" to "audio/wav", "mp3" to "audio/mpeg", "m4a" to "audio/mp4", "aac" to "audio/aac",
+    "flac" to "audio/flac", "ogg" to "audio/ogg", "oga" to "audio/ogg", "mp4" to "video/mp4",
+    "mpg" to "video/mpeg", "mpeg" to "video/mpeg", "mov" to "video/quicktime", "webm" to "video/webm"
+)
+
+internal fun attachmentMimeType(declaredType: String?, name: String): String {
+    val type = declaredType.orEmpty().substringBefore(';').trim().lowercase()
+    return when (type) {
+        "audio/x-wav", "audio/wave", "audio/vnd.wave" -> "audio/wav"
+        "audio/x-m4a", "audio/m4a" -> "audio/mp4"
+        "audio/x-flac" -> "audio/flac"
+        "", "application/octet-stream" -> mediaExtensions[name.substringAfterLast('.', "").lowercase()] ?: type
+        else -> type
+    }
+}
+
 internal class AttachmentStore(
     private val context: Context,
     private val root: File = File(context.filesDir, "chat-attachments")
@@ -47,14 +64,15 @@ internal class AttachmentStore(
         val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
         }?.filterNot(Char::isISOControl)?.trim()?.take(160)?.takeIf(String::isNotEmpty) ?: "Attachment"
-        val declaredType = resolver.getType(uri).orEmpty().substringBefore(';').lowercase()
+        val declaredType = resolver.getType(uri)
+        val attachmentType = attachmentMimeType(declaredType, name)
         if (!root.isDirectory && !root.mkdirs()) throw IOException("Could not open attachment storage.")
         val id = UUID.randomUUID().toString()
         val destination = file(id)
         var keep = false
         try {
-            val media = declaredType.startsWith("audio/") || declaredType.startsWith("video/")
-            val image = declaredType.startsWith("image/") || name.substringAfterLast('.', "").lowercase() in imageExtensions
+            val media = attachmentType.startsWith("audio/") || attachmentType.startsWith("video/")
+            val image = attachmentType.startsWith("image/") || name.substringAfterLast('.', "").lowercase() in imageExtensions
             val inputLimit = when {
                 media -> MEDIA_LIMIT
                 image -> IMAGE_SOURCE_LIMIT
@@ -90,10 +108,10 @@ internal class AttachmentStore(
                     }
                     compressedType
                 }
-                declaredType in geminiMediaTypes -> declaredType
+                attachmentType in geminiMediaTypes -> attachmentType
                 else -> {
                     if (bytes > FILE_LIMIT) throw IOException("$name exceeds the ${FILE_LIMIT / MIB} MB attachment limit.")
-                    val text = extractText(destination, name, declaredType)
+                    val text = extractText(destination, name, attachmentType)
                     destination.writeText(text)
                     "text/plain"
                 }

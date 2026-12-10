@@ -154,7 +154,8 @@ Version 6 and earlier have no saved compaction to restore or compare.
   entries, duplicate names, and unknown entries are rejected.
 - Restore runs in one Room transaction. A failure leaves the database untouched.
 - Assistants are inserted before chats; chats before messages; messages before reply alternatives;
-  attachments are written only for messages that are inserted.
+  attachments are written for inserted messages. Restore can also recover a missing attachment
+  file when an existing message in the same chat still references its exact descriptor.
 - An assistant, chat, or message ID that already exists is never overwritten.
   - An existing assistant profile keeps the device copy; a missing profile is inserted.
   - A chat counts as already present when its conversation and message data match the fields supported by the backup version. This includes bookmark timestamps from version 4 onward.

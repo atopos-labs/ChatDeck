@@ -95,7 +95,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.widget.TextViewCompat
-import com.relaychat.network.MAX_PROMPT_RETRIES
 import com.relaychat.ChatViewModel
 import com.relaychat.LiveReply
 import com.relaychat.PrivateChatSession
@@ -1022,7 +1021,7 @@ private fun MessageItem(
         when (message.status) {
             MessageStatus.STREAMING -> {
                 if (live != null && live.retryNumber > 0) {
-                    LoadingStatus("Retrying prompt · ${live.retryNumber} of $MAX_PROMPT_RETRIES")
+                    LoadingStatus("Retrying prompt · ${live.retryNumber} of ${live.retryLimit}")
                 } else if (text.isBlank()) {
                     LoadingStatus(when {
                         !metadata.reasoning.isNullOrBlank() -> "Thinking…"

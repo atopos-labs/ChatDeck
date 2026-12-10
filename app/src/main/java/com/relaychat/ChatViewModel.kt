@@ -6,13 +6,13 @@ import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.preferencesDataStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -46,6 +46,8 @@ import com.relaychat.data.ReplyMetadata
 import com.relaychat.data.ReplySource
 import com.relaychat.data.ReplyTool
 import com.relaychat.data.ReplyUsage
+import com.relaychat.data.ModelFavorites
+import com.relaychat.data.PromptUpload
 import com.relaychat.data.RecentModels
 import com.relaychat.data.SavedPrompt
 import com.relaychat.data.RequestActivity
@@ -88,6 +90,7 @@ import com.relaychat.network.ChatStreamEvent
 import com.relaychat.network.TavilySearch
 import com.relaychat.network.WebSearchMode
 import com.relaychat.network.WebSearchHit
+import com.relaychat.network.MAX_PROMPT_RETRIES
 import com.relaychat.network.retryPrompt
 import com.relaychat.network.searchMode
 import com.relaychat.network.withSearchHits
@@ -123,7 +126,6 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
-private val Context.relayPreferences by preferencesDataStore("relay_preferences")
 private val defaultProviderPreference = stringPreferencesKey("default_provider")
 private val defaultModelPreference = stringPreferencesKey("default_model")
 private val defaultLabelPreference = stringPreferencesKey("default_label")
@@ -142,7 +144,7 @@ internal fun ChatDao.observeTranscript(id: String) =
         Transcript(id, messages, alternatives.associate { it.messageId to it.total }, compaction)
     }
 
-data class LiveReply(val messageId: String, val text: String, val metadata: ReplyMetadata = ReplyMetadata(), val retryNumber: Int = 0)
+data class LiveReply(val messageId: String, val text: String, val metadata: ReplyMetadata = ReplyMetadata(), val retryNumber: Int = 0, val retryLimit: Int = MAX_PROMPT_RETRIES)
 data class CompletedReply(val chatId: String, val messageId: String, val text: String)
 internal data class SendIssue(val chatId: String, val reason: String, val draft: String, val attachments: List<ChatAttachment>)
 
@@ -160,6 +162,21 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     internal val imageStudio = ImageStudio(application, api, providerSettings, requestActivity, viewModelScope)
     private val preferences = application.relayPreferences
     private val appName = application.getString(R.string.app_name)
+
+    internal var promptRetryLimit by mutableIntStateOf(MAX_PROMPT_RETRIES)
+        private set
+
+    internal fun setPromptRetryLimit(limit: Int) {
+        require(limit in 0..MAX_PROMPT_RETRIES)
+        viewModelScope.launch {
+            try {
+                preferences.edit { it[promptRetryKey] = limit }
+                promptRetryLimit = limit
+            } catch (_: IOException) {
+                notice = "Couldn’t save the retry limit. Try again."
+            }
+        }
+    }
 
     val legacyTheme = preferences.data
         .catch { failure -> if (failure is IOException) emit(emptyPreferences()) else throw failure }
@@ -331,6 +348,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     draftsReadable = false
                     emptyPreferences()
                 }
+                promptRetryLimit = if (draftsReadable) saved.retryLimit() else 0
                 for ((key, value) in saved.asMap()) {
                     if (value !is String) continue
                     when {
@@ -1388,16 +1406,19 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         }
     }
 
-    fun setArchived(id: String, archived: Boolean) {
+    fun setArchived(ids: Set<String>, archived: Boolean) {
+        if (ids.isEmpty()) return
         viewModelScope.launch {
             try {
-                if (dao.setArchived(id, archived) != 0) {
-                    notice = if (archived) "Chat archived." else "Chat restored."
+                val changed = database.setArchived(ids, archived)
+                if (changed > 0) {
+                    val subject = if (changed == 1) "Chat" else "$changed chats"
+                    notice = if (archived) "$subject archived." else "$subject restored."
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                notice = if (archived) "Couldn’t archive this chat." else "Couldn’t restore this chat."
+                notice = if (archived) "Couldn’t archive the selection." else "Couldn’t restore the selection."
             }
         }
     }
@@ -1481,6 +1502,19 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         invalidateCatalog(provider.name)
         onSaved()
     }
+
+    internal fun removeCustomProvider(provider: CustomProvider, onRemoved: () -> Unit, onError: (String) -> Unit) =
+        saveProviderSettings(onError) {
+            providerSettings.removeCustom(provider)
+            ModelFavorites(getApplication()).remove(provider)
+            recentModels.remove(provider)
+            invalidateCatalog(provider.name)
+            if (rememberedModel?.provider?.name == provider.name) rememberModel(null)
+            privateChat?.let { session ->
+                if (session.modelChoice?.provider?.name == provider.name) session.modelChoice = null
+            }
+            onRemoved()
+        }
 
     internal fun saveProviderRequestOptions(
         provider: Provider,
@@ -1640,9 +1674,9 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             try {
                 val available = if (validate) api.connect(provider, key, providerSettings.builtInOptions(provider)) else null
                 withContext(Dispatchers.IO) { vault.save(provider, key) }
+                invalidateCatalog(provider.name)
                 builtInConfigured = builtInConfigured + provider
-                modelErrors = modelErrors - provider
-                models = if (available == null) models - provider else models + (provider to available)
+                if (available != null) models = models + (provider to available)
                 if (draftModel == null) available?.preferred(provider)?.let(::rememberModel)
                 onSaved()
             } catch (failure: ChatFailure) {
@@ -1664,9 +1698,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { vault.remove(provider) }
+                invalidateCatalog(provider.name)
                 builtInConfigured = builtInConfigured - provider
-                models = models - provider
-                modelErrors = modelErrors - provider
                 if (draftModel?.provider == provider) rememberModel(null)
             } catch (failure: CancellationException) {
                 throw failure
@@ -1743,6 +1776,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         var requestFailure: RequestFailure? = null
         var savedAt = SystemClock.elapsedRealtime()
         val model = reply.settings.model
+        val retryLimit = promptRetryLimit
         val originalPrompt = reply.replacedPrompt
         fun metadata(now: Long) = progress.metadata(now).copy(providerLabel = model.provider.label, modelLabel = model.label)
         liveReply = LiveReply(reply.message.id, reply.message.text, metadata(savedAt))
@@ -1753,7 +1787,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 val recent = requestTurns(reply.history.recentMessages(reply.compaction), store, jpegBudget)
                 reply.compaction?.let { listOf(it.asTurn()) + recent } ?: recent
             }
-            var turns = prepareTurns(ANONROUTER_JPEG_BYTES.takeIf { model.provider == Provider.ANONROUTER })
+            val initialBudget = ANONROUTER_JPEG_BYTES.takeIf { model.provider == Provider.ANONROUTER }
+            val upload = PromptUpload(model.provider, prepareTurns(initialBudget)) {
+                prepareTurns(SMALL_JPEG_BYTES)
+            }
             val mode = if (model.supportsInput(ModelModality.TEXT) && reply.settings.generation.webSearch == true) {
                 model.searchMode(tavilyConfigured, privateChat = session != null)
             } else null
@@ -1762,6 +1799,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             progress.startedAt = SystemClock.elapsedRealtime()
             var searchHits: List<WebSearchHit>? = null
             flow<ChatStreamEvent> {
+                val turns = upload.turns
                 val modelTurns = if (mode == WebSearchMode.TAVILY) {
                     val hits = searchHits ?: run {
                         val key = withContext(Dispatchers.IO) { vault.readTavilyKey() }
@@ -1772,15 +1810,12 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     hits.forEach { emit(ChatStreamEvent.Source(it.source)) }
                     turns.withSearchHits(hits)
                 } else turns
-                emitAll(api.streamWithPhotoFallback(model, connection.key, modelTurns, options) {
-                    turns = prepareTurns(SMALL_JPEG_BYTES)
-                    searchHits?.let { turns.withSearchHits(it) } ?: turns
-                })
-            }.retryPrompt { retry ->
+                emitAll(api.streamEvents(model, connection.key, modelTurns, options))
+            }.retryPrompt(retryLimit, upload::reduceRejectedPhotos) { retry ->
                 val now = SystemClock.elapsedRealtime()
                 val partial = progress.content.toString()
                 val details = metadata(now)
-                liveReply = LiveReply(reply.message.id, partial, details, retryNumber = retry)
+                liveReply = LiveReply(reply.message.id, partial, details, retryNumber = retry, retryLimit = retryLimit)
                 if (originalPrompt == null && partial.isNotEmpty()) {
                     dao.update(reply.message.copy(text = partial, replyMetadata = details.encode()))
                 }

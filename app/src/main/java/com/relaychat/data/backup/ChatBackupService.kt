@@ -352,8 +352,7 @@ class ChatBackupService(context: Context) {
         )
 
     private fun attachmentsFor(snapshot: BackupSnapshot, plan: BackupMergePlan): List<BackupAttachment> {
-        val messageIds = plan.messages.mapTo(HashSet(plan.messages.size)) { it.id }
-        return snapshot.attachments.filter { it.messageId in messageIds }.distinctBy { it.id }
+        return plan.attachmentsForRestore(snapshot) { attachmentStore.file(it).exists() }
     }
 
     private fun BackupMergePlan.preview(attachments: Int, folders: ChatFolderMergeResult) = RestorePreview(

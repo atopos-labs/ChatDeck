@@ -486,6 +486,8 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                 SettingsScreen(
                     themeName = appearance.name.lowercase().replaceFirstChar { it.uppercase() },
                     providerCount = viewModel.configured.size,
+                    retryLimit = viewModel.promptRetryLimit,
+                    onRetryLimit = viewModel::setPromptRetryLimit,
                     onBack = closePage,
                     onProviders = openKeys,
                     onModels = { screen = Screen.MODELS },

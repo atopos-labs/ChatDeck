@@ -100,7 +100,7 @@ fun ChatDrawer(
     onRename: (String, String) -> Unit,
     onGenerateTitle: (String) -> Unit,
     onSetPinned: (String, Boolean) -> Unit,
-    onSetArchived: (String, Boolean) -> Unit,
+    onSetArchived: (Set<String>, Boolean) -> Unit,
     onDelete: (String) -> Unit,
     onDeleteMany: (Set<String>) -> Unit
 ) {
@@ -122,7 +122,6 @@ fun ChatDrawer(
     var moveChat by rememberSaveable { mutableStateOf<String?>(null) }
     var selectMode by rememberSaveable { mutableStateOf(false) }
     val selectionSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() })
-    var selected by rememberSaveable(stateSaver = selectionSaver) { mutableStateOf(emptySet()) }
     var pendingBulkDelete by rememberSaveable { mutableStateOf<List<String>?>(null) }
     var sortCreated by rememberSaveable { mutableStateOf(false) }
     var folderMenu by remember { mutableStateOf(false) }
@@ -148,6 +147,9 @@ fun ChatDrawer(
     var renameId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
     val query = search.trim()
+    var selected by rememberSaveable(showArchived, folderFilter, assistantFilter, query, stateSaver = selectionSaver) {
+        mutableStateOf(emptySet())
+    }
     val titleMatches = (if (query.isEmpty()) scoped else scoped.filter {
         it.title.contains(query, ignoreCase = true)
     }).sortedWith(compareByDescending<Conversation> { it.pinned }
@@ -175,7 +177,7 @@ fun ChatDrawer(
         }
     }
     val matchingTitleIds = titleMatches.mapTo(hashSetOf()) { it.id }
-    val selectedChatIds = conversations.mapNotNullTo(hashSetOf()) { chat -> chat.id.takeIf(selected::contains) }
+    val selectedChatIds = selected.intersect(matchingTitleIds)
     val messageMatches: List<MessageSearchHit>? = if (query.isEmpty() || selectMode) emptyList() else key(query, messageSort, assistantFilter, folderChatIds, showArchived) {
         val matches = remember(searchMessages) {
             flow<List<MessageSearchHit>?> {
@@ -315,7 +317,17 @@ fun ChatDrawer(
                 }
                 if (selectMode) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { selected = selected + matchingTitleIds }, enabled = matchingTitleIds.isNotEmpty()) { Text("Select matches") }
+                        TextButton(onClick = { selected = matchingTitleIds }, enabled = matchingTitleIds.isNotEmpty()) { Text("Select matches") }
+                        GlyphButton(
+                            if (showArchived) GlyphShape.RETRY else GlyphShape.ARCHIVE,
+                            if (showArchived) "Restore ${selectedChatIds.size} selected chats" else "Archive ${selectedChatIds.size} selected chats",
+                            {
+                                onSetArchived(selectedChatIds, !showArchived)
+                                selected = emptySet()
+                                selectMode = false
+                            },
+                            enabled = selectedChatIds.isNotEmpty() && !busy
+                        )
                         TextButton(
                             onClick = { pendingBulkDelete = ArrayList(selectedChatIds) },
                             enabled = selectedChatIds.isNotEmpty() && !busy
@@ -408,7 +420,7 @@ fun ChatDrawer(
                         selectMode = selectMode,
                         onMove = { moveChat = chat.id },
                         onPinToggle = { onSetPinned(chat.id, !chat.pinned) },
-                        onArchiveToggle = { onSetArchived(chat.id, !chat.archived) },
+                        onArchiveToggle = { onSetArchived(setOf(chat.id), !chat.archived) },
                         onRename = { renameId = chat.id },
                         generatingTitle = generatingTitleFor == chat.id,
                         onGenerateTitle = ({ onGenerateTitle(chat.id) }).takeIf { !busy && generatingTitleFor == null },
@@ -486,7 +498,7 @@ fun ChatDrawer(
     }
     pendingBulkDelete?.let { requested ->
         val requestedIds = requested.toSet()
-        val chatsToDelete = conversations.filter { it.id in requestedIds }
+        val chatsToDelete = titleMatches.filter { it.id in requestedIds }
         AlertDialog(
             onDismissRequest = { pendingBulkDelete = null },
             title = { Text("Delete ${chatsToDelete.size} chats?") },

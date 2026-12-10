@@ -4,6 +4,8 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,6 +31,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -68,6 +71,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel as composeViewModel
+import com.relaychat.network.MAX_PROMPT_RETRIES
 import com.relaychat.ChatViewModel
 import com.relaychat.R
 import com.relaychat.data.CustomProvider
@@ -159,6 +164,8 @@ internal fun UnsavedChangesDialog(
 fun SettingsScreen(
     themeName: String,
     providerCount: Int,
+    retryLimit: Int,
+    onRetryLimit: (Int) -> Unit,
     onBack: () -> Unit,
     onProviders: () -> Unit,
     onModels: () -> Unit,
@@ -172,6 +179,33 @@ fun SettingsScreen(
     onActiveTasks: () -> Unit,
     onAbout: () -> Unit
 ) {
+    var editingRetries by rememberSaveable { mutableStateOf(false) }
+    fun limitLabel(limit: Int) = when (limit) {
+        0 -> "Off"
+        1 -> "1 retry"
+        else -> "$limit retries"
+    }
+    if (editingRetries) AlertDialog(
+        onDismissRequest = { editingRetries = false },
+        title = { Text("Automatic retries") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("Set the maximum retries per prompt, including resending a smaller photo. Providers may charge for each attempt.")
+                Column(Modifier.selectableGroup()) {
+                    for (limit in 0..MAX_PROMPT_RETRIES) {
+                        Row(Modifier.fillMaxWidth().selectable(
+                            selected = limit == retryLimit, role = Role.RadioButton,
+                            onClick = { onRetryLimit(limit); editingRetries = false }
+                        ).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(selected = limit == retryLimit, onClick = null)
+                            Text(limitLabel(limit), Modifier.padding(start = 12.dp))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { editingRetries = false }) { Text("Close") } }
+    )
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         PageHeader("Settings", onBack)
         LazyColumn(
@@ -192,6 +226,7 @@ fun SettingsScreen(
                     SettingsRow(GlyphShape.DECK, "Assistants", onAssistants)
                     SettingsRow(GlyphShape.PROMPT, "Saved prompts", onSavedPrompts)
                     SettingsRow(GlyphShape.SPEECH, "Speech", onSpeech)
+                    SettingsRow(GlyphShape.RETRY, "Automatic retries", { editingRetries = true }, limitLabel(retryLimit))
                 }
             }
             item("data") {
@@ -530,13 +565,15 @@ private fun KeyDialog(
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
-    var input by remember(provider) { mutableStateOf("") }
+    val drafts: ProviderEditorDrafts = composeViewModel()
+    var input by drafts.keyInput(provider)
+    val close = { drafts.clearKey(provider); onClose() }
     var linkError by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     val saving = viewModel.editingKey != null
     val loading = provider in viewModel.loadingModels
-    val save = { viewModel.saveKey(provider, input, validate = true, onSaved = onClose) }
-    val leave = rememberSettingsExit(input.isNotEmpty(), saving, onClose, save, canSave = input.isNotBlank() && !loading)
+    val save = { viewModel.saveKey(provider, input, validate = true, onSaved = close) }
+    val leave = rememberSettingsExit(input.isNotEmpty(), saving, close, save, canSave = input.isNotBlank() && !loading)
 
     AlertDialog(
         onDismissRequest = leave,
@@ -579,7 +616,7 @@ private fun KeyDialog(
                 }
                 if (viewModel.keyCanSkipValidation) {
                     TextButton(
-                        onClick = { viewModel.saveKey(provider, input, validate = false, onSaved = onClose) },
+                        onClick = { viewModel.saveKey(provider, input, validate = false, onSaved = close) },
                         enabled = !saving && !loading && input.isNotBlank()
                     ) { Text("Save without checking") }
                 }

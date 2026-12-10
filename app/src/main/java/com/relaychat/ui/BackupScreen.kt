@@ -183,7 +183,7 @@ private fun RestoreReviewDialog(preview: RestorePreview, updated: Boolean, onCan
         preview.newFolders.takeIf { it > 0 }?.let { count(it, "folder", "folders") },
         preview.newFolderAssignments.takeIf { it > 0 }?.let { count(it, "folder assignment", "folder assignments") }
     )
-    val hasChanges = preview.newChats > 0 || ancillary.isNotEmpty()
+    val hasChanges = preview.newChats > 0 || preview.attachments > 0 || ancillary.isNotEmpty()
     AlertDialog(
         onDismissRequest = onCancel,
         title = { Text("Review backup restore") },

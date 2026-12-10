@@ -198,20 +198,20 @@ fun ModelPicker(
         mutableStateOf(start.name)
     }
     val provider = catalogProvider ?: providers.firstOrNull { it.name == providerName } ?: Provider.OPENAI
-    var search by rememberSaveable(providerName) { mutableStateOf("") }
+    var search by rememberSaveable(provider.name) { mutableStateOf("") }
     var modelFilters by rememberSaveable { mutableIntStateOf(0) }
     var lowestPrice by rememberSaveable { mutableStateOf(false) }
-    var custom by rememberSaveable(providerName) { mutableStateOf(false) }
-    var choiceId by rememberSaveable(providerName) { mutableStateOf<String?>(null) }
-    var manualModelId by rememberSaveable(providerName) { mutableStateOf<String?>(null) }
-    var editingModelRef by rememberSaveable(providerName) { mutableStateOf<List<String>?>(null) }
+    var custom by rememberSaveable(provider.name) { mutableStateOf(false) }
+    var choiceId by rememberSaveable(provider.name) { mutableStateOf<String?>(null) }
+    var manualModelId by rememberSaveable(provider.name) { mutableStateOf<String?>(null) }
+    var editingModelRef by rememberSaveable(provider.name) { mutableStateOf<List<String>?>(null) }
     fun editModel(model: ChatModel?) {
         editingModelRef = model?.let { arrayListOf(it.provider.name, it.id, it.label) }
     }
     val editingModel = editingModelRef?.let { (id, modelId, label) ->
         providers.firstOrNull { it.name == id }?.let { ChatModel(it, modelId, label) }
     }
-    var viewingModel by remember(providerName) { mutableStateOf<ChatModel?>(null) }
+    var viewingModel by remember(provider.name) { mutableStateOf<ChatModel?>(null) }
     var credentialProviderId by rememberSaveable { mutableStateOf<String?>(null) }
     val credentialProvider = providers.firstOrNull { it.name == credentialProviderId }
     var allFavorites by rememberSaveable { mutableStateOf(false) }
@@ -261,7 +261,7 @@ fun ModelPicker(
     BackHandler(savingFavorites || pendingFavorites.isNotEmpty() || allFavorites, onBack = goBack)
     val configuredProviders = viewModel.configured
     val connected = provider in configuredProviders
-    var browsedModels by remember(provider) { mutableStateOf(emptyList<ChatModel>()) }
+    var browsedModels by remember(provider, connected, viewModel.providerCatalogRevision) { mutableStateOf(emptyList<ChatModel>()) }
     var browseLoading by remember(provider) { mutableStateOf(false) }
     var browseError by remember(provider) { mutableStateOf<String?>(null) }
     var browseRefresh by remember { mutableIntStateOf(0) }

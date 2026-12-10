@@ -38,7 +38,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 ### Conversation organization
 
 - [x] **P1** Create, rename, and delete chat folders, and move chats between them.
-- [x] Archive chats from the drawer, search the archive, and restore chats with their folder and pin intact.
+- [x] Archive or restore multiple chats from the drawer, search the archive, and preserve folders and pins.
 - [ ] Move a chat to a different assistant.
 - [x] Sort conversations by creation time or latest activity.
 - [x] **P1** Select and delete multiple conversations at once.
@@ -82,7 +82,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 
 ### Custom providers and model management
 
-- [x] **P0** Create custom providers, enable or disable providers, and edit their base URLs and API paths.
+- [x] **P0** Create and remove custom providers, enable or disable providers, and edit their base URLs and API paths.
 - [x] **P1** Set custom request headers and body fields.
 - [x] **P0** Test provider connections independently of sending a chat message.
 - [x] **P0** Edit model capabilities, input and output modalities, context limits, and provider-specific options.
@@ -168,7 +168,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 - [x] **P1** Provide a request log viewer.
 - [x] Export the filtered usage and request log as CSV.
 - [ ] Support a per-app network proxy and custom User-Agent.
-- [ ] Add configurable automatic request retry.
+- [x] Configure automatic retries for chats and scheduled prompts.
 
 ### Appearance and controls
 

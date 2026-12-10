@@ -12,7 +12,9 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-class KeyVault(context: Context) {
+class KeyVault internal constructor(context: Context, private val keyStore: () -> KeyStore) {
+    constructor(context: Context) : this(context, { KeyStore.getInstance("AndroidKeyStore").apply { load(null) } })
+
     private val directory = context.noBackupFilesDir
 
     fun providers(): Set<Provider> = synchronized(lock) {
@@ -68,6 +70,11 @@ class KeyVault(context: Context) {
             provider, (json.opt("key") as? String)?.takeIf(String::isNotEmpty), headers, json.optString("body"),
             decodeModelSettings(json.optJSONObject("models"))
         )
+    }
+
+    internal fun removeCustom(id: String) = synchronized(lock) {
+        require(isCustomProviderId(id))
+        removeKeyFile(PROFILE_PREFIX + id)
     }
 
     internal fun saveCustom(record: CustomProviderRecord) = synchronized(lock) {
@@ -182,7 +189,6 @@ class KeyVault(context: Context) {
     private fun file(alias: String) = AtomicFile(File(directory, "$alias.bin"))
     private fun modelAlias(provider: Provider) = "relay_models_${provider.name.lowercase()}"
     private fun optionsAlias(provider: Provider) = "relay_options_${provider.name.lowercase()}"
-    private fun keyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
     private companion object {
         const val TAVILY_ALIAS = "relay_search_tavily"

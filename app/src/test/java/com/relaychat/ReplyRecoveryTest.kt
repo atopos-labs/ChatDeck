@@ -1,5 +1,7 @@
 package com.relaychat
 
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.preferencesOf
 import com.relaychat.data.ChatModel
 import com.relaychat.data.ChatTurn
 import com.relaychat.data.Provider
@@ -9,6 +11,7 @@ import com.relaychat.network.ChatFailure
 import com.relaychat.network.ChatStreamEvent
 import com.relaychat.network.retryPrompt
 import com.relaychat.network.httpRetryDelay
+import com.relaychat.network.MAX_PROMPT_RETRIES
 import com.relaychat.data.ReplyTool
 import com.relaychat.data.ReplyUsage
 import kotlinx.coroutines.CompletableDeferred
@@ -74,6 +77,25 @@ class ReplyRecoveryTest {
                 assertEquals(attempts, server.requestCount)
                 assertEquals(attempts - 1, result.retries)
                 assertEquals(code, (result.failure as ChatFailure).statusCode)
+            }
+        }
+    }
+
+    @Test
+    fun savedRetryLimitControlsHowManyRequestsReachTheProvider() = runBlocking {
+        assertEquals(MAX_PROMPT_RETRIES, emptyPreferences().retryLimit())
+        assertEquals(MAX_PROMPT_RETRIES, preferencesOf(promptRetryKey to 50).retryLimit())
+        assertEquals(0, preferencesOf(promptRetryKey to -1).retryLimit())
+        for (limit in 0..2) {
+            MockWebServer().use { server ->
+                repeat(limit + 1) { server.enqueue(MockResponse().setResponseCode(503)) }
+                server.enqueue(sse(answer))
+
+                val result = collect(server, preferencesOf(promptRetryKey to limit).retryLimit())
+
+                assertEquals(limit + 1, server.requestCount)
+                assertEquals(limit, result.retries)
+                assertEquals(503, (result.failure as ChatFailure).statusCode)
             }
         }
     }
@@ -199,12 +221,12 @@ class ReplyRecoveryTest {
         assertNull(httpRetryDelay(503, "31"))
     }
 
-    private suspend fun collect(server: MockWebServer): Result {
+    private suspend fun collect(server: MockWebServer, limit: Int = MAX_PROMPT_RETRIES): Result {
         val api = ChatApi(endpoints = mapOf(Provider.OPENROUTER to server.url("/v1/")))
         var retries = 0
         var failure: Throwable? = null
         val text = StringBuilder()
-        api.streamEvents(model, "fixture", prompt).retryPrompt { retry -> retries = retry; text.clear() }
+        api.streamEvents(model, "fixture", prompt).retryPrompt(limit) { retry -> retries = retry; text.clear() }
             .catch { failure = it }
             .collect { if (it is ChatStreamEvent.TextDelta) text.append(it.text) }
         return Result(text.toString(), retries, failure)

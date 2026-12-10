@@ -51,6 +51,7 @@ import com.relaychat.network.ChatFailure
 import com.relaychat.network.retryPrompt
 import com.relaychat.network.ChatStreamEvent
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -201,9 +202,11 @@ class ScheduledPromptWorker(context: Context, parameters: WorkerParameters) : Co
                 throw ChatFailure("$it Edit the scheduled prompt to switch models.")
             }
             val connection = config.connection(profile)
+            val retryLimit = try { applicationContext.relayPreferences.data.first().retryLimit() }
+                catch (_: java.io.IOException) { 0 }
             val answer = StringBuilder()
             api.streamEvents(model, connection.key, listOf(ChatTurn(Role.USER, prompt.prompt)), connection.options)
-                .retryPrompt { answer.clear() }
+                .retryPrompt(retryLimit) { answer.clear() }
                 .collect { event ->
                     when (event) {
                         is ChatStreamEvent.TextDelta -> if (answer.length + event.text.length <= MAX_REPLY_CHARS) {

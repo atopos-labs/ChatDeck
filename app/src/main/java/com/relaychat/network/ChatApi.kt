@@ -1,6 +1,5 @@
 package com.relaychat.network
 
-import com.relaychat.data.canReduceJpegUpload
 import com.relaychat.data.ChatModel
 import com.relaychat.data.ChatProtocol
 import com.relaychat.data.ChatTurn
@@ -23,8 +22,6 @@ import com.relaychat.data.requestFields
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -313,16 +310,6 @@ class ChatApi(
         model: ChatModel, key: String?, turns: List<ChatTurn>, options: ChatRequestOptions? = null,
         webSearch: Boolean = false
     ): Flow<ChatStreamEvent> = streamEvents(model, key, turns, options, webSearch, readTrailingUsage = true)
-
-    internal fun streamWithPhotoFallback(
-        model: ChatModel, key: String?, turns: List<ChatTurn>, options: ChatRequestOptions,
-        smallerPhotos: suspend () -> List<ChatTurn>
-    ): Flow<ChatStreamEvent> = streamEvents(model, key, turns, options).catch { failure ->
-        // HTTP 413 is received before streaming starts. Never replay a partially generated answer.
-        if (model.provider != Provider.ANONROUTER || failure !is ChatFailure ||
-            failure.statusCode != 413 || !turns.canReduceJpegUpload()) throw failure
-        emitAll(streamEvents(model, key, smallerPhotos(), options))
-    }
 
     private fun streamEvents(
         model: ChatModel, key: String?, turns: List<ChatTurn>, options: ChatRequestOptions?,

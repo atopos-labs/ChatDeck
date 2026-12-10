@@ -15,6 +15,12 @@ import com.relaychat.data.withModelSettings
 import com.relaychat.network.ChatRequestOptions
 import com.relaychat.network.ChatApi
 import com.relaychat.network.ChatFailure
+import com.relaychat.network.retryPrompt
+import com.relaychat.network.ChatStreamEvent
+import com.relaychat.data.PromptUpload
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.emitAll
 import com.relaychat.network.ConnectionTestResult
 import com.relaychat.ui.catalogDetails
 import kotlinx.coroutines.flow.take
@@ -102,11 +108,16 @@ class ChatApiTest {
             ModelSettings(inputModalities = setOf(ModelModality.TEXT, ModelModality.IMAGE)))
         fun photo(bytes: Int) = listOf(ChatTurn(Role.USER, "hi", listOf(AttachmentInput("image/jpeg",
             java.util.Base64.getEncoder().encodeToString(ByteArray(bytes))))))
+        fun send(photos: List<ChatTurn>, limit: Int = 3, reduce: suspend () -> List<ChatTurn>): Flow<ChatStreamEvent> {
+            val upload = PromptUpload(model.provider, photos, reduce)
+            return flow { emitAll(api.streamEvents(model, "fixture", upload.turns, ChatRequestOptions())) }
+                .retryPrompt(limit, upload::reduceRejectedPhotos) {}
+        }
         val original = photo(600_000)
         val smaller = photo(100_000)
         server.enqueue(MockResponse().setResponseCode(413))
         events("""data: {"choices":[{"delta":{"content":"Seen"},"finish_reason":"stop"}]}""" + "\n\n", "data: [DONE]\n\n")
-        val result = api.streamWithPhotoFallback(model, "fixture", original, ChatRequestOptions()) { smaller }.toList()
+        val result = send(original) { smaller }.toList()
         assertTrue(result.filterIsInstance<com.relaychat.network.ChatStreamEvent.TextDelta>().any { it.text == "Seen" })
         val first = server.takeRequest()
         val second = server.takeRequest()
@@ -116,16 +127,32 @@ class ChatApiTest {
         server.enqueue(MockResponse().setResponseCode(413))
         server.enqueue(MockResponse().setResponseCode(413))
         val failure = runCatching {
-            api.streamWithPhotoFallback(model, "fixture", original, ChatRequestOptions()) { smaller }.toList()
+            send(original) { smaller }.toList()
         }.exceptionOrNull() as ChatFailure
         assertEquals(413, failure.statusCode)
         assertEquals(4, server.requestCount)
         server.enqueue(MockResponse().setResponseCode(413))
         val tiny = runCatching {
-            api.streamWithPhotoFallback(model, "fixture", smaller, ChatRequestOptions()) { error("Unexpected replay") }.toList()
+            send(smaller) { error("Unexpected replay") }.toList()
         }.exceptionOrNull() as ChatFailure
         assertEquals(413, tiny.statusCode)
         assertEquals(5, server.requestCount)
+        server.enqueue(MockResponse().setResponseCode(413))
+        val disabled = runCatching {
+            send(original, limit = 0) {
+                error("Unexpected photo retry")
+            }.toList()
+        }.exceptionOrNull() as ChatFailure
+        assertEquals(413, disabled.statusCode)
+        assertEquals(6, server.requestCount)
+        for ((firstError, lastError) in listOf(413 to 503, 503 to 413)) {
+            server.enqueue(MockResponse().setResponseCode(firstError))
+            server.enqueue(MockResponse().setResponseCode(lastError))
+            val count = server.requestCount
+            val exhausted = runCatching { send(original, limit = 1) { smaller }.toList() }.exceptionOrNull() as ChatFailure
+            assertEquals(lastError, exhausted.statusCode)
+            assertEquals(count + 2, server.requestCount)
+        }
     }
 
     @After

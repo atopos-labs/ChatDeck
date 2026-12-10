@@ -31,19 +31,19 @@ ChatDeck uses OpenAI’s on-device sign-in flow. For a paid or remotely hosted d
 | Where to look | What you can do |
 | --- | --- |
 | **Chat** | Stream replies, dictate or read messages aloud, and attach several files with a combined size preview. Edit a prompt, switch reply versions, or branch into another model. Open **Find in chat** to step through matches or browse the prompt outline. ChatDeck automatically summarizes older turns when sending near a known model context limit. Use **Compact chat** to run it manually and view the estimated token savings. The latest four user turns stay verbatim and the full transcript remains searchable. |
-| **Chat drawer** | Organize conversations with folders, pins, and archives. Search chat titles or indexed message text and jump to a matching turn. |
-| **Scheduled prompts** | Set a one-time, daily, or weekly prompt for a selected model. Run it immediately, pause it, or view its saved reply as a chat. Completion notifications use Android notification permission. |
+| **Chat drawer** | Organize conversations with folders and pins. Select multiple chats to archive or restore them together. Search chat titles or indexed message text and jump to a matching turn. |
+| **Scheduled prompts** | Set a one-time, daily, or weekly prompt for a selected model. Run it immediately, retry a failed run, or pause it. The previous successful reply stays accessible after a failure. Completion notifications use Android notification permission. |
 | **Images** | Generate from text or edit with up to three reference images. Choose supported aspect ratios and quality settings. Preview, save, share, reuse, or delete creations from the local history. |
 | **Assistants and saved prompts** | Reuse assistants with a model, system prompt, and generation preferences. Add placeholders like `{{topic}}` to a saved prompt, then fill and preview it before inserting it into a draft or schedule. Schedules keep a copy of the filled text. |
 | **Web search** | Use native search on supported models or configure Tavily for cited search in saved chats. |
 | **Appearance and usage** | Adjust the theme, fonts, chat text size, and speech controls. Review usage by date and model, inspect request outcomes, and export filtered activity to CSV. |
 | **Estimated API spend** | See per-model token prices in the model picker and use **Lowest price** to compare them. In **Settings → Usage & request log → Spend**, view estimates by chat or schedule, set a daily budget alert, or override a model’s USD rates. ChatDeck fetches base prices from OpenRouter and [models.dev](https://models.dev/). |
 
-Scheduled prompts run on your Android device. Android can defer a run while the device is offline or background work is restricted. The **Run now** action uses the same scheduler.
+Scheduled prompts run on your Android device. Android can defer a run while the device is offline or background work is restricted. The **Run now** action uses the same scheduler. In **Settings → Automatic retries**, choose zero to three retries for temporary failures in chats and scheduled prompts. The default is three.
 
 ### Providers and image models
 
-ChatDeck includes native presets for **OpenAI**, **Anthropic**, and **Google Gemini**, plus catalogs such as **DeepSeek**, **OpenRouter**, **Grok**, **Qwen**, **Mistral**, **Groq**, **Poe**, and **AnonRouter**. **Settings → Providers** lists the available presets and lets you add custom HTTPS endpoints with configurable paths, headers, and request fields. Use **Enter model ID** for a model your catalog does not list.
+ChatDeck includes native presets for **OpenAI**, **Anthropic**, and **Google Gemini**, plus catalogs such as **DeepSeek**, **OpenRouter**, **Grok**, **Qwen**, **Mistral**, **Groq**, **Poe**, and **AnonRouter**. **Settings → Providers** lists the available presets and lets you add custom HTTPS endpoints with configurable paths, headers, and request fields. Open a custom provider’s editor to remove its credentials and configuration while keeping its chats. Use **Enter model ID** for a model your catalog does not list.
 
 The **Images** workspace supports **OpenAI Images**, **Gemini Interactions**, **OpenRouter Images**, and compatible custom Chat Completions models that return image data inline. Editing and aspect-ratio controls follow the selected model’s capabilities.
 
@@ -66,7 +66,7 @@ In **Settings → Models**, select a provider and a model to see its reported ca
 
 - **Regular chats.** Chats, drafts, attachments, and usage records stay in app-private storage. The selected model provider receives the content needed to answer, and the provider’s data policies apply to that request.
 - **Private chats.** ChatDeck keeps the conversation and draft in memory and uses temporary storage for attachments. Ending the session discards that state. Android blocks screen capture while the session is open. The provider still receives the content you send.
-- **ZIP backup.** **Settings → Back up & restore** saves chat transcripts, active compaction summaries, assistants, reply versions, bookmarks, folders, and saved attachments. Restore merges the archive into existing data and keeps the device copy when IDs conflict. The ZIP is readable without a passphrase. Image creations can be exported separately from **Settings → Back up & restore → Export generated images**. See the [backup format](BACKUP-FORMAT.md) for the exact contents and version support.
+- **ZIP backup.** **Settings → Back up & restore** saves chat transcripts, active compaction summaries, assistants, reply versions, bookmarks, folders, and saved attachments. Restore merges the archive into existing data, keeps the device copy when IDs conflict, and recovers missing attachment files that an existing message still references. The ZIP is readable without a passphrase. Image creations can be exported separately from **Settings → Back up & restore → Export generated images**. See the [backup format](BACKUP-FORMAT.md) for the exact contents and version support.
 
 ## Build and test
 

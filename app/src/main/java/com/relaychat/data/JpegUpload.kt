@@ -16,7 +16,24 @@ internal const val SMALL_JPEG_BYTES = 512 * 1024
 private const val MAX_UPLOAD_SIDE = 2560
 private const val MIN_UPLOAD_SIDE = 384
 
-internal fun List<ChatTurn>.canReduceJpegUpload(): Boolean {
+internal class PromptUpload(
+    private val provider: ProviderProfile,
+    original: List<ChatTurn>,
+    private val smallerPhotos: suspend () -> List<ChatTurn>
+) {
+    var turns = original
+        private set
+    private var reduced = false
+
+    suspend fun reduceRejectedPhotos(): Boolean {
+        if (reduced || provider != Provider.ANONROUTER || !turns.canReduceJpegUpload()) return false
+        turns = smallerPhotos()
+        reduced = true
+        return true
+    }
+}
+
+private fun List<ChatTurn>.canReduceJpegUpload(): Boolean {
     val photos = flatMap { it.attachments }.filter { it.mediaType == JPEG_MIME_TYPE }
     if (photos.isEmpty()) return false
     val limit = SMALL_JPEG_BYTES / photos.size

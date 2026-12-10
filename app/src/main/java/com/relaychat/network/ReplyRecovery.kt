@@ -30,7 +30,12 @@ internal fun RequestBody.singleAttempt(): RequestBody {
     }
 }
 
-internal fun Flow<ChatStreamEvent>.retryPrompt(onRetry: suspend (Int) -> Unit): Flow<ChatStreamEvent> = flow {
+internal fun Flow<ChatStreamEvent>.retryPrompt(
+    maxRetries: Int = MAX_PROMPT_RETRIES,
+    reduceRejectedPhotos: (suspend () -> Boolean)? = null,
+    onRetry: suspend (Int) -> Unit
+): Flow<ChatStreamEvent> = flow {
+    require(maxRetries in 0..MAX_PROMPT_RETRIES)
     var hasText = false
     var replayedPartial = false
     var sawTool = false
@@ -38,13 +43,15 @@ internal fun Flow<ChatStreamEvent>.retryPrompt(onRetry: suspend (Int) -> Unit): 
     var attemptUsage: ReplyUsage? = null
     this@retryPrompt.retryWhen { cause, attempt ->
         val failure = cause as? ChatFailure ?: return@retryWhen false
-        val minimumWait = failure.retryDelayMs ?: return@retryWhen false
-        if (attempt >= MAX_PROMPT_RETRIES || sawTool || replayedPartial) return@retryWhen false
+        if (attempt >= maxRetries || sawTool || replayedPartial) return@retryWhen false
+        val minimumWait = failure.retryDelayMs
+        if (minimumWait == null &&
+            (failure.statusCode != 413 || hasText || reduceRejectedPhotos?.invoke() != true)) return@retryWhen false
         if (hasText) replayedPartial = true
         attemptUsage?.let { previousUsage = previousUsage?.addAttempt(it) ?: it }
         attemptUsage = null
         onRetry(attempt.toInt() + 1)
-        delay(maxOf(minimumWait, SHORT_RETRY_DELAY_MS shl attempt.toInt()))
+        if (minimumWait != null) delay(maxOf(minimumWait, SHORT_RETRY_DELAY_MS shl attempt.toInt()))
         true
     }.collect { event ->
         if (event is ChatStreamEvent.TextDelta && event.text.isNotEmpty()) hasText = true

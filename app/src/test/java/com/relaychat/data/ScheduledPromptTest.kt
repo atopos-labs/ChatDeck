@@ -78,6 +78,18 @@ class ScheduledPromptTest {
         assertNull(prompt.nextAfterRun(manual = false, succeeded = false, started = due, finished = due + 1))
     }
 
+    @Test
+    fun failedManualRunKeepsRecurringOccurrenceThatBecameDueWhileRunning() {
+        val due = time("2026-03-07T09:30")
+        for (cadence in listOf(PromptCadence.DAILY, PromptCadence.WEEKLY)) {
+            val prompt = oneTimePrompt(due).copy(cadence = cadence)
+            val next = prompt.nextOccurrenceAfter(due)
+            assertEquals(due, prompt.nextAfterRun(true, false, due - 1, due + 1))
+            assertEquals(next, prompt.nextAfterRun(true, true, due - 1, due + 1))
+            assertEquals(next, prompt.nextAfterRun(true, false, due, due + 1))
+        }
+    }
+
     private fun oneTimePrompt(due: Long) = ScheduledPrompt(
         id = "once", title = "Reminder", prompt = "Prompt", providerId = "provider", modelId = "model",
         modelLabel = "Model", firstAt = due, zone = zone.id, cadence = PromptCadence.ONCE, nextAt = due, enabled = true

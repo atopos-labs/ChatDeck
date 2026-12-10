@@ -15,6 +15,10 @@ class ModelFavorites(context: Context) {
     fun catalogOnly(providerIdentity: String): Set<String> =
         read(providerIdentity).filter { it.catalogOnly }.mapTo(mutableSetOf()) { it.id }
 
+    internal fun remove(provider: CustomProvider) {
+        preferences.edit().remove(provider.name).apply()
+    }
+
     private fun read(providerIdentity: String): List<Favorite> {
         val raw = preferences.getString(providerIdentity, null) ?: return emptyList()
         return try {

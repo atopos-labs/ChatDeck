@@ -25,12 +25,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -62,8 +64,12 @@ import java.util.UUID
 
 // Editor drafts survive configuration changes in memory, including fields that may contain credentials.
 internal class ProviderEditorDrafts : ViewModel() {
+    private val keys = mutableMapOf<Provider, MutableState<String>>()
     private val providers = mutableMapOf<String?, CustomProviderDraft>()
     private val models = mutableMapOf<Pair<String, String>, ModelSettingsDraft>()
+
+    fun keyInput(provider: Provider) = keys.getOrPut(provider) { mutableStateOf("") }
+    fun clearKey(provider: Provider) { keys.remove(provider) }
 
     fun provider(existing: CustomProvider?) = providers.getOrPut(existing?.name) { CustomProviderDraft(existing) }
     fun clearProvider(existing: CustomProvider?) { providers.remove(existing?.name) }
@@ -134,6 +140,7 @@ internal fun CustomProviderDialog(viewModel: ChatViewModel, existing: CustomProv
     var lastScope by draft.lastScope
     val saving = viewModel.savingProviderSettings
     val canEdit = loaded && !saving
+    var confirmRemoval by rememberSaveable(id) { mutableStateOf(false) }
 
     LaunchedEffect(existing) {
         if (existing != null && !loaded) {
@@ -172,6 +179,23 @@ internal fun CustomProviderDialog(viewModel: ChatViewModel, existing: CustomProv
         viewModel.saveCustomProvider(profile, apiKey, headers, body, close) { error = it }
     }
     val leave = rememberSettingsExit(changed, saving, close, save, canSave = canEdit)
+    if (confirmRemoval && existing != null) {
+        AlertDialog(
+            onDismissRequest = { if (!saving) confirmRemoval = false },
+            title = { Text("Remove ${existing.label}?") },
+            text = { Text("This deletes the provider’s saved key, request options and model settings from this device. Your chat history stays available. Choose a new model in affected chats, assistants and scheduled prompts before using them again.") },
+            confirmButton = {
+                TextButton(enabled = !saving && !viewModel.busy, onClick = {
+                    viewModel.removeCustomProvider(existing, close) {
+                        error = it
+                        confirmRemoval = false
+                    }
+                }) { Text("Remove provider", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(enabled = !saving, onClick = { confirmRemoval = false }) { Text("Cancel") } }
+        )
+        return
+    }
     AlertDialog(
         onDismissRequest = leave,
         title = { Text(if (existing == null) "Add custom provider" else "Edit custom provider") },
@@ -218,6 +242,11 @@ internal fun CustomProviderDialog(viewModel: ChatViewModel, existing: CustomProv
                 }
                 key(profile, apiKey, headers, body) {
                     ConnectionTest(canEdit) { viewModel.providerSettings.testCustom(profile, apiKey, headers, body) }
+                }
+                if (existing != null) {
+                    TextButton(enabled = !saving && !viewModel.busy, onClick = { confirmRemoval = true }) {
+                        Text("Remove provider", color = MaterialTheme.colorScheme.error)
+                    }
                 }
                 error?.let { SettingsError(it) }
             }

@@ -16,6 +16,10 @@ internal class RecentModels(context: Context) {
         }.distinctBy { it.id }
     }.getOrDefault(emptyList())
 
+    fun remove(provider: CustomProvider) = synchronized(lock) {
+        preferences.edit().remove(provider.name).apply()
+    }
+
     fun record(model: ChatModel) = synchronized(lock) {
         val recent = (listOf(model) + load(model.provider).filterNot { it.id == model.id }).take(MAX_RECENT_MODELS)
         val entries = JSONArray()
