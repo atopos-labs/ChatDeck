@@ -374,7 +374,9 @@ private fun promptLimitRejection(limit: Int) =
     "This edit exceeds the editor’s $limit-character limit and was not applied."
 
 internal fun promptLengthHintText(length: Int, limit: Int, editLimit: Int, rejected: Boolean): String {
-    val count = "$length / $limit characters"
+    val exact = rejected || isNearDisplayLimit(length.toLong(), limit)
+    val count = if (exact) "$length / $limit characters"
+    else "${compactNumber(length)} / ${compactNumber(limit)} characters"
     return when {
         rejected -> "$count. ${promptLimitRejection(editLimit)}"
         length > limit -> "$count. Shorten this field to continue."

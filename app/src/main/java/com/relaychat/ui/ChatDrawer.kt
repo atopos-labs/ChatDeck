@@ -331,7 +331,7 @@ fun ChatDrawer(
                         TextButton(
                             onClick = { pendingBulkDelete = ArrayList(selectedChatIds) },
                             enabled = selectedChatIds.isNotEmpty() && !busy
-                        ) { Text("Delete (${selectedChatIds.size})", color = colors.error) }
+                        ) { Text("Delete (${compactNumber(selectedChatIds.size)})", color = colors.error) }
                     }
                 }
                 if (query.isNotEmpty() && !selectMode) {

@@ -87,7 +87,7 @@ internal fun ChatFindBar(
                 when {
                     query.isBlank() -> ""
                     matches.isEmpty() -> "No matches"
-                    else -> "Match ${matchIndex + 1} of ${matches.size}"
+                    else -> "Match ${matchIndex + 1} of ${compactNumber(matches.size)}"
                 },
                 modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.labelMedium,

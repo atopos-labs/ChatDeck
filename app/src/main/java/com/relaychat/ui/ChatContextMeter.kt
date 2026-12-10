@@ -55,11 +55,15 @@ internal fun ChatContextMeter(
 
     var showOptions by remember(chatId) { mutableStateOf(false) }
     val numbers = remember { NumberFormat.getIntegerInstance() }
-    val capacity = limit?.takeUnless { hasMedia }?.let { " / ${numbers.format(it)}" }.orEmpty()
+    val displayedLimit = limit?.takeUnless { hasMedia }
+    val showExact = displayedLimit?.let { isNearDisplayLimit(next.textTokens, it) } == true
+    val displayedTokens = if (showExact) numbers.format(next.textTokens) else compactNumber(next.textTokens)
+    val capacity = displayedLimit?.let { " / ${if (showExact) numbers.format(it) else compactNumber(it)}" }.orEmpty()
+    val abbreviated = includesText && !showExact && (next.textTokens >= 1_000 || (displayedLimit ?: 0) >= 1_000)
     Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 6.dp)) {
         if (includesText) {
             val unit = if (capacity.isEmpty() && next.textTokens == 1L) "token" else "tokens"
-            Text("Estimated text context ${numbers.format(next.textTokens)}$capacity $unit",
+            Text("Estimated text context $displayedTokens$capacity $unit",
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (hasMedia) {
@@ -77,7 +81,7 @@ internal fun ChatContextMeter(
             Text("Full context will be used for the next send", style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (compaction != null || canCompact || compacting || fullContextNextSend) {
+        if (compaction != null || canCompact || compacting || fullContextNextSend || abbreviated) {
             TextButton(onClick = { showOptions = true }, enabled = enabled && !compacting) {
                 Text(if (compacting) "Compacting chat…" else if (canCompact) "Compact chat" else "Chat context")
             }
@@ -92,8 +96,21 @@ internal fun ChatContextMeter(
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (compaction != null && includesText) {
-                        Text("Estimated text tokens before compaction ${numbers.format(before.textTokens)}")
-                        Text("Estimated text tokens after compaction ${numbers.format(after.textTokens)}")
+                        val beforeCompact = compactNumber(before.textTokens)
+                        val afterCompact = compactNumber(after.textTokens)
+                        val beforeExact = numbers.format(before.textTokens)
+                        val afterExact = numbers.format(after.textTokens)
+                        val different = beforeCompact != beforeExact || afterCompact != afterExact
+                        val visiblyDifferent = before.textTokens == after.textTokens || beforeCompact != afterCompact
+                        var exact by remember { mutableStateOf(false) }
+                        Text("Estimated text tokens before compaction ${if (exact || !visiblyDifferent) beforeExact else beforeCompact}")
+                        Text("Estimated text tokens after compaction ${if (exact || !visiblyDifferent) afterExact else afterCompact}")
+                        if (different && visiblyDifferent) {
+                            TextButton(onClick = { exact = !exact }) { Text(if (exact) "Shorten estimates" else "Show exact estimates") }
+                        }
+                    } else if (abbreviated) {
+                        val exactCapacity = displayedLimit?.let { " / ${numbers.format(it)}" }.orEmpty()
+                        Text("Estimated text context ${numbers.format(next.textTokens)}$exactCapacity tokens")
                     }
                     if (canCompact) {
                         Text("Your selected model summarizes older text using API tokens. The latest $COMPACTION_RECENT_TURNS user turns and replies stay verbatim. Older media is represented by filenames.")

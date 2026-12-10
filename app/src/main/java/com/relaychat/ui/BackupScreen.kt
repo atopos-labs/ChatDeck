@@ -493,6 +493,6 @@ private fun BackupErrorCard(message: String, onDismiss: () -> Unit) {
 }
 
 private fun count(value: Int, singular: String, plural: String): String =
-    "$value ${if (value == 1) singular else plural}"
+    "${compactNumber(value)} ${if (value == 1) singular else plural}"
 
 private fun backupFileName(): String = "chatdeck-backup-${LocalDate.now()}.zip"

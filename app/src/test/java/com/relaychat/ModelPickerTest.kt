@@ -107,8 +107,7 @@ class ModelPickerTest {
         val details = configured.catalogDetails()
 
         assertTrue(details.containsAll(listOf("Reasoning", "Tools", "Configured outputs text, image")))
-        assertTrue(details.any { it.endsWith("context tokens") })
-        assertTrue(details.any { it.endsWith("max output tokens") })
+        assertTrue(details.containsAll(listOf("32K context tokens", "512 max output tokens")))
         assertTrue(text.catalogDetails().isEmpty())
         assertTrue(configured.catalogDetails(reportedOnly = true).isEmpty())
     }

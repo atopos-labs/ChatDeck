@@ -91,9 +91,8 @@ internal fun ChatModel.modelSummaryBadges(includePickerCapabilities: Boolean = f
 }
 
 internal fun ChatModel.modelTokenSummary(): String = buildList {
-    val numbers = NumberFormat.getIntegerInstance()
-    catalogInfo?.contextTokens?.let { add("${numbers.format(it)} context") }
-    catalogInfo?.outputTokens?.let { add("${numbers.format(it)} max output") }
+    catalogInfo?.contextTokens?.let { add("${compactNumber(it)} context") }
+    catalogInfo?.outputTokens?.let { add("${compactNumber(it)} max output") }
 }.joinToString(" · ")
 
 @Composable

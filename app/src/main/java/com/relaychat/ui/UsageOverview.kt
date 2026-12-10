@@ -1,6 +1,5 @@
 package com.relaychat.ui
 
-import android.icu.text.CompactDecimalFormat
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -49,10 +48,8 @@ import com.relaychat.data.modelKey
 import com.relaychat.data.requestUsage
 import com.relaychat.data.summarizeUsage
 import com.relaychat.data.usageTimeline
-import java.text.NumberFormat
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.util.Locale
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.log10
@@ -80,12 +77,12 @@ internal fun UsageOverview(
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            UsageTotal("Requests", usageNumber(summary.usage.requests), "${usageNumber(summary.successful)} completed", Modifier.weight(1f))
-            UsageTotal("Reported tokens", if (summary.hasTokenCounts) usageNumber(summary.usage.reportedTokens) else "—",
+            UsageTotal("Requests", compactNumber(summary.usage.requests), "${compactNumber(summary.successful)} completed", Modifier.weight(1f))
+            UsageTotal("Reported tokens", if (summary.hasTokenCounts) compactNumber(summary.usage.reportedTokens) else "—",
                 if (summary.hasTokenCounts) "Input + output" else "Counts unavailable", Modifier.weight(1f))
         }
         if (summary.failed > 0 || summary.cancelled > 0) {
-            Text("${usageNumber(summary.failed)} failed · ${usageNumber(summary.cancelled)} cancelled",
+            Text("${compactNumber(summary.failed)} failed · ${compactNumber(summary.cancelled)} cancelled",
                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         }
         UsagePanel {
@@ -113,7 +110,7 @@ internal fun UsageOverview(
                 }
             }
             if (metric == UsageMetric.TOKENS && summary.incomplete > 0 && summary.hasTokenCounts) {
-                Text("${usageNumber(summary.incomplete)} of ${usageNumber(summary.usage.requests)} requests had missing token counts.",
+                Text("${compactNumber(summary.incomplete)} of ${compactNumber(summary.usage.requests)} requests had missing token counts.",
                     style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
         }
@@ -122,7 +119,6 @@ internal fun UsageOverview(
         }
     }
 }
-
 @Composable
 private fun UsageTotal(label: String, value: String, detail: String, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
@@ -153,8 +149,8 @@ private fun UsageTimelineChart(buckets: List<UsageBucket>, window: UsageWindow, 
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             Column(Modifier.height(chartHeight), verticalArrangement = Arrangement.SpaceBetween, horizontalAlignment = Alignment.End) {
-                Text(compactUsageNumber(yMax.roundToLong()), style = axisLabel, color = colors.onSurfaceVariant)
-                Text(compactUsageNumber((yMax / 2).roundToLong()), style = axisLabel, color = colors.onSurfaceVariant)
+                Text(compactNumber(yMax.roundToLong()), style = axisLabel, color = colors.onSurfaceVariant)
+                Text(compactNumber((yMax / 2).roundToLong()), style = axisLabel, color = colors.onSurfaceVariant)
                 Text("0", style = axisLabel, color = colors.onSurfaceVariant)
             }
             Canvas(Modifier.weight(1f).height(chartHeight)
@@ -224,11 +220,11 @@ private fun UsageBucket.detail(metric: UsageMetric): String {
     if (usage.requests == 0) return "No requests"
     return when (metric) {
         UsageMetric.TOKENS -> {
-            val input = if (usage.unknownInput == usage.requests) "—" else usageNumber(usage.inputTokens)
-            val output = if (usage.unknownOutput == usage.requests) "—" else usageNumber(usage.outputTokens)
+            val input = if (usage.unknownInput == usage.requests) "—" else compactNumber(usage.inputTokens)
+            val output = if (usage.unknownOutput == usage.requests) "—" else compactNumber(usage.outputTokens)
             "Input $input · Output $output" + if (summary.incomplete > 0) " · Partial counts" else ""
         }
-        UsageMetric.REQUESTS -> "${usageNumber(summary.successful)} completed · ${usageNumber(summary.failed)} failed · ${usageNumber(summary.cancelled)} cancelled"
+        UsageMetric.REQUESTS -> "${compactNumber(summary.successful)} completed · ${compactNumber(summary.failed)} failed · ${compactNumber(summary.cancelled)} cancelled"
     }
 }
 
@@ -258,7 +254,7 @@ private fun UsageByModel(
                 .padding(vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(usageNumber(value), style = MaterialTheme.typography.labelMedium)
+                    Text(compactNumber(value), style = MaterialTheme.typography.labelMedium)
                 }
                 Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)).background(colors.surfaceVariant)) {
                     Box(Modifier.fillMaxWidth((value / peak).toFloat()).fillMaxHeight().background(tint))
@@ -267,8 +263,3 @@ private fun UsageByModel(
         }
     }
 }
-
-internal fun usageNumber(number: Number): String = NumberFormat.getIntegerInstance().format(number)
-
-private fun compactUsageNumber(number: Long): String =
-    CompactDecimalFormat.getInstance(Locale.getDefault(), CompactDecimalFormat.CompactStyle.SHORT).format(number)

@@ -135,7 +135,7 @@ internal fun ReplyDetails(id: String, metadata: ReplyMetadata, status: MessageSt
         if (linkError) Text("No browser is available to open this link.", color = MaterialTheme.colorScheme.error)
     }
     if (metrics.isNotEmpty() && status != MessageStatus.STREAMING) {
-        val tokens = metadata.usage?.totalTokens?.let { "${number(it)} tokens" }
+        val tokens = metadata.usage?.totalTokens?.let { "${compactNumber(it)} tokens" }
         val summary = listOfNotNull("Stats", tokens, metadata.elapsedMillis?.let(::duration)).joinToString(" · ")
         Column {
             Row(

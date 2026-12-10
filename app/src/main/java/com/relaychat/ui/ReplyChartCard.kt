@@ -135,10 +135,17 @@ private fun ReplyPlot(chart: ReplyChart, selected: Int, progress: Animatable<Flo
     val labelStyle = MaterialTheme.typography.labelSmall.copy(color = colors.onSurfaceVariant)
     val bars = chart.type == ReplyChartType.BAR
     val scale = remember(chart) { ChartScale(chart) }
-    val ticks = remember(scale, labelStyle, measurer) {
-        scale.ticks.map { (value, fraction) ->
-            val label = value.toPlainString().takeIf { it.length <= 8 } ?: value.round(MathContext(4)).toString()
-            fraction to measurer.measure(label, labelStyle)
+    val maxAxisLabelWidth = with(density) { 92.dp.roundToPx() }
+    val ticks = remember(scale, labelStyle, measurer, maxAxisLabelWidth) {
+        val labels = scale.ticks.map { (value, _) ->
+            if (value.abs() >= BigDecimal.valueOf(1_000)) compactNumber(value)
+            else value.toPlainString().takeIf { it.length <= 8 } ?: value.round(MathContext(4)).toString()
+        }
+        val occurrences = labels.groupingBy { it }.eachCount()
+        scale.ticks.mapIndexed { index, (value, fraction) ->
+            val label = labels[index].takeIf { occurrences[it] == 1 } ?: value.toPlainString()
+            fraction to measurer.measure(label, labelStyle, overflow = TextOverflow.Ellipsis, maxLines = 1,
+                constraints = Constraints(maxWidth = maxAxisLabelWidth))
         }
     }
     val inset = with(density) { 8.dp.toPx() }

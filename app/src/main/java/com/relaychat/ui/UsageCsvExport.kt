@@ -54,7 +54,7 @@ internal class UsageCsvExport : ViewModel() {
                     stream.bufferedWriter().use { writeUsageCsv(selection.entries, selection.zone, it) }
                 }
                 val count = selection.entries.size
-                message = "Exported ${usageNumber(count)} ${if (count == 1) "request" else "requests"} to CSV."
+                message = "Exported ${compactNumber(count)} ${if (count == 1) "request" else "requests"} to CSV."
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

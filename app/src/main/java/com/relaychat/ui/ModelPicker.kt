@@ -88,7 +88,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
-import java.text.NumberFormat
 
 private val favoriteEditsSaver = mapSaver<Map<String, List<String>>>(
     save = { edits -> edits.mapValues { ArrayList(it.value) } },
@@ -979,10 +978,9 @@ internal fun ChatModel.catalogDetails(reportedOnly: Boolean = false): List<Strin
     } else if (configured != null && configured.outputModalities.any { it != ModelModality.TEXT }) {
         add("Configured outputs ${configured.outputModalities.joinToString { it.name.lowercase() }}")
     }
-    val numbers = NumberFormat.getIntegerInstance()
-    (catalogInfo?.contextTokens ?: configured?.contextTokens)?.let { add("${numbers.format(it)} context tokens") }
-    catalogInfo?.inputTokens?.let { add("${numbers.format(it)} max input tokens") }
-    (catalogInfo?.outputTokens ?: configured?.maxOutputTokens)?.let { add("${numbers.format(it)} max output tokens") }
+    (catalogInfo?.contextTokens ?: configured?.contextTokens)?.let { add("${compactNumber(it)} context tokens") }
+    catalogInfo?.inputTokens?.let { add("${compactNumber(it)} max input tokens") }
+    (catalogInfo?.outputTokens ?: configured?.maxOutputTokens)?.let { add("${compactNumber(it)} max output tokens") }
 }
 
 internal fun modelHeaderLabel(name: String, fits: (String) -> Boolean): String {

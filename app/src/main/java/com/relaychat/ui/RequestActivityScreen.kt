@@ -78,6 +78,7 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import java.text.NumberFormat
 import java.util.Locale
 
 private enum class UsageRange(val label: String) {
@@ -199,7 +200,7 @@ fun RequestActivityScreen(
                             ActionLabel(GlyphShape.FILTER, if (activeFilters.isEmpty()) "Filters" else "Filters (${activeFilters.size})")
                         }
                     }
-                    Text("${window.dateLabel()} · ${usageNumber(filtered.size)} ${if (filtered.size == 1) "request" else "requests"}",
+                    Text("${window.dateLabel()} · ${compactNumber(filtered.size)} ${if (filtered.size == 1) "request" else "requests"}",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (filtersOpen) {
                         UsageFilter(selectedModelLabel ?: "All models", listOf(null) + models,
@@ -277,7 +278,8 @@ fun RequestActivityScreen(
                 }
             }
             item("retention") {
-                Text("This device keeps up to ${usageNumber(RequestActivityStore.MAX_ENTRIES)} recent requests.",
+                val limit = NumberFormat.getIntegerInstance().format(RequestActivityStore.MAX_ENTRIES)
+                Text("This device keeps up to $limit recent requests.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -369,8 +371,8 @@ private fun RequestLogRow(
         if (entry.status == RequestStatus.ERROR) {
             Text((entry.failure ?: RequestFailure.OTHER).label, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         }
-        val input = entry.inputTokens?.let(::usageNumber) ?: "unavailable"
-        val output = entry.outputTokens?.let(::usageNumber) ?: "unavailable"
+        val input = entry.inputTokens?.let(::compactNumber) ?: "unavailable"
+        val output = entry.outputTokens?.let(::compactNumber) ?: "unavailable"
         val elapsed = if (entry.elapsedMs < 1000) "${entry.elapsedMs} ms"
         else String.format(Locale.getDefault(), "%.1f s", entry.elapsedMs / 1000.0)
         Text("Input $input · Output $output · $elapsed", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)

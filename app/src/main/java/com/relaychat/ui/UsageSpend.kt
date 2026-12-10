@@ -166,7 +166,7 @@ internal fun LazyListScope.spendBreakdown(
             }
             val unlinked = byId[null].orEmpty().size
             if (unlinked > 0) {
-                Text("${usageNumber(unlinked)} without a saved ${group.singular.lowercase()} link",
+                Text("${compactNumber(unlinked)} without a saved ${group.singular.lowercase()} link",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -185,8 +185,8 @@ internal fun LazyListScope.spendBreakdown(
 @Composable
 private fun SpendCoverage(estimate: SpendEstimate) {
     val missing = buildList {
-        if (estimate.missingRates > 0) add("${usageNumber(estimate.missingRates)} without rates")
-        if (estimate.missingTokens > 0) add("${usageNumber(estimate.missingTokens)} without full token counts")
+        if (estimate.missingRates > 0) add("${compactNumber(estimate.missingRates)} without rates")
+        if (estimate.missingTokens > 0) add("${compactNumber(estimate.missingTokens)} without full token counts")
     }
     if (missing.isNotEmpty()) {
         Text(missing.joinToString(" · "), style = MaterialTheme.typography.bodySmall,

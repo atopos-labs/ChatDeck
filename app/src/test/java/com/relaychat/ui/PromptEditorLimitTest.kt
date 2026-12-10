@@ -24,6 +24,8 @@ class PromptEditorLimitTest {
 
     @Test
     fun countExplainsTheLimitAndClearsTheErrorAfterShortening() {
+        assertEquals("12K / 32K characters", promptLengthHintText(12_000, 32_000, 64_000, rejected = false))
+        assertEquals("31000 / 32000 characters", promptLengthHintText(31_000, 32_000, 64_000, rejected = false))
         assertEquals(
             "32001 / 32000 characters. Shorten this field to continue.",
             promptLengthHintText(32_001, 32_000, 64_000, rejected = false)

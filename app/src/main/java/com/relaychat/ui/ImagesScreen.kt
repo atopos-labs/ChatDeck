@@ -249,7 +249,7 @@ internal fun ImagesScreen(
                     }
                     if (selectionMode) TextButton(enabled = !deleting && selected.any { id -> history.any { it.id == id } },
                         onClick = { deleteIds = ArrayList(selected) }) {
-                        Text("Delete (${selected.size})")
+                        Text("Delete (${compactNumber(selected.size)})")
                     }
                 }
                 LazyVerticalGrid(columns = GridCells.Adaptive(136.dp), state = historyScroll,
