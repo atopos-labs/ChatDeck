@@ -1568,6 +1568,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         }
     }
 
+    internal fun clearSettledReply(reply: LiveReply) {
+        if (!busy && liveReply === reply) liveReply = null
+    }
+
     private fun startReply(
         session: PrivateChatSession? = null,
         beforePrepare: suspend (ChatDatabase) -> Unit = {},
@@ -1576,6 +1580,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         prepare: suspend (ChatDao) -> PendingReply
     ) {
         busy = true
+        liveReply = null
         val previousId = selectedId.value
         val context = getApplication<Application>()
         val targetDatabase = session?.database ?: database
@@ -1609,7 +1614,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 if (notifying) ReplyNotificationProgress.stop(context)
                 canStop = false
                 busy = false
-                liveReply = null
+                // The UI releases the last frame after it observes the persisted reply.
                 promptEditPreview = null
                 activeReplyChatId = null
                 activeReplyModel = null
@@ -1630,6 +1635,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         val model = reply.settings.model
         val originalPrompt = reply.replacedPrompt
         fun metadata(now: Long) = progress.metadata(now).copy(providerLabel = model.provider.label, modelLabel = model.label)
+        liveReply = LiveReply(reply.message.id, reply.message.text, metadata(savedAt))
         try {
             val connection = providerSettings.connection(model.provider)
             val store = session?.attachmentStore ?: attachmentStore

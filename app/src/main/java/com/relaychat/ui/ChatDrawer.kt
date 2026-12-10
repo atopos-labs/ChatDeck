@@ -423,7 +423,7 @@ fun ChatDrawer(
             Surface(
                 Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 8.dp),
                 shape = MaterialTheme.shapes.large, color = colors.surfaceContainer,
-                border = BorderStroke(1.dp, colors.outlineVariant)
+                border = BorderStroke(1.dp, colors.outlineVariant), shadowElevation = 3.dp
             ) {
                 Column(Modifier.padding(4.dp)) {
                     Row(Modifier.fillMaxWidth()) {

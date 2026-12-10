@@ -32,18 +32,15 @@ internal fun StorageStartupScreen(failed: Boolean, onRetry: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Glyph(GlyphShape.DECK, MaterialTheme.colorScheme.primary, 36.dp)
-                Text(
-                    if (failed) "Couldn’t open chat storage" else "Opening ChatDeck",
-                    style = MaterialTheme.typography.titleLarge
-                )
                 if (failed) {
+                    Text("Couldn’t open chat storage", style = MaterialTheme.typography.titleLarge)
                     Text(
                         "Check that your device has free storage, then try again.",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Button(onClick = onRetry) { ActionLabel(GlyphShape.RETRY, "Try again") }
                 } else {
-                    ReplyDots("Opening chat storage")
+                    LoadingStatus("Opening ChatDeck")
                 }
             }
         }

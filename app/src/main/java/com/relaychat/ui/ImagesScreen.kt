@@ -191,9 +191,9 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
         }
         val tabMotion = Modifier.enterOnChange(inHistory)
         if (inHistory) {
-            if (deleting) ReplyDots("Deleting images")
+            if (deleting) LoadingStatus("Deleting images")
             if (loadedHistory == null) {
-                ReplyDots("Loading images")
+                LoadingStatus("Loading images")
             } else if (history.isEmpty()) {
                 Column(tabMotion.padding(16.dp)) {
                     Text("No images yet", style = MaterialTheme.typography.titleMedium)
@@ -240,7 +240,7 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
                         Text("Choose an image model")
                     }
                 } else if (target == null) {
-                    if (studio.loadingCatalog) ReplyDots("Finding image models")
+                    if (studio.loadingCatalog) LoadingStatus("Finding image models")
                     else {
                         Text("Connect OpenAI, Gemini, OpenRouter, or a compatible image model to create images.")
                         Button(onClick = onProviders) { ActionLabel(GlyphShape.KEY, "Open providers") }
@@ -286,7 +286,7 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
                 }
                 studio.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 if (studio.running) {
-                    ReplyDots("Creating image")
+                    LoadingStatus("Creating image")
                     TextButton(onClick = studio::cancel) { Text("Cancel generation") }
                 } else Button(enabled = target != null && prompt.isNotBlank() && (references.isEmpty() || target.edits), onClick = {
                     val chosen = target ?: return@Button

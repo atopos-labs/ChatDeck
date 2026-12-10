@@ -69,6 +69,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.relaychat.AppearanceMode
 import com.relaychat.ChatViewModel
 import com.relaychat.data.GenerationPreferences
+import com.relaychat.data.MessageStatus
 import com.relaychat.data.ModelModality
 import com.relaychat.data.Role
 import com.relaychat.data.branchMessages
@@ -97,6 +98,12 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
     else key(privateSession.id) { privateSession.transcript.collectAsStateWithLifecycle().value }
     val editPreview = viewModel.promptEditPreview?.takeIf { it.chatId == storedTranscript?.chatId }
     val transcript = editPreview?.copy(alternatives = storedTranscript?.alternatives.orEmpty()) ?: storedTranscript
+    val liveReply = viewModel.liveReply
+    if (!viewModel.busy && liveReply != null &&
+        storedTranscript?.messages?.none { it.id == liveReply.messageId && it.status == MessageStatus.STREAMING } == true
+    ) {
+        LaunchedEffect(liveReply) { viewModel.clearSettledReply(liveReply) }
+    }
     val attachments = privateSession?.draftAttachments ?: viewModel.draftAttachments
     val savedCompaction = transcript?.compaction
     val summarizedPrefix = remember(transcript?.messages, savedCompaction) {
@@ -382,7 +389,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                     alternatives = transcript?.alternatives.orEmpty(),
                     searchTargetMessageId = searchTargetMessageId,
                     searchJump = searchJump,
-                    liveReply = viewModel.liveReply,
+                    liveReply = liveReply,
                     draft = privateSession?.draft ?: viewModel.draft,
                     attachments = attachments,
                     historyAttachments = historyAttachments,

@@ -19,14 +19,9 @@ import android.text.format.Formatter
 import android.util.TypedValue
 import android.widget.TextView
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -52,6 +47,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -84,10 +80,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -281,7 +277,7 @@ internal fun ChatScreen(
         Box(Modifier.weight(1f).fillMaxWidth().enterOnChange(messageChatId).background(assistantThreadColor(assistantBackground))) {
             when {
                 loadingChat -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    ReplyDots("Loading chat")
+                    LoadingStatus("Loading chat")
                 }
                 messages.isEmpty() -> Welcome(
                     model = model,
@@ -689,7 +685,7 @@ private fun Composer(
                         )
                     }
                 }
-                if (importingAttachment) ReplyDots("Reading attachments")
+                if (importingAttachment) LoadingStatus("Reading attachments")
             }
         }
         if (attachmentWarning != null && setupAction == null) {
@@ -706,7 +702,7 @@ private fun Composer(
             shape = MaterialTheme.shapes.large,
             color = colors.surfaceContainerLowest,
             border = BorderStroke(1.dp, composerBorder),
-            shadowElevation = 1.dp
+            shadowElevation = 6.dp
         ) {
             Column(Modifier.padding(horizontal = 6.dp, vertical = 3.dp)) {
                 BasicTextField(
@@ -859,6 +855,8 @@ private fun ConversationThread(
     var follow by rememberSaveable(chatId) { mutableStateOf(targetIndex < 0 && !appearance.keepPromptVisible) }
     var holdPrompt by remember(chatId) { mutableStateOf(false) }
     var previousLastMessageId by remember(chatId) { mutableStateOf(lastMessageId) }
+    var lastMessageHeight by remember(lastMessageId) { mutableIntStateOf(0) }
+    var viewportHeight by remember(chatId) { mutableIntStateOf(0) }
 
     LaunchedEffect(searchJump, localJump, targetIndex) {
         if (targetIndex >= 0) {
@@ -883,19 +881,22 @@ private fun ConversationThread(
             holdPrompt = !finding && appearance.keepPromptVisible && messages.last().role == MessageRole.ASSISTANT
         }
     }
-    LaunchedEffect(lastMessageId, liveReply?.text?.length, follow, holdPrompt, messages.last().status, finding) {
-        if (finding) return@LaunchedEffect
-        if (follow && !dragged) list.scrollToItem(messages.size)
-        else if (holdPrompt && !dragged) {
+    // Follow changes in measured height so each incoming token does not reset the list position.
+    LaunchedEffect(lastMessageId, lastMessageHeight, viewportHeight, follow, holdPrompt, messages.last().status, finding) {
+        if (finding || dragged) return@LaunchedEffect
+        if (follow && list.canScrollForward) list.scrollToItem(messages.size)
+        else if (holdPrompt) {
             val promptIndex = messages.indexOfLast { it.role == MessageRole.USER }
-            if (promptIndex >= 0) list.scrollToItem(promptIndex)
+            if (promptIndex >= 0 && (list.firstVisibleItemIndex != promptIndex || list.firstVisibleItemScrollOffset != 0)) {
+                list.scrollToItem(promptIndex)
+            }
             if (messages.last().status != MessageStatus.STREAMING) holdPrompt = false
         }
     }
 
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
-            Modifier.fillMaxSize(),
+            Modifier.fillMaxSize().onSizeChanged { viewportHeight = it.height },
             state = list,
             contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -905,7 +906,13 @@ private fun ConversationThread(
                 val highlight = if (message.id == searchTargetMessageId) {
                     Modifier.border(1.dp, outline, RoundedCornerShape(13.dp)).padding(8.dp)
                 } else Modifier
-                Box(Modifier.animateItem(fadeInSpec = tween(CONTENT_MOTION_MS), placementSpec = null, fadeOutSpec = null).then(highlight)) {
+                val motion = if (message.role == MessageRole.USER) {
+                    Modifier.animateItem(fadeInSpec = tween(CONTENT_MOTION_MS), placementSpec = null, fadeOutSpec = null)
+                } else Modifier
+                val measured = if (index == messages.lastIndex) {
+                    Modifier.onSizeChanged { lastMessageHeight = it.height }
+                } else Modifier
+                Box(motion.then(measured).then(highlight)) {
                     Column {
                         MessageItem(
                             message, live, !busy, index == messages.lastIndex,
@@ -995,7 +1002,8 @@ private fun MessageItem(
             }
             Surface(
                 color = colors.primaryContainer,
-                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp)
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp),
+                shadowElevation = 2.dp
             ) {
                 Column {
                     if (text.isNotEmpty()) SelectionContainer {
@@ -1031,7 +1039,15 @@ private fun MessageItem(
         ReplyReasoning(message.id, metadata.reasoning, messageStyle)
         if (answer.isNotEmpty()) MarkdownWithCodeBlocks(answer, appearance.textSizeSp) { Markdown(it, appearance) }
         when (message.status) {
-            MessageStatus.STREAMING -> ReplyDots(if (live?.retrying == true) "Retrying request" else "Waiting for reply")
+            MessageStatus.STREAMING -> {
+                if (text.isBlank()) {
+                    LoadingStatus(when {
+                        live?.retrying == true -> "Retrying request"
+                        !metadata.reasoning.isNullOrBlank() -> "Thinking…"
+                        else -> "Waiting for reply"
+                    })
+                }
+            }
             MessageStatus.STOPPED -> Text(
                 "Reply stopped", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant
             )
@@ -1158,19 +1174,14 @@ private fun Markdown(text: String, appearance: ChatAppearance) {
 }
 
 @Composable
-internal fun ReplyDots(label: String) {
-    val color = MaterialTheme.colorScheme.primary
-    val pulse = if (motionEnabled()) rememberInfiniteTransition(label = "Reply activity").animateFloat(
-        initialValue = 0.35f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(550), RepeatMode.Reverse), label = "Pulse"
-    ) else null
-    Canvas(Modifier.size(30.dp, 17.dp).semantics { contentDescription = label }) {
-        for (index in 0..2) {
-            drawCircle(
-                color.copy(alpha = ((pulse?.value ?: 1f) - (index * 0.14f)).coerceAtLeast(0.18f)),
-                radius = 2.dp.toPx(),
-                center = Offset((4 + index * 9).dp.toPx(), size.height / 2)
-            )
-        }
+internal fun LoadingStatus(label: String) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(Modifier.size(6.dp).background(colors.primary, CircleShape))
+        Text(label, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
     }
 }
