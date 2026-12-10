@@ -1,4 +1,4 @@
-# ChatDeck backup format (version 7)
+# ChatDeck backup format (version 8)
 
 ChatDeck backups are ZIP files. The archive contains `backup.json` plus one
 `attachments/<attachmentId>` entry for every distinct attachment file. The content is logical chat data,
@@ -11,14 +11,15 @@ settings are user data, not provider credentials.
 ```json
 {
   "format": "chatdeck.backup",
-  "formatVersion": 7,
+  "formatVersion": 8,
   "exportedAt": 1730000000000,
   "counts": {
-    "conversations": 2,
-    "messages": 3,
+    "conversations": 1,
+    "messages": 1,
     "attachments": 1,
     "replyAlternatives": 1,
     "assistants": 1,
+    "savedPrompts": 1,
     "folders": 1,
     "folderAssignments": 1
   },
@@ -62,6 +63,9 @@ settings are user data, not provider credentials.
         "status": "COMPLETE",
         "createdAt": 1729000000050
       }
+    ],
+    "savedPrompts": [
+      { "id": "prompt-1", "title": "Packing list", "text": "What should I pack for {{destination}}?" }
     ],
     "assistants": [
       {
@@ -122,7 +126,7 @@ whether the conversation selected its own model instead of inheriting the assist
 blobs are bounded JSON and are validated before anything is written.
 
 Version 2 added timestamps, custom-provider references, chat folders, and attachment descriptors.
-Version 1 contains only `backup.json` with chats and messages. Versions 1 through 6 are still readable.
+Version 1 contains only `backup.json` with chats and messages. Versions 1 through 7 are still readable.
 Version 4 adds the optional `bookmarkedAt` timestamp. Restored messages from earlier formats are unbookmarked. Fields that
 an older version could not store become `null`, empty, or `0`, and an older chat is considered
 unchanged when the only differences are fields that version could not store. In particular, reply
@@ -145,6 +149,11 @@ that order). Each value is UTF-8 with a four-byte big-endian length prefix. All 
 attachment bytes are still included.
 Version 6 and earlier have no saved compaction to restore or compare.
 
+Version 8 adds the required `data.savedPrompts` array and corresponding `counts.savedPrompts`.
+Each record stores the prompt ID, title and verbatim text, including template placeholders and
+whitespace. A backup can contain just saved prompts. Earlier archives contain no saved prompts.
+Schedules and their filled-in prompt copies stay on the device.
+
 ## Restore policy
 
 - The whole document and every referenced attachment entry are validated before anything is
@@ -156,6 +165,8 @@ Version 6 and earlier have no saved compaction to restore or compare.
 - Assistants are inserted before chats; chats before messages; messages before reply alternatives;
   attachments are written for inserted messages. Restore can also recover a missing attachment
   file when an existing message in the same chat still references its exact descriptor.
+- Saved prompts are matched by ID. Restore adds missing prompts, skips exact matches and keeps
+  local edits when the title or text differs. The preview reports each count before restore.
 - An assistant, chat, or message ID that already exists is never overwritten.
   - An existing assistant profile keeps the device copy; a missing profile is inserted.
   - A chat counts as already present when its conversation and message data match the fields supported by the backup version. This includes bookmark timestamps from version 4 onward.
@@ -177,7 +188,8 @@ Version 6 and earlier have no saved compaction to restore or compare.
 - ZIP file: 64 MiB; JSON entry: 32 MiB; total uncompressed entries: 256 MiB.
 - Entry count: 50,001 including `backup.json`; attachment descriptors: 50,000.
 - 10,000 chats, 200,000 messages, 500,000 reply alternatives, 10,000 assistants, and 10,000
-  folders.
+  folders. Up to 10,000 saved prompts, each with a nonblank title of up to 80 characters and
+  nonblank text of up to 32,000 characters.
 - Attachment: 12 MiB each and at most 4 per message. Attachment names: 160 characters. Media
   types: 128 characters.
 - IDs: 128 characters. Titles: 200. Folder names: 4,000. Assistant names: 80. Assistant avatars:

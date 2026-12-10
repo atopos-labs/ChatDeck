@@ -7,6 +7,7 @@ import com.relaychat.data.Conversation
 import com.relaychat.data.Message
 import com.relaychat.data.MessageStatus
 import com.relaychat.data.Provider
+import com.relaychat.data.SavedPrompt
 import com.relaychat.data.Role
 import com.relaychat.data.decodeAttachments
 import org.junit.Assert.assertEquals
@@ -14,6 +15,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BackupMergeTest {
+    @Test
+    fun promptOnlyRestoreMatchesByIdPreservesLocalEditsAndIsRepeatable() {
+        val new = SavedPrompt("new", "Draft", "Hello {{name}}")
+        val identical = new.copy(id = "existing")
+        val conflict = SavedPrompt("edited", "Draft", "Backup version")
+        val local = listOf(identical, conflict.copy(text = "Local version"))
+        val backup = BackupSnapshot(emptyList(), emptyList(), savedPrompts = listOf(new, identical, conflict))
+
+        val first = planMerge(backup, emptyList(), emptyList(), existingSavedPrompts = local)
+        assertEquals(listOf(new), first.savedPrompts)
+        assertEquals(1, first.savedPromptsUnchanged)
+        assertEquals(1, first.savedPromptsConflicted)
+
+        val repeat = planMerge(backup, emptyList(), emptyList(), existingSavedPrompts = local + first.savedPrompts)
+        assertTrue(repeat.savedPrompts.isEmpty())
+        assertEquals(2, repeat.savedPromptsUnchanged)
+        assertEquals(1, repeat.savedPromptsConflicted)
+    }
+
     private val backupChat = BackupConversation(
         id = "chat-1",
         title = "Backup title",

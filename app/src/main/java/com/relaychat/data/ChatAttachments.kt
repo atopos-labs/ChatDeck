@@ -126,6 +126,29 @@ internal class AttachmentStore(
         }
     }
 
+    fun createDraftText(text: String): ChatAttachment {
+        if (text.length > TEXT_LIMIT || text.isBlank() || '\u0000' in text) {
+            throw IOException("The draft cannot be saved as a readable text file.")
+        }
+        // Report unpaired surrogates instead of silently replacing part of the draft.
+        val bytes = try {
+            text.encodeToByteArray(throwOnInvalidSequence = true)
+        } catch (_: java.nio.charset.CharacterCodingException) {
+            throw IOException("The draft contains invalid Unicode text.")
+        }
+        if (!root.isDirectory && !root.mkdirs() && !root.isDirectory) throw IOException("Could not open attachment storage.")
+        val id = UUID.randomUUID().toString()
+        val destination = file(id)
+        val attachment = ChatAttachment(id, "Draft.txt", "text/plain", bytes.size.toLong())
+        try {
+            destination.writeBytes(bytes)
+            return attachment
+        } catch (failure: Exception) {
+            destination.delete()
+            throw failure
+        }
+    }
+
     fun remove(attachment: ChatAttachment) {
         file(attachment.id).delete()
     }
@@ -214,6 +237,7 @@ internal class AttachmentStore(
         const val MAX_FILES = 4
         const val MIB = 1024L * 1024L
         const val MAX_INLINE_BYTES = 12 * MIB
+        const val DRAFT_TEXT_OFFER_LENGTH = 2_000
         const val TEXT_LIMIT = 100_000
         private const val FILE_LIMIT = 8 * MIB
         private const val MEDIA_LIMIT = 12 * MIB

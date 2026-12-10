@@ -6,10 +6,23 @@ import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 
 internal data class UsageWindow(val start: LocalDate, val end: LocalDate) {
-    fun filter(entries: List<RequestActivity>, zone: ZoneId): List<RequestActivity> {
+    fun filter(
+        entries: List<RequestActivity>,
+        zone: ZoneId,
+        model: String? = null,
+        source: RequestSource? = null,
+        status: RequestStatus? = null,
+        failure: RequestFailure? = null
+    ): List<RequestActivity> {
         val from = start.atStartOfDay(zone).toInstant().toEpochMilli()
         val until = end.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
-        return entries.filter { it.timestampMs >= from && it.timestampMs < until }
+        return entries.filter { entry ->
+            entry.timestampMs >= from && entry.timestampMs < until &&
+                (model == null || model == entry.modelKey) &&
+                (source == null || source == entry.source) &&
+                (status == null || status == entry.status) &&
+                (failure == null || (entry.status == RequestStatus.ERROR && (entry.failure ?: RequestFailure.OTHER) == failure))
+        }
     }
 }
 

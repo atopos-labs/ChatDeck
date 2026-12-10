@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -133,6 +134,17 @@ private val appearancePreference = stringPreferencesKey("appearance")
 private val newDraftSettingsPreference = stringPreferencesKey("new_draft_settings")
 private const val draftPreferencePrefix = "chat_draft:"
 private const val attachmentPreferencePrefix = "attachment_draft:"
+
+internal fun MutablePreferences.moveTextToDraftAttachment(
+    textName: String, filesName: String, original: String, files: List<ChatAttachment>, attachment: ChatAttachment
+): Boolean {
+    val textKey = stringPreferencesKey(textName)
+    val filesKey = stringPreferencesKey(filesName)
+    if (this[textKey].orEmpty() != original || decodeAttachments(this[filesKey] ?: "[]") != files) return false
+    this[filesKey] = encodeAttachments(files + attachment)
+    remove(textKey)
+    return true
+}
 
 enum class AppearanceMode { LIGHT, DARK, SYSTEM }
 data class Transcript(
@@ -427,7 +439,12 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         val session = privateChat
         if (!ready || privateId != session?.id) return
         if (value.length > MAX_PROMPT_CHARS) {
-            notice = PROMPT_LENGTH_ERROR
+            notice = when {
+                value.length > AttachmentStore.TEXT_LIMIT -> "Split the text into parts of up to 100,000 characters and attach each part separately."
+                (session?.draftAttachments ?: draftAttachments).size >= AttachmentStore.MAX_FILES ->
+                    "Remove an attachment, then paste again to attach the full text."
+                else -> "Paste again when the composer is ready to attach the full text."
+            }
             return
         }
         if (session == null) saveDraft(selectedId.value, value)
@@ -510,6 +527,63 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         val session = privateChat
         if (uris.isEmpty() || !ready || busy || importingAttachment || privateId != session?.id) return
         (session?.scope ?: viewModelScope).launch { importAttachments(chatId, uris.distinct(), session) }
+    }
+
+    internal fun attachDraftText(chatId: String?, privateId: String?, original: String, proposed: String) {
+        val session = privateChat
+        if (!ready || busy || importingAttachment || privateId != session?.id || chatId != selectedId.value) return
+        if ((session?.draft ?: draft) != original) return
+        val files = session?.draftAttachments ?: draftAttachments
+        if (proposed.length !in AttachmentStore.DRAFT_TEXT_OFFER_LENGTH..AttachmentStore.TEXT_LIMIT || files.size >= AttachmentStore.MAX_FILES) return
+        val store = session?.attachmentStore ?: attachmentStore
+        (session?.scope ?: viewModelScope).launch {
+            importingAttachment = true
+            var uncommitted: ChatAttachment? = null
+            try {
+                val attachment = withContext(Dispatchers.IO) { store.createDraftText(proposed).also { uncommitted = it } }
+                if (session !== privateChat || selectedId.value != chatId || (session?.draft ?: draft) != original) {
+                    return@launch
+                }
+                val updated = files + attachment
+                if (session != null) {
+                    session.draftAttachments = updated
+                    session.draft = ""
+                    uncommitted = null
+                } else {
+                    val textName = draftName(chatId)
+                    val filesName = attachmentDraftName(chatId)
+                    // Publish the file reference and clear the original together, after pending edits.
+                    withContext(NonCancellable) {
+                        var converted = false
+                        preferences.edit { saved ->
+                            converted = saved.moveTextToDraftAttachment(textName, filesName, original, files, attachment)
+                        }
+                        if (converted) {
+                            uncommitted = null
+                            if (chatId == null) retainNewDraftModel()
+                            attachmentDrafts[filesName] = updated
+                            if (drafts[textName] == original) drafts.remove(textName)
+                            if (selectedId.value == chatId) {
+                                draftAttachments = updated
+                                draft = drafts[textName].orEmpty()
+                            }
+                        } else {
+                            notice = "The draft changed. Try moving it to a file again."
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (session === privateChat) notice = "Could not move the draft to a text file."
+            } finally {
+                try {
+                    uncommitted?.let { withContext(NonCancellable + Dispatchers.IO) { store.remove(it) } }
+                } finally {
+                    importingAttachment = false
+                }
+            }
+        }
     }
 
     private suspend fun importAttachments(

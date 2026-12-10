@@ -96,9 +96,9 @@ fun BackupScreen(onBack: () -> Unit, onOpenImages: () -> Unit, viewModel: Backup
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             SettingsSectionTitle("Chat backup")
-            Text("Chats, attachments, bookmarks, folders and assistants are included in the ZIP.",
+            Text("Chats, attachments, bookmarks, folders, assistants and saved prompts are included in the ZIP.",
                 style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-            Text("Saved prompts, schedules, generated images and API keys are excluded.",
+            Text("Schedules, generated images and API keys are excluded.",
                 style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
             TextButton(onClick = { coverageOpen = !coverageOpen }) {
                 ActionLabel(if (coverageOpen) GlyphShape.UP else GlyphShape.DOWN,
@@ -156,7 +156,7 @@ fun BackupScreen(onBack: () -> Unit, onOpenImages: () -> Unit, viewModel: Backup
             Spacer(Modifier.height(2.dp))
             Text(
                 "A restore adds only chats that aren’t on this device yet. If a chat ID already exists " +
-                    "with different content, the copy on this device wins. Existing attachments stay in place.",
+                    "with different content, the copy on this device wins. Saved prompts follow the same rule.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant
             )
@@ -169,16 +169,19 @@ fun BackupScreen(onBack: () -> Unit, onOpenImages: () -> Unit, viewModel: Backup
 
 @Composable
 private fun RestoreReviewDialog(preview: RestorePreview, updated: Boolean, onCancel: () -> Unit, onRestore: () -> Unit) {
-    val newItems = listOf(
-        count(preview.newChats, "new chat", "new chats"),
-        count(preview.newMessages, "message", "messages"),
-        count(preview.attachments, "attachment", "attachments")
+    val newItems = listOfNotNull(
+        preview.newChats.takeIf { it > 0 }?.let { count(it, "new chat", "new chats") },
+        preview.newMessages.takeIf { it > 0 }?.let { count(it, "message", "messages") },
+        preview.attachments.takeIf { it > 0 }?.let { count(it, "attachment", "attachments") }
     )
     val kept = listOfNotNull(
         preview.unchangedChats.takeIf { it > 0 }?.let { count(it, "matching chat", "matching chats") },
-        preview.conflictingChats.takeIf { it > 0 }?.let { count(it, "conflicting chat", "conflicting chats") }
+        preview.conflictingChats.takeIf { it > 0 }?.let { count(it, "conflicting chat", "conflicting chats") },
+        preview.unchangedSavedPrompts.takeIf { it > 0 }?.let { count(it, "matching saved prompt", "matching saved prompts") },
+        preview.conflictingSavedPrompts.takeIf { it > 0 }?.let { count(it, "conflicting saved prompt", "conflicting saved prompts") }
     )
     val ancillary = listOfNotNull(
+        preview.newSavedPrompts.takeIf { it > 0 }?.let { count(it, "new saved prompt", "new saved prompts") },
         preview.newAssistants.takeIf { it > 0 }?.let { count(it, "assistant", "assistants") },
         preview.newFolders.takeIf { it > 0 }?.let { count(it, "folder", "folders") },
         preview.newFolderAssignments.takeIf { it > 0 }?.let { count(it, "folder assignment", "folder assignments") }
@@ -189,10 +192,10 @@ private fun RestoreReviewDialog(preview: RestorePreview, updated: Boolean, onCan
         title = { Text("Review backup restore") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (updated) Text("Your chats changed. Review the updated counts before restoring.")
-                Text(newItems.joinToString(" · "))
+                if (updated) Text("Data on this device changed. Review the updated counts before restoring.")
+                if (newItems.isNotEmpty()) Text(newItems.joinToString(" · "))
                 if (ancillary.isNotEmpty()) Text(ancillary.joinToString(" · "))
-                if (kept.isNotEmpty()) Text("Keep ${kept.joinToString(" and ")} already on this device.")
+                if (kept.isNotEmpty()) Text("Keep ${kept.joinToString(", ")} already on this device.")
                 if (!hasChanges) Text("This backup has nothing new to add.")
             }
         },
@@ -317,6 +320,9 @@ private fun BackupExportCard(result: BackupExport, onDismiss: () -> Unit) {
                 "${count(result.attachments, "attachment", "attachments")} were saved.",
             style = MaterialTheme.typography.bodyMedium
         )
+        if (result.savedPrompts > 0) {
+            Text("Saved ${count(result.savedPrompts, "prompt", "prompts")}.", style = MaterialTheme.typography.bodySmall)
+        }
         if (result.folders > 0) {
             Text(
                 "${count(result.folders, "folder", "folders")} and their chat assignments were saved.",
@@ -344,14 +350,26 @@ private fun BackupExportCard(result: BackupExport, onDismiss: () -> Unit) {
 private fun RestoreResultCard(result: RestoreResult, onDismiss: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     BackupResultCard("Restore finished", onDismiss) {
-        Text(
-            "Added ${count(result.conversationsAdded, "chat", "chats")} and " +
-                "${count(result.messagesAdded, "message", "messages")}.",
-            style = MaterialTheme.typography.bodyMedium
-        )
+        if (result.conversationsAdded > 0) {
+            Text(
+                "Added ${count(result.conversationsAdded, "chat", "chats")} and " +
+                    "${count(result.messagesAdded, "message", "messages")}.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
+        if (result.savedPromptsAdded > 0) {
+            Text("Added ${count(result.savedPromptsAdded, "saved prompt", "saved prompts")}.")
+        }
+        if (result.savedPromptsUnchanged > 0) {
+            Text("${count(result.savedPromptsUnchanged, "saved prompt already matched", "saved prompts already matched")} the device copy.")
+        }
+        if (result.savedPromptsConflicted > 0) {
+            Text("Kept the device copy of ${count(result.savedPromptsConflicted, "conflicting saved prompt", "conflicting saved prompts")}.")
+        }
         if (result.conversationsAdded == 0 &&
             result.conversationsUnchanged == 0 &&
-            result.conversationsConflicted == 0
+            result.conversationsConflicted == 0 && result.savedPromptsAdded == 0 &&
+            result.savedPromptsUnchanged == 0 && result.savedPromptsConflicted == 0
         ) {
             Text(
                 "This backup contained no chats.",

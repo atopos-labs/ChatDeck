@@ -7,6 +7,7 @@ import com.relaychat.data.ChatFolderState
 import com.relaychat.data.GenerationPreferences
 import com.relaychat.data.MessageStatus
 import com.relaychat.data.Provider
+import com.relaychat.data.SavedPrompt
 import com.relaychat.data.Role
 import org.json.JSONArray
 import org.json.JSONException
@@ -14,7 +15,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 internal const val BACKUP_FORMAT = "chatdeck.backup"
-internal const val BACKUP_FORMAT_VERSION = 7
+internal const val BACKUP_FORMAT_VERSION = 8
 internal const val BACKUP_JSON_ENTRY = "backup.json"
 internal const val BACKUP_ATTACHMENT_ENTRY_PREFIX = "attachments/"
 
@@ -29,6 +30,9 @@ internal const val MAX_CONVERSATIONS = 10_000
 internal const val MAX_MESSAGES = 200_000
 internal const val MAX_REPLY_ALTERNATIVES = 500_000
 internal const val MAX_ASSISTANTS = 10_000
+private const val MAX_SAVED_PROMPTS = 10_000
+private const val MAX_SAVED_PROMPT_TITLE = 80
+private const val MAX_SAVED_PROMPT_TEXT = 32_000
 internal const val MAX_FOLDERS = 10_000
 internal const val MAX_FOLDER_NAME_CHARS = 4_000
 internal const val MAX_ID_CHARS = 128
@@ -136,7 +140,8 @@ internal data class BackupSnapshot(
     val replyAlternatives: List<BackupReplyAlternative> = emptyList(),
     val assistants: List<BackupAssistant> = emptyList(),
     /** Version of the document this snapshot came from. */
-    val formatVersion: Int = BACKUP_FORMAT_VERSION
+    val formatVersion: Int = BACKUP_FORMAT_VERSION,
+    val savedPrompts: List<SavedPrompt> = emptyList()
 )
 
 /**
@@ -147,7 +152,7 @@ internal data class BackupSnapshot(
  * chat folders, and attachment descriptors. Version 3 adds reply metadata, all stored reply
  * alternatives with their active ordinal, assistant profiles, and the assistant settings assigned
  * to a conversation. Version 6 allows messages to share an attachment file. Version 7 adds
- * chat compaction summaries. Attachment bytes
+ * chat compaction summaries. Version 8 includes saved prompts and templates. Attachment bytes
  * live in sibling ZIP entries and are bounded by
  * [BackupArchive]. Unknown root, `data`, conversation, message, attachment, and folder fields are
  * ignored. A newer `formatVersion` is rejected instead of being imported partially. See
@@ -166,6 +171,10 @@ internal object BackupJson {
         snapshot.replyAlternatives.forEach { alternatives.put(it.toJson()) }
         val assistants = JSONArray()
         snapshot.assistants.forEach { assistants.put(it.toJson()) }
+        val prompts = JSONArray()
+        snapshot.savedPrompts.forEach {
+            prompts.put(JSONObject().put("id", it.id).put("title", it.title).put("text", it.text))
+        }
         val folders = JSONArray()
         snapshot.folders.folders.forEach { folder ->
             folders.put(JSONObject().put("id", folder.id).put("name", folder.name))
@@ -183,6 +192,7 @@ internal object BackupJson {
             .put("attachments", attachments)
             .put("replyAlternatives", alternatives)
             .put("assistants", assistants)
+            .put("savedPrompts", prompts)
             .put("folders", folderData)
         val json = JSONObject()
             .put("format", BACKUP_FORMAT)
@@ -194,6 +204,7 @@ internal object BackupJson {
                 .put("attachments", snapshot.attachments.size)
                 .put("replyAlternatives", snapshot.replyAlternatives.size)
                 .put("assistants", snapshot.assistants.size)
+                .put("savedPrompts", snapshot.savedPrompts.size)
                 .put("folders", snapshot.folders.folders.size)
                 .put("folderAssignments", snapshot.folders.assignments.size))
             .put("data", data)
@@ -270,7 +281,9 @@ internal object BackupJson {
         }
         val folders = if (versionNumber >= 2) decodeFolders(data) else ChatFolderState()
 
+        val savedPrompts = if (versionNumber >= 8) decodeSavedPrompts(data) else emptyList()
         val counts = root.objectValue("counts")
+        if (versionNumber >= 8 && counts.int("savedPrompts") != savedPrompts.size) throw damaged()
         if (counts.int("conversations") != conversations.size || counts.int("messages") != messages.size) {
             throw damaged()
         }
@@ -296,6 +309,7 @@ internal object BackupJson {
             folders = folders,
             replyAlternatives = replyAlternatives,
             assistants = assistants,
+            savedPrompts = savedPrompts,
             formatVersion = versionNumber.toInt()
         )
     }
@@ -333,6 +347,30 @@ internal object BackupJson {
             if (!messageAttachments.add(attachment.id) || messageAttachments.size > MAX_ATTACHMENTS_PER_MESSAGE) {
                 reject()
             }
+        }
+    }
+
+    private fun decodeSavedPrompts(data: JSONObject): List<SavedPrompt> {
+        val array = data.arrayValue("savedPrompts")
+        if (array.length() > MAX_SAVED_PROMPTS) throw damaged()
+        val prompts = List(array.length()) { index ->
+            val item = array.objectValue(index)
+            SavedPrompt(
+                item.string("id", MAX_ID_CHARS),
+                item.string("title", MAX_SAVED_PROMPT_TITLE),
+                item.string("text", MAX_SAVED_PROMPT_TEXT)
+            )
+        }
+        if (!validSavedPrompts(prompts)) throw damaged()
+        return prompts
+    }
+
+    private fun validSavedPrompts(prompts: List<SavedPrompt>): Boolean {
+        val ids = HashSet<String>()
+        return prompts.size <= MAX_SAVED_PROMPTS && prompts.all {
+            it.id.matches(backupIdPattern) && ids.add(it.id) &&
+                it.title.isNotBlank() && it.title.length <= MAX_SAVED_PROMPT_TITLE &&
+                it.text.isNotBlank() && it.text.length <= MAX_SAVED_PROMPT_TEXT
         }
     }
 
@@ -645,6 +683,9 @@ internal object BackupJson {
             snapshot.assistants.size > MAX_ASSISTANTS
         ) {
             throw BackupException("Your chat history is too large for one backup file.")
+        }
+        if (!validSavedPrompts(snapshot.savedPrompts)) {
+            throw BackupException("Some saved prompts exceed the backup limits.")
         }
         val assistantIds = HashSet<String>(snapshot.assistants.size)
         snapshot.assistants.forEach { assistant ->

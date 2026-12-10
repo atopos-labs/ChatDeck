@@ -491,7 +491,7 @@ private fun SettingField(
 }
 
 @Composable
-private fun ToggleSetting(label: String, checked: Boolean, enabled: Boolean, update: (Boolean) -> Unit) {
+internal fun ToggleSetting(label: String, checked: Boolean, enabled: Boolean, update: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
             .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = update),

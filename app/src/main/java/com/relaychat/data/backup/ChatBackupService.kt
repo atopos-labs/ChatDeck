@@ -34,7 +34,8 @@ data class BackupExport(
     val attachments: Int = 0,
     val folders: Int = 0,
     val assistants: Int = 0,
-    val replyAlternatives: Int = 0
+    val replyAlternatives: Int = 0,
+    val savedPrompts: Int = 0
 )
 
 internal class PreparedBackup(val file: File, val result: BackupExport) : Closeable {
@@ -73,7 +74,10 @@ data class RestoreResult(
     val assistantsAdded: Int = 0,
     val assistantsSkipped: Int = 0,
     val replyAlternativesAdded: Int = 0,
-    val replyAlternativesSkipped: Int = 0
+    val replyAlternativesSkipped: Int = 0,
+    val savedPromptsAdded: Int = 0,
+    val savedPromptsUnchanged: Int = 0,
+    val savedPromptsConflicted: Int = 0
 ) {
     val messagesSkipped: Int
         get() = messagesSkippedInExistingChats + messagesSkippedByIdConflict
@@ -87,7 +91,10 @@ internal data class RestorePreview(
     val attachments: Int,
     val newAssistants: Int,
     val newFolders: Int,
-    val newFolderAssignments: Int
+    val newFolderAssignments: Int,
+    val newSavedPrompts: Int,
+    val unchangedSavedPrompts: Int,
+    val conflictingSavedPrompts: Int
 )
 
 internal class PreparedRestore(
@@ -159,6 +166,7 @@ class ChatBackupService(context: Context) {
                         attachments = attachments,
                         folders = folders.load().retainAssignmentsFor(conversations.mapTo(HashSet()) { it.id }),
                         replyAlternatives = dao.allReplyAlternatives().map { it.toBackup() },
+                        savedPrompts = dao.allSavedPrompts(),
                         assistants = dao.allAssistants().map { it.toBackup() }
                     )
                 }
@@ -175,6 +183,7 @@ class ChatBackupService(context: Context) {
                         messages = snapshot.messages.size,
                         attachments = attachmentFiles.size,
                         folders = snapshot.folders.folders.size,
+                        savedPrompts = snapshot.savedPrompts.size,
                         assistants = snapshot.assistants.size,
                         replyAlternatives = snapshot.replyAlternatives.size
                     )
@@ -279,6 +288,7 @@ class ChatBackupService(context: Context) {
                         staged = prepared.attachments,
                         destinationFor = attachmentStore::file
                     )
+                    plan.savedPrompts.chunked(MAX_INSERT_BATCH).forEach { dao.insertSavedPrompts(it) }
                     dao.insertAssistants(plan.assistants)
                     plan.conversations.forEach { dao.insert(it) }
                     plan.messages.chunked(MAX_INSERT_BATCH).forEach { dao.insert(it) }
@@ -294,6 +304,9 @@ class ChatBackupService(context: Context) {
                         attachmentsAdded = createdAttachments.size,
                         attachmentsReused = attachmentsToImport.size - createdAttachments.size,
                         assistantsAdded = plan.assistants.size,
+                        savedPromptsAdded = plan.savedPrompts.size,
+                        savedPromptsUnchanged = plan.savedPromptsUnchanged,
+                        savedPromptsConflicted = plan.savedPromptsConflicted,
                         assistantsSkipped = plan.assistantsSkipped,
                         replyAlternativesAdded = plan.replyAlternatives.size,
                         replyAlternativesSkipped = plan.replyAlternativesSkipped
@@ -348,7 +361,8 @@ class ChatBackupService(context: Context) {
             dao.allMessages(),
             dao.allAssistants(),
             if (snapshot.formatVersion >= 3) dao.allReplyAlternatives() else emptyList(),
-            if (snapshot.formatVersion >= 7) dao.allCompactions() else emptyList()
+            if (snapshot.formatVersion >= 7) dao.allCompactions() else emptyList(),
+            if (snapshot.savedPrompts.isNotEmpty()) dao.allSavedPrompts() else emptyList()
         )
 
     private fun attachmentsFor(snapshot: BackupSnapshot, plan: BackupMergePlan): List<BackupAttachment> {
@@ -356,8 +370,17 @@ class ChatBackupService(context: Context) {
     }
 
     private fun BackupMergePlan.preview(attachments: Int, folders: ChatFolderMergeResult) = RestorePreview(
-        conversations.size, conversationsUnchanged, conversationsConflicted, messages.size, attachments,
-        assistants.size, folders.foldersAdded, folders.assignmentsAdded
+        newChats = conversations.size,
+        unchangedChats = conversationsUnchanged,
+        conflictingChats = conversationsConflicted,
+        newMessages = messages.size,
+        attachments = attachments,
+        newAssistants = assistants.size,
+        newFolders = folders.foldersAdded,
+        newFolderAssignments = folders.assignmentsAdded,
+        newSavedPrompts = savedPrompts.size,
+        unchangedSavedPrompts = savedPromptsUnchanged,
+        conflictingSavedPrompts = savedPromptsConflicted
     )
 
     private fun validateStagedAttachments(snapshot: BackupSnapshot, staged: Map<String, File>) {

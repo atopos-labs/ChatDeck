@@ -159,6 +159,7 @@ internal fun ChatScreen(
     onDraft: (String) -> Unit,
     onAttach: (uris: List<Uri>, chatId: String?, privateId: String?) -> Unit,
     onRemoveAttachment: (ChatAttachment) -> Unit,
+    onAttachDraftText: (original: String, proposed: String) -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
     onRetry: () -> Unit,
@@ -346,6 +347,7 @@ internal fun ChatScreen(
             onManagePrompts = onManagePrompts,
             onAttach = onAttach,
             onRemoveAttachment = onRemoveAttachment,
+            onAttachDraftText = onAttachDraftText,
             onPickAttachmentModel = { focus.clearFocus(); onPickAttachmentModel() },
             onNewChat = { focus.clearFocus(); onNewChat() },
             onSend = { focus.clearFocus(); onSend() },
@@ -628,6 +630,7 @@ private fun Composer(
     onManagePrompts: () -> Unit,
     onAttach: (uris: List<Uri>, chatId: String?, privateId: String?) -> Unit,
     onRemoveAttachment: (ChatAttachment) -> Unit,
+    onAttachDraftText: (original: String, proposed: String) -> Unit,
     onPickAttachmentModel: () -> Unit,
     onNewChat: () -> Unit,
     onSend: () -> Unit,
@@ -653,10 +656,16 @@ private fun Composer(
         tween(CONTENT_MOTION_MS), label = "Composer focus")
     val availableWidth = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale
     val separateInputRow = availableWidth < 290 * appearance.textSizeSp.toFloat() / DEFAULT_CHAT_TEXT_SIZE_SP
+    // A rejected edit can contain private text. Keep it only while this composer displays its original draft.
+    var oversizedText by remember(chatId, privateSession?.id, draft) { mutableStateOf<String?>(null) }
     val messageField: @Composable (Modifier) -> Unit = { fieldModifier ->
         BasicTextField(
             value = draft,
-            onValueChange = onDraft,
+            onValueChange = { proposed ->
+                if (proposed.length in (ChatViewModel.MAX_PROMPT_CHARS + 1)..AttachmentStore.TEXT_LIMIT &&
+                    canAttach && attachments.size < AttachmentStore.MAX_FILES) oversizedText = proposed
+                else onDraft(proposed)
+            },
             modifier = fieldModifier.onFocusChanged { focused = it.hasFocus }
                 .semantics { contentDescription = "Message" },
             textStyle = composerStyle,
@@ -713,6 +722,12 @@ private fun Composer(
                         if (importingAttachment) LoadingStatus("Reading attachments")
                     }
                 }
+                if (draft.length >= AttachmentStore.DRAFT_TEXT_OFFER_LENGTH && draft.isNotBlank() &&
+                    attachments.size < AttachmentStore.MAX_FILES) {
+                    TextButton(onClick = { onAttachDraftText(draft, draft) }, enabled = canAttach) {
+                        ActionLabel(GlyphShape.PROMPT, "Move draft to .txt file")
+                    }
+                }
                 if (webSearchEnabled && webSearchMode != null) {
                     TextButton(onClick = { onWebSearchChange(false) }, enabled = ready && canAttach,
                         modifier = Modifier.padding(start = 6.dp)) {
@@ -758,6 +773,20 @@ private fun Composer(
                 }
             }
         }
+    }
+    oversizedText?.let { proposed ->
+        AlertDialog(
+            onDismissRequest = { oversizedText = null },
+            title = { Text("Attach the full text?") },
+            text = { Text("This edit exceeds the 32,000-character message limit. Move the full edited draft to Draft.txt and leave the message field empty?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    oversizedText = null
+                    onAttachDraftText(draft, proposed)
+                }, enabled = canAttach && attachments.size < AttachmentStore.MAX_FILES) { Text("Attach Draft.txt") }
+            },
+            dismissButton = { TextButton(onClick = { oversizedText = null }) { Text("Cancel") } }
+        )
     }
     if (reviewingAttachments && attachmentWarning != null) {
         val draftFiles = if (overLimit) draftMedia else unsupportedDraft

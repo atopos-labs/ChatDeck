@@ -3,6 +3,7 @@ package com.relaychat.ui
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Typeface
+import android.os.Build
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,13 +20,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -84,7 +83,9 @@ data class ChatAppearance(
     val font: ChatFont = ChatFont.SYSTEM,
     val fontPath: String = "",
     val keepPromptVisible: Boolean = false,
-    val theme: AppearanceMode? = null
+    val theme: AppearanceMode? = null,
+    val wallpaperColors: Boolean = false,
+    val trueBlack: Boolean = false
 )
 
 enum class ChatFont { SYSTEM, SERIF, MONOSPACE, IMPORTED }
@@ -97,6 +98,8 @@ class ChatAppearanceState internal constructor(private val context: Context) {
             font = ChatFont.entries.firstOrNull { it.name == prefs.getString("font", null) } ?: ChatFont.SYSTEM,
             fontPath = prefs.getString("fontPath", "").orEmpty(),
             keepPromptVisible = prefs.getBoolean("keepPromptVisible", false),
+            wallpaperColors = prefs.getBoolean("wallpaperColors", false),
+            trueBlack = prefs.getBoolean("trueBlack", false),
             theme = AppearanceMode.entries.firstOrNull { it.name == prefs.getString("theme", null) }
         )
     )
@@ -114,6 +117,8 @@ class ChatAppearanceState internal constructor(private val context: Context) {
                         .putString("fontPath", next.fontPath)
                         .putBoolean("keepPromptVisible", next.keepPromptVisible)
                         .putString("theme", next.theme?.name)
+                        .putBoolean("wallpaperColors", next.wallpaperColors)
+                        .putBoolean("trueBlack", next.trueBlack)
                         .commit()
                 ) throw IOException("Could not save appearance settings.")
             } catch (failure: Exception) {
@@ -182,6 +187,8 @@ internal fun ChatAppearanceSettings(state: ChatAppearanceState, theme: Appearanc
     val saved = state.value.copy(theme = theme)
     val scope = rememberCoroutineScope()
     var selectedTheme by rememberSaveable(theme) { mutableStateOf(theme) }
+    var wallpaperColors by rememberSaveable { mutableStateOf(saved.wallpaperColors) }
+    var trueBlack by rememberSaveable { mutableStateOf(saved.trueBlack) }
     var textSizeSp by rememberSaveable { mutableIntStateOf(saved.textSizeSp) }
     var fontChoice by rememberSaveable { mutableStateOf(saved.font) }
     var keepPrompt by rememberSaveable { mutableStateOf(saved.keepPromptVisible) }
@@ -195,7 +202,10 @@ internal fun ChatAppearanceSettings(state: ChatAppearanceState, theme: Appearanc
             error = null
         }
     }
-    val draft = saved.copy(textSizeSp = textSizeSp, font = fontChoice, keepPromptVisible = keepPrompt, theme = selectedTheme)
+    val draft = saved.copy(
+        textSizeSp = textSizeSp, font = fontChoice, keepPromptVisible = keepPrompt, theme = selectedTheme,
+        wallpaperColors = wallpaperColors, trueBlack = trueBlack
+    )
     val importUri = pendingFont.takeIf { fontChoice == ChatFont.IMPORTED }
     SettingsForm("Appearance", onBack, changed = draft != saved || importUri != null, saving = saving, onSave = {
         saving = true
@@ -216,6 +226,12 @@ internal fun ChatAppearanceSettings(state: ChatAppearanceState, theme: Appearanc
         }
     }) {
         ThemeChoices(selectedTheme, enabled = !saving) { selectedTheme = it }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ToggleSetting("Use system wallpaper colors", wallpaperColors, enabled = !saving) { wallpaperColors = it }
+        }
+        ToggleSetting("True black background in dark mode", trueBlack, enabled = !saving && selectedTheme != AppearanceMode.LIGHT) {
+            trueBlack = it
+        }
         SettingsSectionTitle("Chat text size")
         Slider(
             value = textSizeSp.toFloat(), onValueChange = { textSizeSp = it.roundToInt() },
@@ -246,7 +262,7 @@ internal fun ChatAppearanceSettings(state: ChatAppearanceState, theme: Appearanc
             AppearanceMode.SYSTEM -> isSystemInDarkTheme()
         }
         SettingsSectionTitle("Preview · $textSizeSp sp")
-        RelayTheme(previewDark) {
+        RelayTheme(previewDark, wallpaperColors = wallpaperColors, trueBlack = trueBlack) {
             val colors = MaterialTheme.colorScheme
             val sampleStyle = chatContentStyle(textSizeSp, importedPreview?.getOrNull() ?: savedPreviewFont)
             Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = colors.background,
@@ -286,15 +302,7 @@ internal fun ChatAppearanceSettings(state: ChatAppearanceState, theme: Appearanc
         }
         TextButton(enabled = !saving, onClick = { picker.launch(arrayOf("font/*", "application/octet-stream")) }) { Text("Import font") }
         HorizontalDivider()
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                .toggleable(keepPrompt, enabled = !saving, role = Role.Switch) { keepPrompt = it },
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Keep the prompt at the top after sending", Modifier.weight(1f))
-            Switch(keepPrompt, onCheckedChange = null, enabled = !saving)
-        }
+        ToggleSetting("Keep the prompt at the top after sending", keepPrompt, enabled = !saving) { keepPrompt = it }
         error?.let { SettingsStatus(it, isError = true) }
     }
 }

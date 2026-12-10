@@ -16,6 +16,6 @@ OpenAI handles sign-in and consent in your system browser. ChatDeck keeps the re
 
 Private chats keep messages and drafts in memory, use temporary storage for attachments, and exclude these chats from saved history, local search, backups, and ChatDeck’s request log. Closing the private chat discards the session on your device. The configured provider still processes the requests you send.
 
-ChatDeck disables Android cloud backup for its app data. You can export a local ZIP backup, which can include saved chat content and attachments. The ZIP is readable without a passphrase and excludes credentials. When you save or share any export, its destination controls access to the exported copy. You can review the [backup format](BACKUP-FORMAT.md).
+ChatDeck disables Android cloud backup for its app data. You can export a local ZIP backup, which can include saved chat content, saved prompts and attachments. The ZIP is readable without a passphrase and excludes credentials. When you save or share any export, its destination controls access to the exported copy. You can review the [backup format](BACKUP-FORMAT.md).
 
 For privacy questions, contact the maintainers through the repository. Keep credentials, chat contents, and backups out of public issues. [ChatDeck on GitHub](https://github.com/atopos-labs/ChatDeck)

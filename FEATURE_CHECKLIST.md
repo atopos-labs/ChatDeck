@@ -18,7 +18,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 - [ ] Draw a sketch and attach it to a message.
 - [x] **P1** Extract text from PDF, DOCX, PPTX, and EPUB files for model context.
 - [ ] Run OCR on images using a configurable OCR model.
-- [ ] Offer to turn long pasted text into an attachment.
+- [x] Offer to turn long pasted or composed text into a plain-text attachment.
 
 ### Voice
 
@@ -151,7 +151,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 
 ### Backup, import, and recovery
 
-- [x] **P0** Export and restore local ZIP backups.
+- [x] **P0** Export and restore local ZIP backups, including saved prompts and templates.
 - [ ] Back up and restore through WebDAV.
 - [ ] Back up and restore through S3-compatible storage.
 - [x] Offer backup reminders.
@@ -165,14 +165,15 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 
 - [x] **P1** Show usage totals and trends by date range, model, and source.
 - [x] **P1** Show per-message token counts, generation speed, and timing in a compact, expandable stats row.
-- [x] **P1** Provide a request log viewer.
+- [x] **P1** Provide a request log viewer with filters for outcome and failure reason.
 - [x] Export the filtered usage and request log as CSV.
 - [ ] Support a per-app network proxy and custom User-Agent.
 - [x] Configure automatic retries for chats and scheduled prompts.
 
 ### Appearance and controls
 
-- [ ] Support Material You wallpaper colors, custom palettes, and AMOLED black.
+- [x] Use Material You wallpaper colors on Android 12+ and optionally use a true-black dark background.
+- [ ] Create custom color palettes.
 - [x] **P1** Choose or import a chat font and adjust text size.
 - [ ] Configure chat backgrounds and message bubble appearance.
 - [ ] Toggle avatars, timestamps, and model details in chats.
@@ -184,7 +185,8 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 - [ ] Serve the web interface on the local network with optional authentication.
 - [x] **P1** Receive content from the Android Share menu.
 - [ ] Translate selected text through Android's text action menu.
-- [ ] Add Android app shortcuts for translation and media creation.
+- [x] Open a new chat or the Images workspace from Android launcher shortcuts.
+- [ ] Add a launcher shortcut for translation.
 
 ## ChatDeck additions
 

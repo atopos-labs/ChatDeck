@@ -172,6 +172,12 @@ interface ChatDao {
     @Upsert
     suspend fun savePrompt(prompt: SavedPrompt)
 
+    @Query("SELECT * FROM SavedPrompt ORDER BY id")
+    suspend fun allSavedPrompts(): List<SavedPrompt>
+
+    @Insert
+    suspend fun insertSavedPrompts(prompts: List<SavedPrompt>)
+
     @Query("DELETE FROM SavedPrompt WHERE id = :id")
     suspend fun deletePrompt(id: String)
 

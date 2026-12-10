@@ -67,6 +67,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.relaychat.AppearanceMode
+import com.relaychat.LauncherShortcut
 import com.relaychat.ChatViewModel
 import com.relaychat.data.GenerationPreferences
 import com.relaychat.data.MessageStatus
@@ -86,7 +87,10 @@ private enum class Screen {
 }
 
 @Composable
-fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearance: ChatAppearanceState) {
+internal fun RelayApp(
+    viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearance: ChatAppearanceState,
+    shortcut: LauncherShortcut?, onShortcutHandled: () -> Unit
+) {
     val conversations by viewModel.conversations.collectAsStateWithLifecycle()
     val assistants by viewModel.assistants.collectAsStateWithLifecycle()
     val savedPrompts by viewModel.savedPrompts.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -283,11 +287,11 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
         focus.clearFocus()
         scope.launch { drawer.close() }
     }
+    val hasPrivateContent = privateSession != null && (
+        privateSession.draft.isNotEmpty() || privateSession.draftAttachments.isNotEmpty() ||
+            storedTranscript?.messages?.isNotEmpty() == true || viewModel.busy || viewModel.importingAttachment
+    )
     val guardPrivateExit: (() -> Unit) -> Unit = { proceed ->
-        val hasPrivateContent = privateSession != null && (
-            privateSession.draft.isNotEmpty() || privateSession.draftAttachments.isNotEmpty() ||
-                privateSession.transcript.value.messages.isNotEmpty() || viewModel.busy || viewModel.importingAttachment
-        )
         if (hasPrivateContent) {
             focus.clearFocus()
             confirmPrivateExit = proceed
@@ -307,14 +311,34 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
             closeDrawer()
         }
     }
-    val newChat = {
-        guardPrivateExit {
-            chatOrigin = null
-            searchTargetMessageId = null
-            viewModel.newChat()
-            screen = Screen.CHAT
-            closeDrawer()
+    val openNewChat = {
+        chatOrigin = null
+        searchTargetMessageId = null
+        viewModel.newChat()
+        screen = Screen.CHAT
+        closeDrawer()
+    }
+    val newChat = { guardPrivateExit(openNewChat) }
+    val confirmShortcutExit = shortcut == LauncherShortcut.NEW_CHAT && hasPrivateContent
+    LaunchedEffect(shortcut, confirmShortcutExit) {
+        if (shortcut == null) return@LaunchedEffect
+        quickModelsOpen = false
+        branchMessageId = null
+        chatCredentialProviderId = null
+        showChatSettings(false)
+        confirmPrivateExit = null
+        when (shortcut) {
+            LauncherShortcut.NEW_CHAT -> {
+                if (confirmShortcutExit) return@LaunchedEffect
+                openNewChat()
+            }
+            LauncherShortcut.IMAGES -> {
+                imagesFromBackup = false
+                screen = Screen.IMAGES
+                closeDrawer()
+            }
         }
+        onShortcutHandled()
     }
     val endPrivateChat = {
         guardPrivateExit {
@@ -445,6 +469,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                     speech = speech,
                     onDraft = { viewModel.updateDraft(it, privateSession?.id) },
                     onAttach = viewModel::attach,
+                    onAttachDraftText = { original, proposed -> viewModel.attachDraftText(selectedId, privateSession?.id, original, proposed) },
                     onRemoveAttachment = { viewModel.removeDraftAttachment(it, privateSession?.id) },
                     onSend = viewModel::send,
                     onStop = viewModel::stop,
@@ -661,15 +686,23 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
     chatCredentialProviderId?.let(viewModel.providerSettings::provider)?.let { provider ->
         ProviderCredentialDialog(viewModel, provider) { chatCredentialProviderId = null }
     }
-    confirmPrivateExit?.let { proceed ->
+    if (confirmShortcutExit || confirmPrivateExit != null) {
+        val dismiss = {
+            if (confirmShortcutExit) onShortcutHandled()
+            confirmPrivateExit = null
+        }
         AlertDialog(
-            onDismissRequest = { confirmPrivateExit = null },
+            onDismissRequest = dismiss,
             title = { Text("End private chat?") },
             text = { Text("Ending this private chat discards its messages, draft, and attachments.") },
             confirmButton = {
-                TextButton(onClick = { confirmPrivateExit = null; proceed() }) { Text("End private chat") }
+                TextButton(onClick = {
+                    val proceed = if (confirmShortcutExit) openNewChat else confirmPrivateExit
+                    dismiss()
+                    proceed?.invoke()
+                }) { Text("End private chat") }
             },
-            dismissButton = { TextButton(onClick = { confirmPrivateExit = null }) { Text("Keep private chat") } }
+            dismissButton = { TextButton(onClick = dismiss) { Text("Keep private chat") } }
         )
     }
     if (screen == Screen.CHAT && chatSettingsOpen) {

@@ -6,6 +6,7 @@ import com.relaychat.data.ChatFolder
 import com.relaychat.data.ChatFolderState
 import com.relaychat.data.MessageStatus
 import com.relaychat.data.Provider
+import com.relaychat.data.SavedPrompt
 import com.relaychat.data.Role
 import com.relaychat.data.compactionFingerprint
 import com.relaychat.data.decodeAttachments
@@ -569,6 +570,43 @@ class BackupFormatTest {
         val alternatives = encodedRoot()
         alternatives.getJSONObject("counts").put("replyAlternatives", 9)
         assertRejected(alternatives.toString())
+    }
+
+    @Test
+    fun versionEightRoundTripsPromptOnlyBackupVerbatim() {
+        val prompt = SavedPrompt("template-1", "Plan a trip", "  Where in {{city}}?\n{{city}} 🗺️  ")
+        val onlyPrompt = BackupSnapshot(emptyList(), emptyList(), savedPrompts = listOf(prompt))
+        assertEquals(onlyPrompt, BackupJson.decode(BackupJson.encode(onlyPrompt, 0)))
+    }
+
+    @Test
+    fun versionSevenHasNoSavedPrompts() {
+        val old = encodedRoot().put("formatVersion", 7)
+        old.getJSONObject("data").remove("savedPrompts")
+        old.getJSONObject("counts").remove("savedPrompts")
+        assertEquals(emptyList<SavedPrompt>(), BackupJson.decode(old.toString()).savedPrompts)
+    }
+
+    @Test
+    fun rejectsInvalidSavedPromptsAndIncorrectCounts() {
+        fun row() = JSONObject().put("id", "p1").put("title", "Title").put("text", "Text")
+        fun document(prompts: JSONArray, count: Int = prompts.length()) = encodedRoot().apply {
+            getJSONObject("data").put("savedPrompts", prompts)
+            getJSONObject("counts").put("savedPrompts", count)
+        }
+
+        assertRejected(document(JSONArray().put(row()).put(row())).toString())
+        assertRejected(document(JSONArray().put(row()), count = 0).toString())
+        for (invalid in listOf(
+            row().put("id", "../prompt"), row().put("title", " "),
+            row().put("title", "t".repeat(81)), row().put("text", " "),
+            row().put("text", "x".repeat(32_001)), row().put("text", 15)
+        )) {
+            assertRejected(document(JSONArray().put(invalid)).toString())
+        }
+        val missing = encodedRoot()
+        missing.getJSONObject("data").remove("savedPrompts")
+        assertRejected(missing.toString())
     }
 
     private fun encodedRoot() =

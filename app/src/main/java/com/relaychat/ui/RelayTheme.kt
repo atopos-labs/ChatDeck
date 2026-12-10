@@ -1,11 +1,16 @@
 package com.relaychat.ui
 
+import android.content.Context
+import android.os.Build
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -13,6 +18,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.Color
@@ -140,11 +147,27 @@ private val shapes = Shapes(
     extraLarge = RoundedCornerShape(28.dp)
 )
 
+internal fun relayColorScheme(context: Context, dark: Boolean, wallpaperColors: Boolean, trueBlack: Boolean): ColorScheme {
+    val base = if (wallpaperColors && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    } else if (dark) nearBlack else light
+    return if (dark && trueBlack) {
+        base.copy(background = Color.Black, surface = Color.Black, surfaceContainerLowest = Color.Black)
+    } else base
+}
+
 @Composable
-fun RelayTheme(dark: Boolean, content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = if (dark) nearBlack else light, typography = typography, shapes = shapes, content = content
-    )
+fun RelayTheme(
+    dark: Boolean,
+    wallpaperColors: Boolean = false,
+    trueBlack: Boolean = false,
+    content: @Composable () -> Unit
+) {
+    val context = LocalContext.current
+    val colors = remember(context, LocalConfiguration.current, dark, wallpaperColors, trueBlack) {
+        relayColorScheme(context, dark, wallpaperColors, trueBlack)
+    }
+    MaterialTheme(colorScheme = colors, typography = typography, shapes = shapes, content = content)
 }
 
 enum class GlyphShape(val commands: String) {

@@ -76,6 +76,25 @@ class RequestActivityTest {
         assertEquals(1, buckets.last().summary.usage.requests)
     }
 
+    @Test fun outcomeAndFailureFiltersRespectDateModelAndSource() {
+        val window = LocalDate.of(2025, 1, 1).let { UsageWindow(it, it) }
+        val zone = ZoneId.of("UTC")
+        val error = request("2025-01-01T12:00:00Z").copy(status = RequestStatus.ERROR, failure = RequestFailure.RATE_LIMIT)
+        val uncategorized = error.copy(failure = null)
+        val cancelled = uncategorized.copy(status = RequestStatus.CANCELLED)
+        val entries = listOf(error, cancelled, uncategorized, error.copy(provider = "Other"),
+            error.copy(source = RequestSource.TEST), error.copy(timestampMs = request("2025-01-02T00:00:00Z").timestampMs))
+
+        assertEquals(listOf(error, uncategorized),
+            window.filter(entries, zone, error.modelKey, RequestSource.CHAT, RequestStatus.ERROR))
+        assertEquals(listOf(error),
+            window.filter(entries, zone, error.modelKey, RequestSource.CHAT, RequestStatus.ERROR, RequestFailure.RATE_LIMIT))
+        assertEquals(listOf(uncategorized),
+            window.filter(entries, zone, status = RequestStatus.ERROR, failure = RequestFailure.OTHER))
+        assertEquals(listOf(cancelled), window.filter(entries, zone, status = RequestStatus.CANCELLED))
+        assertEquals(entries.dropLast(1), window.filter(entries, zone))
+    }
+
     @Test fun longRangesAreBoundedAndIncludeEmptyIntervals() {
         val first = LocalDate.of(2025, 1, 1)
         val last = first.plusDays(99)

@@ -5,6 +5,7 @@ import com.relaychat.data.ChatAttachment
 import com.relaychat.data.ChatCompaction
 import com.relaychat.data.Conversation
 import com.relaychat.data.Message
+import com.relaychat.data.SavedPrompt
 import com.relaychat.data.MessageStatus
 import com.relaychat.data.ReplyAlternative
 import com.relaychat.data.decodeAttachments
@@ -18,6 +19,9 @@ internal data class BackupMergePlan(
     val assistants: List<AssistantProfile> = emptyList(),
     val replyAlternatives: List<ReplyAlternative> = emptyList(),
     val compactions: List<ChatCompaction> = emptyList(),
+    val savedPrompts: List<SavedPrompt>,
+    val savedPromptsUnchanged: Int,
+    val savedPromptsConflicted: Int,
     val conversationsUnchanged: Int,
     val conversationsConflicted: Int,
     val messagesSkippedInExistingChats: Int,
@@ -51,7 +55,8 @@ internal fun planMerge(
     existingMessages: List<Message>,
     existingAssistants: List<AssistantProfile> = emptyList(),
     existingReplyAlternatives: List<ReplyAlternative> = emptyList(),
-    existingCompactions: List<ChatCompaction> = emptyList()
+    existingCompactions: List<ChatCompaction> = emptyList(),
+    existingSavedPrompts: List<SavedPrompt> = emptyList()
 ): BackupMergePlan {
     val existingConversationsById = existingConversations.associateBy { it.id }
     val existingCompactionsByChat = existingCompactions.associateBy { it.conversationId }
@@ -72,6 +77,10 @@ internal fun planMerge(
             assistantsSkipped++
         }
     }
+
+    val promptsById = existingSavedPrompts.associateBy { it.id }
+    val newPrompts = snapshot.savedPrompts.filter { it.id !in promptsById }
+    val matchingPrompts = snapshot.savedPrompts.count { it == promptsById[it.id] }
 
     val matchingLocalAttachments = ArrayList<BackupAttachment>()
     val conversationsToInsert = ArrayList<Conversation>()
@@ -134,6 +143,9 @@ internal fun planMerge(
         messages = messagesToInsert,
         matchingLocalAttachments = matchingLocalAttachments,
         assistants = assistantsToInsert,
+        savedPrompts = newPrompts,
+        savedPromptsUnchanged = matchingPrompts,
+        savedPromptsConflicted = snapshot.savedPrompts.size - matchingPrompts - newPrompts.size,
         replyAlternatives = replyAlternatives,
         compactions = compactionsToInsert,
         conversationsUnchanged = unchanged,

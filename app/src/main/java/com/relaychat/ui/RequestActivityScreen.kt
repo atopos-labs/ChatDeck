@@ -63,6 +63,7 @@ import com.relaychat.data.ChatModel
 import com.relaychat.data.Provider
 import com.relaychat.data.RequestActivity
 import com.relaychat.data.RequestActivityStore
+import com.relaychat.data.RequestFailure
 import com.relaychat.data.RequestSource
 import com.relaychat.data.RequestStatus
 import com.relaychat.data.UsageSpendStore
@@ -113,6 +114,8 @@ fun RequestActivityScreen(
     var showDates by rememberSaveable { mutableStateOf(false) }
     var model by rememberSaveable { mutableStateOf<String?>(null) }
     var source by rememberSaveable { mutableStateOf<RequestSource?>(null) }
+    var status by rememberSaveable { mutableStateOf<RequestStatus?>(null) }
+    var failure by rememberSaveable { mutableStateOf<RequestFailure?>(null) }
     var tab by rememberSaveable(spendLaunch) {
         mutableStateOf(if (spendLaunch > 0) UsageTab.SPEND else UsageTab.OVERVIEW)
     }
@@ -134,9 +137,10 @@ fun RequestActivityScreen(
     }
     val models = remember(modelLabels) { modelLabels.keys.sortedBy { modelLabels.getValue(it).lowercase() } }
     val selectedModelLabel = model?.let { modelLabels[it] ?: "Unavailable model" }
-    val filtered = remember(entries, window, zone, model, source) {
-        window.filter(entries, zone).filter { (model == null || model == it.modelKey) && (source == null || source == it.source) }
+    val filtered = remember(entries, window, zone, model, source, status, failure) {
+        window.filter(entries, zone, model, source, status, failure)
     }
+    val activeFilters = listOfNotNull(selectedModelLabel, source?.label, status?.label, failure?.label)
     val spendStore = remember(context) { UsageSpendStore.get(context) }
     val spendPreferences by spendStore.preferences.collectAsStateWithLifecycle()
     val priceRefresh by spendStore.refresh.collectAsStateWithLifecycle()
@@ -184,7 +188,6 @@ fun RequestActivityScreen(
         ) {
             item("filters") {
                 Column(Modifier.animateContentSize(tween(CONTENT_MOTION_MS)), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val activeCount = listOfNotNull(model, source).size
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         UsageFilter(range.label, UsageRange.entries,
                             { if (it == UsageRange.CUSTOM) "Custom dates" else it.label },
@@ -193,7 +196,7 @@ fun RequestActivityScreen(
                         }
                         OutlinedButton(onClick = { filtersOpen = !filtersOpen },
                             modifier = Modifier.semantics { stateDescription = if (filtersOpen) "Expanded" else "Collapsed" }) {
-                            ActionLabel(GlyphShape.FILTER, if (activeCount == 0) "Filters" else "Filters ($activeCount)")
+                            ActionLabel(GlyphShape.FILTER, if (activeFilters.isEmpty()) "Filters" else "Filters (${activeFilters.size})")
                         }
                     }
                     Text("${window.dateLabel()} · ${usageNumber(filtered.size)} ${if (filtered.size == 1) "request" else "requests"}",
@@ -203,13 +206,28 @@ fun RequestActivityScreen(
                             { it?.let(modelLabels::getValue) ?: "All models" }, Modifier.fillMaxWidth(), GlyphShape.LAYERS) { model = it }
                         UsageFilter(source?.label ?: "All sources", listOf(null) + RequestSource.entries,
                             { it?.label ?: "All sources" }, Modifier.fillMaxWidth(), GlyphShape.ACTIVITY) { source = it }
-                        if (range != UsageRange.WEEK || activeCount != 0) {
-                            TextButton(onClick = { range = UsageRange.WEEK; model = null; source = null }) {
+                        UsageFilter(status?.label ?: "All outcomes", listOf(null) + RequestStatus.entries,
+                            { it?.label ?: "All outcomes" }, Modifier.fillMaxWidth(), GlyphShape.CHECK) {
+                            status = it
+                            if (it != RequestStatus.ERROR) failure = null
+                        }
+                        if (status == RequestStatus.ERROR) {
+                            UsageFilter(failure?.label ?: "All failure reasons", listOf(null) + RequestFailure.entries,
+                                { it?.label ?: "All failure reasons" }, Modifier.fillMaxWidth(), GlyphShape.FILTER) { failure = it }
+                        }
+                        if (range != UsageRange.WEEK || activeFilters.isNotEmpty()) {
+                            TextButton(onClick = {
+                                range = UsageRange.WEEK
+                                model = null
+                                source = null
+                                status = null
+                                failure = null
+                            }) {
                                 ActionLabel(GlyphShape.RETRY, "Reset filters")
                             }
                         }
-                    } else if (activeCount > 0) {
-                        Text(listOfNotNull(selectedModelLabel, source?.label).joinToString(" · "),
+                    } else if (activeFilters.isNotEmpty()) {
+                        Text(activeFilters.joinToString(" · "),
                             style = MaterialTheme.typography.bodySmall)
                     }
                     exporter.message?.let {
@@ -232,10 +250,9 @@ fun RequestActivityScreen(
             } else if (filtered.isEmpty()) {
                 item("empty") {
                     UsagePanel {
-                        val filteredByModelOrSource = model != null || source != null
                         Text(when {
                             entries.isEmpty() -> "No requests recorded yet"
-                            filteredByModelOrSource -> "No matching requests"
+                            activeFilters.isNotEmpty() -> "No matching requests"
                             else -> "No requests in this range"
                         }, style = MaterialTheme.typography.titleMedium)
                         Text(if (entries.isEmpty()) "Requests appear here after you send a message or test a provider."
@@ -341,21 +358,16 @@ private fun RequestLogRow(
 ) {
     val colors = MaterialTheme.colorScheme
     val date = entry.localTime(zone).format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT))
-    val status = when (entry.status) {
-        RequestStatus.SUCCESS -> "Completed"
-        RequestStatus.ERROR -> "Failed"
-        RequestStatus.CANCELLED -> "Cancelled"
-    }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(entry.model, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            Text(status, style = MaterialTheme.typography.labelMedium,
+            Text(entry.status.label, style = MaterialTheme.typography.labelMedium,
                 color = if (entry.status == RequestStatus.ERROR) colors.error else colors.onSurfaceVariant)
         }
         Text("$providerLabel · ${entry.source.label} · $date", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         sourceTitle?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
         if (entry.status == RequestStatus.ERROR) {
-            Text(entry.failure?.label ?: "Reason unavailable", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            Text((entry.failure ?: RequestFailure.OTHER).label, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         }
         val input = entry.inputTokens?.let(::usageNumber) ?: "unavailable"
         val output = entry.outputTokens?.let(::usageNumber) ?: "unavailable"
@@ -375,6 +387,13 @@ private fun RequestLogRow(
 private fun RequestActivity.providerLabel(customLabels: Map<String, String>): String =
     customLabels[provider] ?: Provider.entries.firstOrNull { it.name.equals(provider, ignoreCase = true) }?.label
         ?: if (provider.startsWith("custom_") || provider.startsWith("custom-")) "Removed custom provider" else provider
+
+private val RequestStatus.label: String
+    get() = when (this) {
+        RequestStatus.SUCCESS -> "Completed"
+        RequestStatus.ERROR -> "Failed"
+        RequestStatus.CANCELLED -> "Cancelled"
+    }
 
 private val RequestSource.label: String
     get() = when (this) {

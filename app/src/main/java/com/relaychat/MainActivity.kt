@@ -11,6 +11,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -23,10 +25,14 @@ import com.relaychat.ui.rememberChatAppearance
 class MainActivity : ComponentActivity() {
     private val chatViewModel: ChatViewModel by lazy { ViewModelProvider(this)[ChatViewModel::class.java] }
 
+    private var pendingShortcut by mutableStateOf<LauncherShortcut?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
             receiveLaunch(intent)
+        } else {
+            pendingShortcut = LauncherShortcut.fromAction(savedInstanceState.getString("pendingShortcut"))
         }
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
@@ -55,14 +61,19 @@ class MainActivity : ComponentActivity() {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
             }
-            RelayTheme(dark) {
+            RelayTheme(dark, wallpaperColors = chatAppearance.value.wallpaperColors, trueBlack = chatAppearance.value.trueBlack) {
                 if (chatViewModel.ready) {
-                    RelayApp(chatViewModel, appearance, chatAppearance)
+                    RelayApp(chatViewModel, appearance, chatAppearance, pendingShortcut) { pendingShortcut = null }
                 } else {
                     StorageStartupScreen(chatViewModel.storageOpenFailed, chatViewModel::openStorage)
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("pendingShortcut", pendingShortcut?.action)
     }
 
     override fun onResume() {
@@ -77,6 +88,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun receiveLaunch(intent: Intent?) {
+        pendingShortcut = LauncherShortcut.fromAction(intent?.action)
+        if (pendingShortcut != null) return
         if (intent?.action == OPEN_BACKUP_ACTION) {
             chatViewModel.requestBackupPage()
             return
