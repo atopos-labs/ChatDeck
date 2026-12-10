@@ -9,15 +9,20 @@ internal fun ChatModel.missingChatInputs(required: Set<ModelModality>): Set<Mode
 internal data class ChatInputRequirements(
     val inputs: Set<ModelModality>,
     val mediaBytes: Long,
-    val needsTextReply: Boolean = false
+    val needsTextReply: Boolean = false,
+    val jpegBytes: Long = 0
 ) {
-    val exceedsMediaLimit: Boolean get() = mediaBytes > AttachmentStore.MAX_INLINE_BYTES
+    fun exceedsMediaLimit(provider: ProviderProfile?): Boolean {
+        val bytes = if (provider == Provider.ANONROUTER) mediaBytes - jpegBytes + minOf(jpegBytes, ANONROUTER_JPEG_BYTES.toLong())
+            else mediaBytes
+        return bytes > AttachmentStore.MAX_INLINE_BYTES
+    }
 
     fun acceptsReply(model: ChatModel): Boolean =
         !needsTextReply || ModelModality.TEXT in model.settings.outputModalities
 
     fun failureFor(model: ChatModel): String? {
-        if (exceedsMediaLimit) return "This request exceeds the 12 MB media limit. Remove a file or start a new chat."
+        if (exceedsMediaLimit(model.provider)) return "This request exceeds the 12 MB media limit. Remove a file or start a new chat."
         val missing = model.missingChatInputs(inputs)
         if (missing.isNotEmpty()) {
             val names = missing.joinToString { it.name.lowercase() }
@@ -46,7 +51,8 @@ internal fun chatInputRequirements(
         }
         files.mapNotNullTo(this) { it.inputModality }
     }
-    return ChatInputRequirements(inputs, files.filterNot { it.isText }.sumOf { it.size })
+    return ChatInputRequirements(inputs, files.filterNot { it.isText }.sumOf { it.size },
+        jpegBytes = files.filter { it.mediaType == JPEG_MIME_TYPE }.sumOf { it.size })
 }
 
 internal data class ChatInputHistory(

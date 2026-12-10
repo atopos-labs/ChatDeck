@@ -43,10 +43,20 @@ class ChatInputRequirementsTest {
     fun distinguishesUnsupportedInputFromAnOversizeRequest() {
         val model = model(Provider.OPENAI, ModelModality.TEXT, ModelModality.IMAGE)
         val large = photo.copy(size = AttachmentStore.MAX_INLINE_BYTES)
-        assertFalse(chatInputRequirements("", listOf(large)).exceedsMediaLimit)
+        assertFalse(chatInputRequirements("", listOf(large)).exceedsMediaLimit(model.provider))
         val over = chatInputRequirements("", listOf(photo), ChatInputHistory(listOf(large)))
-        assertTrue(over.exceedsMediaLimit)
+        assertTrue(over.exceedsMediaLimit(model.provider))
         assertTrue(over.failureFor(model).orEmpty().contains("12 MB"))
+    }
+
+    @Test fun anonRouterCountsPreparedJpegsInDraftsAndRetainedHistory() {
+        val jpeg = photo.copy(mediaType = JPEG_MIME_TYPE, size = 7_300_000)
+        val both = chatInputRequirements("hi", listOf(jpeg), ChatInputHistory(listOf(jpeg)))
+        assertFalse(both.exceedsMediaLimit(Provider.ANONROUTER))
+        assertTrue(both.exceedsMediaLimit(Provider.OPENAI))
+        val video = clip.copy(size = AttachmentStore.MAX_INLINE_BYTES)
+        assertTrue(chatInputRequirements("hi", listOf(video, jpeg)).exceedsMediaLimit(Provider.ANONROUTER))
+        assertNotNull(both.failureFor(model(Provider.ANONROUTER, ModelModality.TEXT)))
     }
 
     @Test

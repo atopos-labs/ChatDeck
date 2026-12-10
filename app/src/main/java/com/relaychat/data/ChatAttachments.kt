@@ -152,10 +152,12 @@ internal class AttachmentStore(
             ?.orientFromExif(source)
     }
 
-    fun input(attachment: ChatAttachment): AttachmentInput = AttachmentInput(
-        attachment.mediaType,
-        Base64.getEncoder().encodeToString(file(attachment.id).readBytes())
-    )
+    fun input(attachment: ChatAttachment, jpegLimit: Int? = null): AttachmentInput {
+        val source = file(attachment.id)
+        val bytes = if (jpegLimit != null && attachment.mediaType == JPEG_MIME_TYPE) source.jpegForUpload(jpegLimit)
+            else source.readBytes()
+        return AttachmentInput(attachment.mediaType, Base64.getEncoder().encodeToString(bytes))
+    }
 
     fun file(id: String): File {
         require(UUID.fromString(id).toString() == id) { "Invalid attachment ID" }

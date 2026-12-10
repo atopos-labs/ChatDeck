@@ -636,8 +636,8 @@ private fun Composer(
     val requirements = chatInputRequirements(draft, attachments, inputHistory, systemPrompt, hasSummary)
     val unsupportedDraft = attachments.filter { it.isUnsupportedBy(model) }
     val unsupportedHistory = inputHistory.attachments.filter { it.isUnsupportedBy(model) }
-    val historyOverLimit = historyMedia.sumOf { it.size } > AttachmentStore.MAX_INLINE_BYTES
-    val overLimit = requirements.exceedsMediaLimit
+    val historyOverLimit = chatInputRequirements("", history = inputHistory).exceedsMediaLimit(model?.provider)
+    val overLimit = requirements.exceedsMediaLimit(model?.provider)
     val attachmentWarning = when {
         historyOverLimit -> "Earlier attachments exceed the 12 MB media limit."
         overLimit -> "Attachments exceed the 12 MB media limit."

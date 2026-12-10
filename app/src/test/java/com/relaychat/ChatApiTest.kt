@@ -42,6 +42,7 @@ class ChatApiTest {
         api = ChatApi(endpoints = mapOf(
             Provider.OPENAI to server.url("/v1/"),
             Provider.CHATGPT to server.url("/plan/v1/"),
+            Provider.ANONROUTER to server.url("/anon/v1/"),
             Provider.ANTHROPIC to server.url("/v1/"),
             Provider.GEMINI to server.url("/v1beta/"),
             Provider.PERPLEXITY to server.url("/v1/")
@@ -94,6 +95,37 @@ class ChatApiTest {
             assertTrue(error.message.orEmpty().contains("usage limit"))
         }
         assertEquals(2, server.requestCount)
+    }
+
+    @Test fun anonRouterRetriesARejectedPhotoOnceWithANewBody() = runBlocking {
+        val model = ChatModel(Provider.ANONROUTER, "vision", "Vision",
+            ModelSettings(inputModalities = setOf(ModelModality.TEXT, ModelModality.IMAGE)))
+        fun photo(bytes: Int) = listOf(ChatTurn(Role.USER, "hi", listOf(AttachmentInput("image/jpeg",
+            java.util.Base64.getEncoder().encodeToString(ByteArray(bytes))))))
+        val original = photo(600_000)
+        val smaller = photo(100_000)
+        server.enqueue(MockResponse().setResponseCode(413))
+        events("""data: {"choices":[{"delta":{"content":"Seen"},"finish_reason":"stop"}]}""" + "\n\n", "data: [DONE]\n\n")
+        val result = api.streamWithPhotoFallback(model, "fixture", original, ChatRequestOptions()) { smaller }.toList()
+        assertTrue(result.filterIsInstance<com.relaychat.network.ChatStreamEvent.TextDelta>().any { it.text == "Seen" })
+        val first = server.takeRequest()
+        val second = server.takeRequest()
+        assertEquals(first.path, second.path)
+        assertTrue(second.bodySize < first.bodySize)
+        assertTrue(second.body.readUtf8().contains("hi"))
+        server.enqueue(MockResponse().setResponseCode(413))
+        server.enqueue(MockResponse().setResponseCode(413))
+        val failure = runCatching {
+            api.streamWithPhotoFallback(model, "fixture", original, ChatRequestOptions()) { smaller }.toList()
+        }.exceptionOrNull() as ChatFailure
+        assertEquals(413, failure.statusCode)
+        assertEquals(4, server.requestCount)
+        server.enqueue(MockResponse().setResponseCode(413))
+        val tiny = runCatching {
+            api.streamWithPhotoFallback(model, "fixture", smaller, ChatRequestOptions()) { error("Unexpected replay") }.toList()
+        }.exceptionOrNull() as ChatFailure
+        assertEquals(413, tiny.statusCode)
+        assertEquals(5, server.requestCount)
     }
 
     @After

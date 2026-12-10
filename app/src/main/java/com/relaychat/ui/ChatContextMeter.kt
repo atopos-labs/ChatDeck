@@ -58,7 +58,8 @@ internal fun ChatContextMeter(
     val capacity = limit?.takeUnless { hasMedia }?.let { " / ${numbers.format(it)}" }.orEmpty()
     Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 6.dp)) {
         if (includesText) {
-            Text("Estimated text context ${numbers.format(next.textTokens)}$capacity tokens",
+            val unit = if (capacity.isEmpty() && next.textTokens == 1L) "token" else "tokens"
+            Text("Estimated text context ${numbers.format(next.textTokens)}$capacity $unit",
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (hasMedia) {

@@ -19,6 +19,10 @@ import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
 import com.relaychat.data.ChatDatabase
 import com.relaychat.data.ChatFolders
+import com.relaychat.data.ANONROUTER_JPEG_BYTES
+import com.relaychat.data.SMALL_JPEG_BYTES
+import com.relaychat.data.ImageUploadLimit
+import com.relaychat.data.JPEG_MIME_TYPE
 import com.relaychat.data.AttachmentStore
 import com.relaychat.data.AssistantFilter
 import com.relaychat.data.AssistantProfile
@@ -1743,10 +1747,11 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         try {
             val connection = providerSettings.connection(model.provider)
             val store = session?.attachmentStore ?: attachmentStore
-            val turns = withContext(Dispatchers.IO) {
-                val recent = requestTurns(reply.history.recentMessages(reply.compaction), store)
+            suspend fun prepareTurns(jpegBudget: Int?) = withContext(Dispatchers.IO) {
+                val recent = requestTurns(reply.history.recentMessages(reply.compaction), store, jpegBudget)
                 reply.compaction?.let { listOf(it.asTurn()) + recent } ?: recent
             }
+            var turns = prepareTurns(ANONROUTER_JPEG_BYTES.takeIf { model.provider == Provider.ANONROUTER })
             val mode = if (model.supportsInput(ModelModality.TEXT) && reply.settings.generation.webSearch == true) {
                 model.searchMode(tavilyConfigured, privateChat = session != null)
             } else null
@@ -1765,7 +1770,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     hits.forEach { emit(ChatStreamEvent.Source(it.source)) }
                     turns.withSearchHits(hits)
                 } else turns
-                emitAll(api.streamEvents(model, connection.key, modelTurns, options))
+                emitAll(api.streamWithPhotoFallback(model, connection.key, modelTurns, options) {
+                    turns = prepareTurns(SMALL_JPEG_BYTES)
+                    searchHits?.let { turns.withSearchHits(it) } ?: turns
+                })
             }.retryBeforeReply {
                 val startedAt = progress.startedAt
                 progress = ReplyProgress().apply { this.startedAt = startedAt }
@@ -1860,13 +1868,19 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     }
 
     private fun requestTurns(
-        history: List<Message>, store: AttachmentStore = attachmentStore
+        history: List<Message>, store: AttachmentStore, jpegBudget: Int?
     ): List<ChatTurn> {
         val messages = history.requestMessages()
         val attachments = messages.map { decodeAttachments(it.attachmentData) }
+        val jpegLimit = jpegBudget?.let { budget ->
+            val count = attachments.sumOf { files -> files.count { it.mediaType == JPEG_MIME_TYPE } }
+            budget / count.coerceAtLeast(1)
+        }
         return messages.zip(attachments) { message, files ->
             try {
-                ChatTurn(message.role, messageText(message, files, store), files.filterNot { it.isText }.map(store::input))
+                ChatTurn(message.role, messageText(message, files, store), files.filterNot { it.isText }.map { store.input(it, jpegLimit) })
+            } catch (failure: ImageUploadLimit) {
+                throw ChatFailure(failure.message.orEmpty(), requestFailure = RequestFailure.PAYLOAD_LIMIT)
             } catch (_: IOException) {
                 throw ChatFailure("An attachment is missing or unreadable. Reattach it and try again.")
             }
