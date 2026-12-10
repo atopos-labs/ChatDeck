@@ -671,23 +671,6 @@ private fun Composer(
     var promptsOpen by rememberSaveable(chatId, privateSession?.id) { mutableStateOf(false) }
     var reviewingAttachments by rememberSaveable(chatId, privateSession?.id) { mutableStateOf(false) }
     Column {
-        if (attachments.isNotEmpty() || importingAttachment) {
-            Column(Modifier.padding(horizontal = 17.dp, vertical = 4.dp)) {
-                if (attachments.isNotEmpty()) {
-                    val count = attachments.size
-                    val description = if (count == 1) "1 attachment" else "$count attachments"
-                    val total = Formatter.formatShortFileSize(LocalContext.current, attachments.sumOf { it.size })
-                    Text("$description · $total total", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    Column(Modifier.heightIn(max = 96.dp).verticalScroll(rememberScrollState())) {
-                        AttachmentList(
-                            attachments, onRemove = onRemoveAttachment.takeIf { !busy && !importingAttachment },
-                            store = privateSession?.attachmentStore
-                        )
-                    }
-                }
-                if (importingAttachment) LoadingStatus("Reading attachments")
-            }
-        }
         if (attachmentWarning != null && setupAction == null) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 17.dp).semantics { liveRegion = LiveRegionMode.Polite },
@@ -705,6 +688,23 @@ private fun Composer(
             shadowElevation = 6.dp
         ) {
             Column(Modifier.padding(horizontal = 6.dp, vertical = 3.dp)) {
+                if (attachments.isNotEmpty() || importingAttachment) {
+                    Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (attachments.isNotEmpty()) {
+                            val count = attachments.size
+                            val description = if (count == 1) "1 attachment" else "$count attachments"
+                            val total = Formatter.formatShortFileSize(LocalContext.current, attachments.sumOf { it.size })
+                            Text("$description · $total total", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                            key(chatId, privateSession?.id) {
+                                AttachmentStrip(
+                                    attachments, onRemove = onRemoveAttachment.takeIf { !busy && !importingAttachment },
+                                    store = privateSession?.attachmentStore
+                                )
+                            }
+                        }
+                        if (importingAttachment) LoadingStatus("Reading attachments")
+                    }
+                }
                 BasicTextField(
                     value = draft,
                     onValueChange = onDraft,
@@ -1013,7 +1013,11 @@ private fun MessageItem(
                             style = messageStyle
                         )
                     }
-                    if (files.isNotEmpty()) AttachmentList(files, store = attachmentStore)
+                    if (files.any { it.isImage }) {
+                        AttachmentStrip(files, Modifier.padding(8.dp), store = attachmentStore)
+                    } else if (files.isNotEmpty()) {
+                        AttachmentList(files, store = attachmentStore)
+                    }
                 }
             }
         }

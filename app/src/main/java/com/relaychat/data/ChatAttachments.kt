@@ -139,14 +139,15 @@ internal class AttachmentStore(
             String(buffer, 0, count)
         }
 
-    fun previewImage(attachment: ChatAttachment): Bitmap? {
+    fun previewImage(attachment: ChatAttachment, maxSide: Int = 720): Bitmap? {
+        require(maxSide > 0)
         val source = file(attachment.id)
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(source.path, options)
         if (options.outWidth < 1 || options.outHeight < 1) return null
         var sample = 1
         val largestSide = maxOf(options.outWidth, options.outHeight)
-        while (largestSide / sample > 720) sample *= 2
+        while (largestSide / sample > maxSide) sample *= 2
         return BitmapFactory.decodeFile(source.path, BitmapFactory.Options().apply { inSampleSize = sample })
             ?.orientFromExif(source)
     }

@@ -7,21 +7,33 @@ import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -30,7 +42,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.relaychat.data.AttachmentStore
@@ -104,6 +120,85 @@ internal fun AttachMenu(
             text = { Text(message) },
             confirmButton = { TextButton(onClick = { error = null }) { Text("OK") } }
         )
+    }
+}
+
+private val attachmentTileHeight = 88.dp
+
+@Composable
+internal fun AttachmentStrip(
+    attachments: List<ChatAttachment>,
+    modifier: Modifier = Modifier,
+    onRemove: ((ChatAttachment) -> Unit)? = null,
+    store: AttachmentStore? = null
+) {
+    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    Row(modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (attachment in attachments) {
+            key(attachment.id, store) {
+                AttachmentTile(attachment, store, onOpen = { selectedId = attachment.id }, onRemove = onRemove)
+            }
+        }
+    }
+    attachments.firstOrNull { it.id == selectedId }?.let { AttachmentDialog(it, store) { selectedId = null } }
+}
+
+@Composable
+private fun AttachmentTile(
+    attachment: ChatAttachment, store: AttachmentStore?, onOpen: () -> Unit,
+    onRemove: ((ChatAttachment) -> Unit)?
+) {
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.width(if (attachment.isImage) attachmentTileHeight else 148.dp).height(attachmentTileHeight)) {
+        Surface(
+            onClick = onOpen,
+            modifier = Modifier.matchParentSize().semantics {
+                if (attachment.isImage) contentDescription = "Preview ${attachment.name}"
+            },
+            color = colors.surfaceContainerHigh,
+            contentColor = colors.onSurfaceVariant,
+            shape = MaterialTheme.shapes.medium,
+            border = BorderStroke(1.dp, colors.outlineVariant)
+        ) {
+            if (attachment.isImage) {
+                AttachmentThumbnail(attachment, store)
+            } else {
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.SpaceBetween) {
+                    Glyph(GlyphShape.FOLDER, colors.onSurfaceVariant, 18.dp)
+                    Text(attachment.name, style = MaterialTheme.typography.labelMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        if (onRemove != null) {
+            IconButton(onClick = { onRemove(attachment) }, modifier = Modifier.align(Alignment.TopEnd)) {
+                Box(Modifier.size(26.dp).background(colors.inverseSurface, CircleShape), contentAlignment = Alignment.Center) {
+                    Glyph(GlyphShape.CLOSE, colors.inverseOnSurface, 14.dp, "Remove ${attachment.name}")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttachmentThumbnail(attachment: ChatAttachment, store: AttachmentStore?) {
+    val context = LocalContext.current.applicationContext
+    val maxSide = with(LocalDensity.current) { (attachmentTileHeight * 2).roundToPx() }
+    val thumbnail by produceState<Bitmap?>(null, attachment, store, maxSide) {
+        value = withContext(Dispatchers.IO) {
+            try {
+                (store ?: AttachmentStore(context)).previewImage(attachment, maxSide)
+            } catch (_: IOException) {
+                null
+            }
+        }
+    }
+    val bitmap = thumbnail
+    if (bitmap != null) {
+        Image(bitmap.asImageBitmap(), contentDescription = null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+    } else {
+        Box(contentAlignment = Alignment.Center) {
+            Glyph(GlyphShape.IMAGE, MaterialTheme.colorScheme.onSurfaceVariant, 22.dp)
+        }
     }
 }
 
