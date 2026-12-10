@@ -8,13 +8,13 @@ ChatDeck is a native Android app for chatting with AI models, running scheduled 
 
 | New chat | Conversation in dark mode |
 | --- | --- |
-| <img src="docs/screenshots/welcome.webp" width="230" alt="New chat with a serif heading and three prompt starters"> | <img src="docs/screenshots/chat.png" width="230" alt="Dark mode conversation with a violet prompt bubble and compact composer at 150% text size"> |
+| <img src="docs/screenshots/welcome.webp" width="230" alt="New chat with three prompt starters and the inline composer"> | <img src="docs/screenshots/chat.png" width="230" alt="Chat conversation in dark mode with a neutral user bubble"> |
 
 | Chat history | Settings |
 | --- | --- |
-| <img src="docs/screenshots/drawer.png" width="230" alt="Chat history with labeled shortcuts for images, schedules, bookmarks, and settings"> | <img src="docs/screenshots/settings.webp" width="230" alt="Settings grouped into rounded sections with an icon for each destination"> |
+| <img src="docs/screenshots/drawer.png" width="230" alt="Chat history with Library, schedules, and settings"> | <img src="docs/screenshots/settings.webp" width="230" alt="Settings grouped by task"> |
 
-[Usage in dark mode at 150% text](docs/screenshots/usage-dark.webp) · [Earlier UX review and screenshot gallery](docs/ux-review/README.md)
+[Usage in dark mode at 150% text](docs/screenshots/usage-dark.webp) · [1.5 UX audit follow-up](docs/ux-review/chatdeck-1.5.md) · [Earlier UX review and screenshot gallery](docs/ux-review/README.md)
 
 ## Get started
 
@@ -64,7 +64,7 @@ In **Settings → Models**, select a provider and a model to see its reported ca
 
 - **Regular chats.** Chats, drafts, attachments, and usage records stay in app-private storage. The selected model provider receives the content needed to answer, and the provider’s data policies apply to that request.
 - **Private chats.** ChatDeck keeps the conversation and draft in memory and uses temporary storage for attachments. Ending the session discards that state. Android blocks screen capture while the session is open. The provider still receives the content you send.
-- **ZIP backup.** **Settings → Back up & restore** saves chat transcripts, active compaction summaries, assistants, reply versions, bookmarks, folders, and saved attachments. Restore merges the archive into existing data and keeps the device copy when IDs conflict. The ZIP is readable without a passphrase. Image creations can be exported separately from **Images → History**. See the [backup format](BACKUP-FORMAT.md) for the exact contents and version support.
+- **ZIP backup.** **Settings → Back up & restore** saves chat transcripts, active compaction summaries, assistants, reply versions, bookmarks, folders, and saved attachments. Restore merges the archive into existing data and keeps the device copy when IDs conflict. The ZIP is readable without a passphrase. Image creations can be exported separately from **Settings → Back up & restore → Export generated images**. See the [backup format](BACKUP-FORMAT.md) for the exact contents and version support.
 
 ## Build and test
 

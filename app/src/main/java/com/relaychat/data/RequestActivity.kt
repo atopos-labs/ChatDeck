@@ -16,6 +16,12 @@ enum class RequestFailure(val label: String) {
     AUTHENTICATION("Authentication failed"), PAYMENT("Billing or quota"),
     RATE_LIMIT("Rate limited"), TIMEOUT("Timed out"), CONNECTION("Connection failed"),
     SECURE_CONNECTION("Secure connection failed"), PROVIDER("Provider unavailable"),
+    CONFIGURATION("Provider or model settings required"), MODEL_NOT_FOUND("Model or endpoint not found"),
+    CONTEXT_LIMIT("Context limit exceeded"), OUTPUT_LIMIT("Output limit reached"),
+    UNSUPPORTED_INPUT("Unsupported attachment type"), PAYLOAD_LIMIT("Upload limit exceeded"), FILTERED("Reply filtered by provider"),
+    NO_REPLY("Provider returned no text"), INCOMPLETE("Reply ended early"),
+    INVALID_RESPONSE("Unreadable provider response"), REDIRECT("Provider redirected the request"),
+    TOOL_REQUIRED("The model requested an unsupported tool"),
     REJECTED("Request rejected"), OTHER("Reason unavailable");
 
     companion object {
@@ -24,8 +30,12 @@ enum class RequestFailure(val label: String) {
             return response.requestFailure ?: when (response.statusCode ?: 0) {
                 401, 403 -> AUTHENTICATION
                 402 -> PAYMENT
+                404 -> MODEL_NOT_FOUND
+                413 -> PAYLOAD_LIMIT
+                415 -> UNSUPPORTED_INPUT
                 408, 504 -> TIMEOUT
                 429 -> RATE_LIMIT
+                in 300..399 -> REDIRECT
                 in 500..599 -> PROVIDER
                 in 400..499 -> REJECTED
                 else -> OTHER

@@ -311,8 +311,8 @@ class ChatApi(
             val generation = options?.generation ?: GenerationPreferences()
             val streaming = generation.streaming != false
             val search = generation.webSearch ?: webSearch
-            if (!provider.enabled) throw ChatFailure("Enable ${provider.label} in Settings to send a message.")
-            if (search && !model.supportsNativeWebSearch()) throw ChatFailure("Web search is unavailable for this model.")
+            if (!provider.enabled) throw ChatFailure("Enable ${provider.label} in Settings to send a message.", requestFailure = RequestFailure.CONFIGURATION)
+            if (search && !model.supportsNativeWebSearch()) throw ChatFailure("Web search is unavailable for this model.", requestFailure = RequestFailure.CONFIGURATION)
             val url = when (provider) {
                 is CustomProvider -> provider.endpoint(provider.chatPath, model.id, streaming)
                 is Provider -> url(provider).apply {
@@ -346,7 +346,7 @@ class ChatApi(
                     try {
                         response.use {
                             if (!it.isSuccessful) throw chatHttpFailure(provider, it)
-                            val source = it.body?.source() ?: throw ChatFailure("The provider sent an empty response.")
+                            val source = it.body?.source() ?: throw ChatFailure("The provider sent an empty response.", requestFailure = RequestFailure.INVALID_RESPONSE)
                             val events = StreamEvents(provider, readTrailingUsage)
                             val consume = consume@{ event: ServerEvent ->
                                 events.consume(event).forEach { delta ->
@@ -370,7 +370,7 @@ class ChatApi(
                     } catch (failure: IOException) {
                         close(connectionFailure(provider.label, failure, readingReply = true))
                     } catch (_: Exception) {
-                        close(ChatFailure("The provider returned an unreadable reply. You can retry."))
+                        close(ChatFailure("The provider returned an unreadable reply. You can retry.", requestFailure = RequestFailure.INVALID_RESPONSE))
                     }
                 }
             })
@@ -387,7 +387,7 @@ class ChatApi(
         options: ChatRequestOptions? = null
     ): Request.Builder =
         Request.Builder().url(url).apply {
-            if (provider.requiresKey && key.isNullOrEmpty()) throw ChatFailure("Add a ${provider.label} API key in Settings.")
+            if (provider.requiresKey && key.isNullOrEmpty()) throw ChatFailure("Add a ${provider.label} API key in Settings.", requestFailure = RequestFailure.AUTHENTICATION)
             if (provider is CustomProvider) {
                 require(url.isHttps && url.username.isEmpty() && url.password.isEmpty())
             }
@@ -601,16 +601,28 @@ internal fun JSONObject.exceedsContextWindow(): Boolean {
         contextErrorMessage.containsMatchIn(error.string("message").orEmpty())
 }
 
+internal fun JSONObject.inputFailure(status: Int? = null): ChatFailure? {
+    if (exceedsContextWindow()) return ChatFailure(CONTEXT_LIMIT_MESSAGE, statusCode = status, requestFailure = RequestFailure.CONTEXT_LIMIT)
+    val error = optJSONObject("error") ?: this
+    val code = error.string("code") ?: error.string("type")
+    return when (code) {
+        "unsupported_image", "unsupported_media_type", "unsupported_image_format", "unsupported_input_modality" ->
+            ChatFailure("The provider can’t read this attachment. Change the file or choose another model.",
+                statusCode = status, requestFailure = RequestFailure.UNSUPPORTED_INPUT)
+        else -> null
+    }
+}
+
 private fun chatHttpFailure(provider: ProviderProfile, response: Response): ChatFailure {
     if (response.code == 400 || response.code == 422) {
-        val exceedsContext = try {
-            JSONObject(response.peekBody(16L * 1024).string()).exceedsContextWindow()
+        val specific = try {
+            JSONObject(response.peekBody(16L * 1024).string()).inputFailure(response.code)
         } catch (_: IOException) {
-            false
+            null
         } catch (_: JSONException) {
-            false
+            null
         }
-        if (exceedsContext) return ChatFailure(CONTEXT_LIMIT_MESSAGE, statusCode = response.code)
+        if (specific != null) return specific
     }
     return httpFailure(provider, response.code, response.header("Retry-After"))
 }
@@ -621,6 +633,7 @@ private fun httpFailure(provider: ProviderProfile, code: Int, retryAfter: String
         401, 403 -> "${provider.label} denied access. Check your API key and model permissions."
         402 -> "${provider.label} requires more credits for this request. Check your provider balance."
         404 -> "${provider.label} couldn’t find this model. Choose another model and retry."
+        415 -> "${provider.label} can’t read this attachment type. Change the file or choose another model."
         413 -> "The request exceeds ${provider.label}’s upload size limit. Try a smaller attachment or a shorter chat."
         408, 504 -> "${provider.label} timed out. Try again shortly."
         429 -> "${provider.label} limited this request. Check your quota or billing, or try again shortly."
@@ -704,14 +717,11 @@ private fun List<ChatTurn>.withoutText(model: ChatModel): List<ChatTurn> {
         }
     }
     val current = lastOrNull { it.role == Role.USER }
-    if (current == null || current.text.isNotBlank() || current.attachments.isEmpty() ||
-        supportedMedia(current).size != current.attachments.size) {
-        throw ChatFailure("${model.label} has Text input disabled. Send a supported media attachment without text or enable Text input.")
+    if (current == null || current.attachments.isEmpty() ||
+        any { it.text.isNotBlank() || supportedMedia(it).size != it.attachments.size }) {
+        throw ChatFailure("${model.label} has Text input disabled. Choose a compatible model or start a new chat with supported media.")
     }
-    return mapNotNull { turn ->
-        val media = supportedMedia(turn)
-        if (media.isEmpty()) null else turn.copy(text = "", attachments = media)
-    }
+    return filter { it.attachments.isNotEmpty() }.map { it.copy(text = "") }
 }
 
 private fun contentParts(protocol: ChatProtocol, turn: ChatTurn): JSONArray = JSONArray().apply {

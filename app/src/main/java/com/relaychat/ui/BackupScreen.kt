@@ -64,7 +64,7 @@ private val backupMimeTypes = arrayOf(
 )
 
 @Composable
-fun BackupScreen(onBack: () -> Unit, viewModel: BackupViewModel = viewModel()) {
+fun BackupScreen(onBack: () -> Unit, onOpenImages: () -> Unit, viewModel: BackupViewModel = viewModel()) {
     val colors = MaterialTheme.colorScheme
     val createBackup = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip")
@@ -81,6 +81,7 @@ fun BackupScreen(onBack: () -> Unit, viewModel: BackupViewModel = viewModel()) {
     }
     val working = viewModel.working
     val scroll = rememberScrollState()
+    var coverageOpen by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(working, viewModel.error, viewModel.exportResult, viewModel.restoreResult) {
         if (working || viewModel.error != null || viewModel.exportResult != null || viewModel.restoreResult != null) {
             scroll.animateScrollTo(0)
@@ -94,13 +95,22 @@ fun BackupScreen(onBack: () -> Unit, viewModel: BackupViewModel = viewModel()) {
                 .verticalScroll(scroll).padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(
-                "Backups are ZIP files saved wherever you choose. They include chat titles, messages, " +
-                    "reply versions, response details, chat summaries, assistants, saved attachments, folders, " +
-                    "timestamps, model choices, pins, and message bookmarks. API keys and provider settings are never included.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant
-            )
+            SettingsSectionTitle("Chat backup")
+            Text("Chats, attachments, bookmarks, folders and assistants are included in the ZIP.",
+                style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+            Text("Saved prompts, schedules, generated images and API keys are excluded.",
+                style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+            TextButton(onClick = { coverageOpen = !coverageOpen }) {
+                ActionLabel(if (coverageOpen) GlyphShape.UP else GlyphShape.DOWN,
+                    if (coverageOpen) "Hide backup details" else "View backup details")
+            }
+            if (coverageOpen) {
+                Text("Saved chats include transcripts, timestamps, model selections, pins, archive status, " +
+                    "reply versions, reply details and active summaries. Empty folders and chat folder assignments are included.",
+                    style = MaterialTheme.typography.bodySmall)
+                Text("Private chats, drafts, request and usage history, provider profiles, credentials and app preferences are also excluded.",
+                    style = MaterialTheme.typography.bodySmall)
+            }
             if (working) {
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -134,8 +144,14 @@ fun BackupScreen(onBack: () -> Unit, viewModel: BackupViewModel = viewModel()) {
                 buttonLabel = "Choose backup file",
                 enabled = !working,
                 filled = false,
-                onClick = { openBackup.launch(backupMimeTypes) }
+                onClick = {
+                    try { openBackup.launch(backupMimeTypes) }
+                    catch (_: android.content.ActivityNotFoundException) { viewModel.restorePickerUnavailable() }
+                }
             )
+            TextButton(onClick = onOpenImages, enabled = !working) {
+                ActionLabel(GlyphShape.IMAGE, "Export generated images")
+            }
             BackupReminderSettings(viewModel.reminderFrequency, viewModel.lastBackupAt, !working, viewModel::saveReminder)
             Spacer(Modifier.height(2.dp))
             Text(

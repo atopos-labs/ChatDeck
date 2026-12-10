@@ -62,7 +62,7 @@ fun ActiveTasksPanel(
         notificationsAllowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
     Column(Modifier.fillMaxSize()) {
-        PageHeader("Active tasks", onBack)
+        PageHeader("Active chat tasks", onBack)
         Column(
             modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -74,7 +74,7 @@ fun ActiveTasksPanel(
             }
             if (generatingTitle) TaskCard("Generating a chat title", titleChatTitle, titleModelLabel, onOpenTitle)
             if (!isActive && !generatingTitle) {
-                Text("No active tasks", style = MaterialTheme.typography.titleMedium)
+                Text("No active chat tasks", style = MaterialTheme.typography.titleMedium)
                 Text("Replies, title updates, and chat compaction appear here while they’re running.", style = MaterialTheme.typography.bodySmall)
             }
             if (!notificationsAllowed) {

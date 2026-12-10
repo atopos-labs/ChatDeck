@@ -27,18 +27,15 @@ import com.relaychat.data.ChatCompaction
 import com.relaychat.data.COMPACTION_RECENT_TURNS
 import com.relaychat.data.Message
 import com.relaychat.data.Role
-import com.relaychat.data.compactedTextContextCharacters
 import com.relaychat.data.compactionPrefix
-import com.relaychat.data.estimatedTextTokens
-import com.relaychat.data.pendingTextContextCharacters
+import com.relaychat.data.chatContextHistory
 import com.relaychat.data.recentMessages
-import com.relaychat.data.textContextCharacters
 import java.text.NumberFormat
 
 @Composable
 internal fun ChatContextMeter(
     chatId: String?, limit: Int?, messages: List<Message>, draft: String, attachments: List<ChatAttachment>,
-    systemPrompt: String?,
+    systemPrompt: String?, includesText: Boolean,
     compaction: ChatCompaction?, compacting: Boolean, fullContextNextSend: Boolean, enabled: Boolean,
     onCompact: (() -> Unit)?, onToggleFullContext: (() -> Unit)?
 ) {
@@ -46,26 +43,32 @@ internal fun ChatContextMeter(
         messages.compactionPrefix().recentMessages(compaction).any { it.role == Role.USER }
     }
     val canCompact = onCompact != null && olderTurns
-    if (limit == null && compaction == null && !canCompact && !compacting && !fullContextNextSend) return
+    val fullHistory = remember(messages) { messages.chatContextHistory(null) }
+    val requestHistory = remember(messages, compaction, fullHistory) {
+        if (compaction == null) fullHistory else messages.chatContextHistory(compaction)
+    }
+    val before = fullHistory.estimate(draft, attachments, systemPrompt, includesText)
+    val after = requestHistory.estimate(draft, attachments, systemPrompt, includesText)
+    val next = if (fullContextNextSend) before else after
+    val hasMedia = next.mediaFiles > 0
+    if ((limit == null || !includesText) && !hasMedia && compaction == null && !canCompact && !compacting && !fullContextNextSend) return
 
     var showOptions by remember(chatId) { mutableStateOf(false) }
-    val fullHistory = remember(messages) { messages.textContextCharacters() }
-    val requestHistory = remember(messages, compaction, fullHistory) {
-        if (compaction == null) fullHistory else messages.compactedTextContextCharacters(compaction)
-    }
-    val draftCharacters = pendingTextContextCharacters(draft, attachments, systemPrompt)
-    val before = estimatedTextTokens(fullHistory + draftCharacters)
-    val after = estimatedTextTokens(requestHistory + draftCharacters)
-    val next = if (fullContextNextSend) before else after
     val numbers = remember { NumberFormat.getIntegerInstance() }
-    val count = if (compaction == null || fullContextNextSend) numbers.format(next) else "${numbers.format(before)} → ${numbers.format(after)}"
-    val capacity = limit?.let { " / ${numbers.format(it)}" }.orEmpty()
+    val capacity = limit?.takeUnless { hasMedia }?.let { " / ${numbers.format(it)}" }.orEmpty()
     Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 6.dp)) {
-        Text("Estimated text context $count$capacity tokens", style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (limit != null && limit > 0) {
+        if (includesText) {
+            Text("Estimated text context ${numbers.format(next.textTokens)}$capacity tokens",
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (hasMedia) {
+            val files = if (next.mediaFiles == 1) "1 media attachment" else "${next.mediaFiles} media attachments"
+            Text("$files · media tokens unknown", style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (limit != null && limit > 0 && includesText && !hasMedia) {
             Spacer(Modifier.height(4.dp))
-            val fraction = animateFloatAsState((next.toFloat() / limit).coerceIn(0f, 1f),
+            val fraction = animateFloatAsState((next.textTokens.toFloat() / limit).coerceIn(0f, 1f),
                 tween(CONTENT_MOTION_MS), label = "Context usage")
             LinearProgressIndicator(progress = { fraction.value }, modifier = Modifier.fillMaxWidth())
         }
@@ -87,14 +90,15 @@ internal fun ChatContextMeter(
             title = { Text(if (canCompact) "Compact chat" else "Chat context") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (compaction != null) {
-                        Text("Estimated text tokens before compaction ${numbers.format(before)}")
-                        Text("Estimated text tokens after compaction ${numbers.format(after)}")
+                    if (compaction != null && includesText) {
+                        Text("Estimated text tokens before compaction ${numbers.format(before.textTokens)}")
+                        Text("Estimated text tokens after compaction ${numbers.format(after.textTokens)}")
                     }
                     if (canCompact) {
                         Text("Your selected model summarizes older text using API tokens. The latest $COMPACTION_RECENT_TURNS user turns and replies stay verbatim. Older media is represented by filenames.")
                     }
-                    if (limit != null) Text("ChatDeck can also compact automatically when you send near this model’s context limit.")
+                    if (limit != null) Text("Automatic compaction uses estimated text tokens. Media tokens depend on the provider.")
+                    if (hasMedia) Text("The total context size is unknown because this request includes media.")
                     Text("The full transcript stays available to read and search.")
                     if ((compaction != null || fullContextNextSend) && onToggleFullContext != null) {
                         TextButton(onClick = { close(); onToggleFullContext() }, enabled = enabled) {

@@ -6,6 +6,11 @@ internal class PromptTemplate(private val text: String) {
     private val matches = placeholder.findAll(text).toList()
     val variables = matches.map { it.groupValues[1] }.distinct()
 
+    fun expandedLength(values: Map<String, String>): Long = text.length.toLong() + matches.sumOf { match ->
+        val value = values[match.groupValues[1]]
+        (value?.takeIf { it.isNotBlank() }?.length?.minus(match.value.length) ?: 0).toLong()
+    }
+
     // Keep empty fields visible in the preview and insert values without parsing them again.
     fun preview(values: Map<String, String>, maxLength: Int): String? = buildString {
         var start = 0

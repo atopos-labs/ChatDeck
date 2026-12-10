@@ -6,6 +6,7 @@ import com.relaychat.data.GenerationPreferences
 import com.relaychat.data.Provider
 import com.relaychat.data.ReplyMetadata
 import com.relaychat.data.ReplyUsage
+import com.relaychat.data.RequestFailure
 import com.relaychat.data.Role
 import com.relaychat.data.decodeReplyMetadata
 import com.relaychat.data.encode
@@ -114,6 +115,7 @@ class ChatStreamEventsTest {
         }.exceptionOrNull()
         assertTrue(failure is ChatFailure)
         assertTrue(failure?.message.orEmpty().contains("output limit"))
+        assertEquals(RequestFailure.OUTPUT_LIMIT, failure?.let { RequestFailure.from(it) })
         assertEquals(listOf(ChatStreamEvent.ReasoningDelta("Checking details"), ChatStreamEvent.TextDelta("Partial answer"),
             ChatStreamEvent.Usage(ReplyUsage(9, 0, 9))), result)
     }

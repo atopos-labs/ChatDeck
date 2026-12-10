@@ -93,7 +93,9 @@ fun RequestActivityScreen(
     conversationTitles: Map<String, String> = emptyMap(),
     scheduleTitles: Map<String, String> = emptyMap(),
     availableModels: List<ChatModel> = emptyList(),
-    spendLaunch: Int = 0
+    spendLaunch: Int = 0,
+    onOpenChat: (String) -> Unit = {},
+    onOpenSchedule: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val store = remember(context) { RequestActivityStore.get(context) }
@@ -116,7 +118,6 @@ fun RequestActivityScreen(
     }
     var spendGroup by rememberSaveable { mutableStateOf(SpendGroup.CHAT) }
     val listState = rememberLazyListState()
-    LaunchedEffect(tab, spendLaunch) { listState.scrollToItem(0) }
 
     val allStart = remember(entries, today, zone) {
         entries.minOfOrNull { it.localTime(zone).toLocalDate() }?.coerceAtMost(today) ?: today
@@ -157,13 +158,18 @@ fun RequestActivityScreen(
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val tabs: @Composable () -> Unit = {
                 UsageTab.entries.forEach { choice ->
-                    Tab(selected = tab == choice, onClick = { tab = choice }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Tab(selected = tab == choice, onClick = {
+                        if (tab != choice) {
+                            tab = choice
+                            scope.launch { listState.scrollToItem(0) }
+                        }
+                    }, modifier = Modifier.heightIn(min = 48.dp)) {
                         Text(choice.label, modifier = Modifier.padding(horizontal = 4.dp),
                             style = MaterialTheme.typography.titleSmall, maxLines = 1)
                     }
                 }
             }
-            if (maxWidth / LocalDensity.current.fontScale < 200.dp) {
+            if (maxWidth / LocalDensity.current.fontScale < 288.dp) {
                 ScrollableTabRow(selectedTabIndex = tab.ordinal, edgePadding = 0.dp,
                     containerColor = MaterialTheme.colorScheme.background, tabs = tabs)
             } else {
@@ -239,7 +245,16 @@ fun RequestActivityScreen(
                     UsageOverview(filtered, window, zone, modelLabels, onModel = { model = it })
                 }
             } else {
-                items(filtered) { entry -> RequestLogRow(entry, zone, entry.providerLabel(providerLabels)) }
+                items(filtered) { entry ->
+                    val chatId = entry.conversationId?.takeIf(conversationTitles::containsKey)
+                    val scheduleId = entry.scheduleId?.takeIf(scheduleTitles::containsKey)
+                    RequestLogRow(
+                        entry, zone, entry.providerLabel(providerLabels),
+                        sourceTitle = scheduleId?.let(scheduleTitles::get) ?: chatId?.let(conversationTitles::get),
+                        onOpenChat = chatId?.let { { onOpenChat(it) } },
+                        onOpenSchedule = scheduleId?.let { { onOpenSchedule(it) } }
+                    )
+                }
             }
             item("retention") {
                 Text("This device keeps up to ${usageNumber(RequestActivityStore.MAX_ENTRIES)} recent requests.",
@@ -316,7 +331,11 @@ internal fun UsagePanel(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun RequestLogRow(entry: RequestActivity, zone: ZoneId, providerLabel: String) {
+@OptIn(ExperimentalLayoutApi::class)
+private fun RequestLogRow(
+    entry: RequestActivity, zone: ZoneId, providerLabel: String, sourceTitle: String?,
+    onOpenChat: (() -> Unit)?, onOpenSchedule: (() -> Unit)?
+) {
     val colors = MaterialTheme.colorScheme
     val date = entry.localTime(zone).format(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT))
     val status = when (entry.status) {
@@ -331,6 +350,7 @@ private fun RequestLogRow(entry: RequestActivity, zone: ZoneId, providerLabel: S
                 color = if (entry.status == RequestStatus.ERROR) colors.error else colors.onSurfaceVariant)
         }
         Text("$providerLabel · ${entry.source.label} · $date", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        sourceTitle?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
         if (entry.status == RequestStatus.ERROR) {
             Text(entry.failure?.label ?: "Reason unavailable", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         }
@@ -339,6 +359,12 @@ private fun RequestLogRow(entry: RequestActivity, zone: ZoneId, providerLabel: S
         val elapsed = if (entry.elapsedMs < 1000) "${entry.elapsedMs} ms"
         else String.format(Locale.getDefault(), "%.1f s", entry.elapsedMs / 1000.0)
         Text("Input $input · Output $output · $elapsed", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+        if (onOpenChat != null || onOpenSchedule != null) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                onOpenChat?.let { TextButton(onClick = it) { Text("Open chat") } }
+                onOpenSchedule?.let { TextButton(onClick = it) { Text("Open schedule") } }
+            }
+        }
         HorizontalDivider(Modifier.padding(top = 6.dp), color = colors.outlineVariant)
     }
 }

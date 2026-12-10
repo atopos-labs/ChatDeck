@@ -72,7 +72,8 @@ data class BookmarkedMessage(
     val title: String,
     val text: String,
     val bodyMatches: Boolean,
-    val bodyBytes: Int
+    val bodyBytes: Int,
+    val attachmentData: String = ""
 )
 
 @Entity
@@ -93,7 +94,8 @@ data class MessageSearchHit(
 )
 
 internal const val BOOKMARK_SEARCH_SQL = """
-    SELECT Message.id AS messageId, Message.conversationId, Conversation.title, substr(Message.text, 1, 280) AS text,
+    SELECT Message.id AS messageId, Message.conversationId, Conversation.title, substr(Message.text, 1, 1600) AS text,
+           Message.attachmentData,
            CASE WHEN :term <> '' THEN instr(lower(Message.text), lower(:term)) > 0 ELSE 0 END AS bodyMatches,
            CASE WHEN :term = '' THEN 0
                 WHEN length(CAST(Message.text AS BLOB)) != length(Message.text)

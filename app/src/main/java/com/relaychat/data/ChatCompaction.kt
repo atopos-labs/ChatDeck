@@ -90,6 +90,27 @@ internal fun pendingTextContextCharacters(prompt: String, attachments: List<Chat
 internal fun List<Message>.compactedTextContextCharacters(active: ChatCompaction?): Long =
     recentMessages(active).textContextCharacters() + (active?.asTurn()?.text?.length ?: 0)
 
+internal data class ChatContextEstimate(val textTokens: Long, val mediaFiles: Int)
+
+internal data class ChatContextHistory(val textCharacters: Long, val mediaFiles: Int) {
+    fun estimate(
+        prompt: String, attachments: List<ChatAttachment>, systemPrompt: String?, includeText: Boolean = true
+    ): ChatContextEstimate {
+        val textTokens = if (includeText) {
+            estimatedTextTokens(textCharacters + pendingTextContextCharacters(prompt, attachments, systemPrompt))
+        } else 0
+        return ChatContextEstimate(textTokens, mediaFiles + attachments.count { !it.isText })
+    }
+}
+
+internal fun List<Message>.chatContextHistory(active: ChatCompaction?): ChatContextHistory {
+    val history = recentMessages(active).requestMessages()
+    val files = history.flatMap { runCatching { decodeAttachments(it.attachmentData) }.getOrDefault(emptyList()) }
+    val characters = history.sumOf { it.text.length.toLong() } + files.filter { it.isText }.sumOf { it.size } +
+        (active?.asTurn()?.text?.length ?: 0)
+    return ChatContextHistory(characters, files.count { !it.isText })
+}
+
 internal fun shouldAutoCompact(contextLimit: Int?, inputTokens: Long, reservedOutputTokens: Int): Boolean {
     if (contextLimit == null || contextLimit <= 0) return false
     val threshold = (contextLimit * 85L + 99) / 100

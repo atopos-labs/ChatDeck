@@ -1,9 +1,12 @@
 package com.relaychat.ui
 
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import android.text.format.DateUtils
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -22,10 +25,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
@@ -33,17 +36,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -58,7 +60,6 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -90,9 +91,8 @@ fun ChatDrawer(
     searchMessages: (String, Int, MessageSearchSort, AssistantFilter?, Set<String>?, Boolean) -> Flow<List<MessageSearchHit>>,
     onClose: () -> Unit,
     onSettings: () -> Unit,
-    onBookmarks: () -> Unit,
+    onLibrary: () -> Unit,
     onScheduledPrompts: () -> Unit,
-    onImages: () -> Unit,
     onNewChat: () -> Unit,
     onNewPrivateChat: (() -> Unit)?,
     onOpen: (String) -> Unit,
@@ -108,7 +108,6 @@ fun ChatDrawer(
     val focus = LocalFocusManager.current
     val density = LocalDensity.current
     val keyboardVisible = WindowInsets.ime.getBottom(density) > 0
-    val compactWidth = LocalConfiguration.current.screenWidthDp / density.fontScale < 280
     val context = LocalContext.current
     val folderStore = remember(context) { ChatFolders(context) }
     val folderState by remember(folderStore) { folderStore.observe() }
@@ -122,8 +121,9 @@ fun ChatDrawer(
     var deleteFolder by rememberSaveable { mutableStateOf<String?>(null) }
     var moveChat by rememberSaveable { mutableStateOf<String?>(null) }
     var selectMode by rememberSaveable { mutableStateOf(false) }
-    var selected by remember { mutableStateOf(setOf<String>()) }
-    var pendingBulkDelete by remember { mutableStateOf<Set<String>?>(null) }
+    val selectionSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() })
+    var selected by rememberSaveable(stateSaver = selectionSaver) { mutableStateOf(emptySet()) }
+    var pendingBulkDelete by rememberSaveable { mutableStateOf<List<String>?>(null) }
     var sortCreated by rememberSaveable { mutableStateOf(false) }
     var folderMenu by remember { mutableStateOf(false) }
     var historyActions by remember { mutableStateOf(false) }
@@ -151,11 +151,31 @@ fun ChatDrawer(
     val titleMatches = (if (query.isEmpty()) scoped else scoped.filter {
         it.title.contains(query, ignoreCase = true)
     }).sortedWith(compareByDescending<Conversation> { it.pinned }
-        .thenByDescending { if (sortCreated) it.createdAt else it.updatedAt }
+        .thenByDescending { if (sortCreated) it.createdAt ?: it.updatedAt else it.updatedAt }
         .thenBy { it.id })
+    val zone = ZoneId.systemDefault()
+    val today = LocalDate.now(zone)
+    val historySections = remember(titleMatches, sortCreated, today, zone, query) {
+        buildMap<String, String> {
+            if (query.isNotEmpty()) return@buildMap
+            var previous: String? = null
+            for (chat in titleMatches) {
+                val timestamp = if (sortCreated) chat.createdAt ?: chat.updatedAt else chat.updatedAt
+                val date = Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate()
+                val label = when {
+                    chat.pinned -> "Pinned"
+                    !date.isBefore(today) -> "Today"
+                    date == today.minusDays(1) -> "Yesterday"
+                    date.isAfter(today.minusDays(7)) -> "Previous 7 days"
+                    else -> "Earlier"
+                }
+                if (label != previous) put(chat.id, label)
+                previous = label
+            }
+        }
+    }
     val matchingTitleIds = titleMatches.mapTo(hashSetOf()) { it.id }
-    val visibleSelectedIds = selected.intersect(matchingTitleIds)
-    LaunchedEffect(matchingTitleIds) { selected = selected.intersect(matchingTitleIds) }
+    val selectedChatIds = conversations.mapNotNullTo(hashSetOf()) { chat -> chat.id.takeIf(selected::contains) }
     val messageMatches: List<MessageSearchHit>? = if (query.isEmpty() || selectMode) emptyList() else key(query, messageSort, assistantFilter, folderChatIds, showArchived) {
         val matches = remember(searchMessages) {
             flow<List<MessageSearchHit>?> {
@@ -168,52 +188,15 @@ fun ChatDrawer(
     }
 
     Column(Modifier.fillMaxSize().imePadding()) {
-        if (!keyboardVisible) {
-            Row(
-                Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp, top = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                BrandMark(32.dp)
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    "Chats", Modifier.weight(1f).semantics { heading() },
-                    style = MaterialTheme.typography.titleLarge
-                )
-                GlyphButton(GlyphShape.CLOSE, "Close chat history", onClose)
-            }
-        }
-        Column(Modifier.padding(horizontal = 14.dp)) {
-            if (!keyboardVisible) {
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Button(
-                        onClick = { focus.clearFocus(); onNewChat() },
-                        enabled = !busy,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                        shape = MaterialTheme.shapes.medium
-                    ) {
-                        ActionLabel(GlyphShape.PLUS, "New chat")
-                    }
-                    Surface(shape = MaterialTheme.shapes.medium, color = colors.primaryContainer) {
-                        GlyphButton(
-                            GlyphShape.LOCK, "New private chat", { focus.clearFocus(); onNewPrivateChat?.invoke() },
-                            enabled = onNewPrivateChat != null, tint = colors.onPrimaryContainer
-                        )
-                    }
-                }
-            }
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it.take(100) },
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                label = {
+                placeholder = {
                     Text(when {
                         showArchived -> "Search archive"
-                        keyboardVisible || compactWidth -> "Search history"
-                        else -> "Search chats and messages"
+                        else -> "Search chats"
                     },
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
@@ -223,10 +206,24 @@ fun ChatDrawer(
                 leadingIcon = { Glyph(GlyphShape.SEARCH, colors.onSurfaceVariant) },
                 trailingIcon = if (search.isNotEmpty()) {
                     { GlyphButton(GlyphShape.CLOSE, "Clear search", { search = "" }) }
-                } else null,
-                shape = MaterialTheme.shapes.medium
+                } else {
+                    { GlyphButton(GlyphShape.CLOSE, "Close chat history", onClose) }
+                },
+                shape = RoundedCornerShape(28.dp)
             )
             if (!keyboardVisible) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    DrawerDestination(GlyphShape.EDIT, "New chat", Modifier.weight(1f), enabled = !busy) {
+                        focus.clearFocus()
+                        onNewChat()
+                    }
+                    GlyphButton(GlyphShape.LOCK, "New private chat", { focus.clearFocus(); onNewPrivateChat?.invoke() },
+                        enabled = onNewPrivateChat != null)
+                }
+                DrawerDestination(GlyphShape.LAYERS, "Library", Modifier.fillMaxWidth()) {
+                    focus.clearFocus()
+                    onLibrary()
+                }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) {
                         TextButton(onClick = { folderMenu = true }) {
@@ -318,11 +315,11 @@ fun ChatDrawer(
                 }
                 if (selectMode) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { selected = matchingTitleIds }, enabled = matchingTitleIds.isNotEmpty()) { Text("Select matches") }
+                        TextButton(onClick = { selected = selected + matchingTitleIds }, enabled = matchingTitleIds.isNotEmpty()) { Text("Select matches") }
                         TextButton(
-                            onClick = { pendingBulkDelete = visibleSelectedIds },
-                            enabled = visibleSelectedIds.isNotEmpty() && !busy
-                        ) { Text("Delete (${visibleSelectedIds.size})", color = colors.error) }
+                            onClick = { pendingBulkDelete = ArrayList(selectedChatIds) },
+                            enabled = selectedChatIds.isNotEmpty() && !busy
+                        ) { Text("Delete (${selectedChatIds.size})", color = colors.error) }
                     }
                 }
                 if (query.isNotEmpty() && !selectMode) {
@@ -396,6 +393,7 @@ fun ChatDrawer(
                     item(key = "titles-heading") { HistoryHeading("Chat titles") }
                 }
                 items(titleMatches, key = { it.id }) { chat ->
+                    historySections[chat.id]?.let { HistoryHeading(it) }
                     HistoryRow(
                         modifier = Modifier.animateItem(),
                         chat = chat,
@@ -403,10 +401,10 @@ fun ChatDrawer(
                         active = chat.id == activeId,
                         busy = busy,
                         onOpen = {
-                            if (selectMode) selected = if (chat.id in visibleSelectedIds) visibleSelectedIds - chat.id else visibleSelectedIds + chat.id
+                            if (selectMode) selected = if (chat.id in selected) selected - chat.id else selected + chat.id
                             else { focus.clearFocus(); onOpen(chat.id) }
                         },
-                        checked = selectMode && chat.id in visibleSelectedIds,
+                        checked = selectMode && chat.id in selected,
                         selectMode = selectMode,
                         onMove = { moveChat = chat.id },
                         onPinToggle = { onSetPinned(chat.id, !chat.pinned) },
@@ -420,21 +418,17 @@ fun ChatDrawer(
             }
         }
         if (!keyboardVisible) {
-            Surface(
-                Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 8.dp),
-                shape = MaterialTheme.shapes.large, color = colors.surfaceContainer,
-                border = BorderStroke(1.dp, colors.outlineVariant), shadowElevation = 3.dp
-            ) {
-                Column(Modifier.padding(4.dp)) {
-                    Row(Modifier.fillMaxWidth()) {
-                        DrawerDestination(GlyphShape.IMAGE, "Images", compactWidth, Modifier.weight(1f)) { focus.clearFocus(); onImages() }
-                        DrawerDestination(GlyphShape.CALENDAR, "Schedules", compactWidth, Modifier.weight(1f), "Scheduled prompts") {
-                            focus.clearFocus(); onScheduledPrompts()
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth()) {
-                        DrawerDestination(GlyphShape.BOOKMARK, "Bookmarks", compactWidth, Modifier.weight(1f)) { focus.clearFocus(); onBookmarks() }
-                        DrawerDestination(GlyphShape.SETTINGS, "Settings", compactWidth, Modifier.weight(1f)) { focus.clearFocus(); onSettings() }
+            HorizontalDivider(color = colors.outlineVariant)
+            BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp)) {
+                val compact = maxWidth / density.fontScale < 265.dp
+                val openSchedules = { focus.clearFocus(); onScheduledPrompts() }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    DrawerDestination(GlyphShape.SETTINGS, "Settings", Modifier.weight(1f)) { focus.clearFocus(); onSettings() }
+                    if (compact) {
+                        GlyphButton(GlyphShape.CALENDAR, "Scheduled prompts", openSchedules)
+                    } else {
+                        DrawerDestination(GlyphShape.CALENDAR, "Schedules", Modifier.weight(1f),
+                            description = "Scheduled prompts", onClick = openSchedules)
                     }
                 }
             }
@@ -491,7 +485,8 @@ fun ChatDrawer(
         }, confirmButton = {}, dismissButton = { TextButton(onClick = { moveChat = null }) { Text("Cancel") } })
     }
     pendingBulkDelete?.let { requested ->
-        val chatsToDelete = titleMatches.filter { it.id in requested }
+        val requestedIds = requested.toSet()
+        val chatsToDelete = conversations.filter { it.id in requestedIds }
         AlertDialog(
             onDismissRequest = { pendingBulkDelete = null },
             title = { Text("Delete ${chatsToDelete.size} chats?") },
@@ -563,8 +558,8 @@ private val MessageSearchSort.label: String
 @Composable
 private fun HistoryHeading(title: String) {
     Text(
-        title, Modifier.padding(top = 4.dp).semantics { heading() },
-        style = MaterialTheme.typography.titleMedium
+        title, Modifier.padding(start = 9.dp, top = 10.dp, bottom = 3.dp).semantics { heading() },
+        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
     )
 }
 
@@ -589,7 +584,6 @@ private fun MessageResult(match: MessageSearchHit, query: String, assistantName:
     Surface(
         onClick = onOpen,
         color = colors.surface,
-        border = BorderStroke(1.dp, colors.outline),
         shape = RoundedCornerShape(13.dp)
     ) {
         Row(
@@ -641,13 +635,10 @@ private fun HistoryRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (selectMode) Checkbox(checked = checked, onCheckedChange = null, modifier = Modifier.padding(end = 8.dp))
-            Glyph(
-                if (chat.pinned) GlyphShape.PIN else GlyphShape.CHAT,
-                if (active || chat.pinned) colors.primary else colors.onSurfaceVariant,
-                17.dp,
-                description = if (chat.pinned) "Pinned chat" else null
-            )
-            Spacer(Modifier.width(10.dp))
+            if (chat.pinned) {
+                Glyph(GlyphShape.PIN, colors.onSurfaceVariant, 16.dp, description = "Pinned chat")
+                Spacer(Modifier.width(8.dp))
+            }
             Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
                 Text(chat.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                 val relativeDate = DateUtils.getRelativeTimeSpanString(
@@ -699,37 +690,18 @@ private fun HistoryRow(
 private fun DrawerDestination(
     icon: GlyphShape,
     label: String,
-    stacked: Boolean,
     modifier: Modifier = Modifier,
     description: String = label,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
-    val contents: @Composable () -> Unit = {
-        Glyph(icon, colors.primary, 17.dp)
-        Text(
-            label,
-            Modifier.clearAndSetSemantics { contentDescription = description },
-            style = if (stacked) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
-            color = colors.onSurface,
-            textAlign = if (stacked) TextAlign.Center else TextAlign.Start
-        )
-    }
-    TextButton(
-        onClick = onClick, modifier = modifier.heightIn(min = 48.dp),
-        contentPadding = PaddingValues(horizontal = if (stacked) 4.dp else 8.dp, vertical = 8.dp),
-        shape = MaterialTheme.shapes.medium
-    ) {
-        if (stacked) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) { contents() }
-        } else {
-            Row(
-                Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) { contents() }
+    TextButton(onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = 48.dp),
+        contentPadding = PaddingValues(horizontal = 8.dp), shape = MaterialTheme.shapes.small) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Glyph(icon, LocalContentColor.current, 21.dp)
+            Text(label, Modifier.clearAndSetSemantics { contentDescription = description },
+                style = MaterialTheme.typography.titleSmall)
         }
     }
 }

@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.OpenableColumns
@@ -25,6 +26,7 @@ import com.relaychat.data.RequestActivityStore
 import com.relaychat.data.RequestFailure
 import com.relaychat.data.RequestSource
 import com.relaychat.data.RequestStatus
+import com.relaychat.data.orientFromExif
 import com.relaychat.network.ChatApi
 import com.relaychat.network.ChatFailure
 import com.relaychat.network.ImageAspect
@@ -222,6 +224,32 @@ internal class ImageStudio(
                 if (cursor.moveToFirst()) cursor.getString(0) else null
             }
         }.getOrNull()
+    }
+
+    suspend fun referenceThumbnail(uri: Uri, maxSide: Int): Bitmap? = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            if (bounds.outWidth < 1 || bounds.outHeight < 1) return@withContext null
+            val largestSide = maxOf(bounds.outWidth, bounds.outHeight)
+            val options = BitmapFactory.Options().apply {
+                inSampleSize = 1
+                while (largestSide / inSampleSize > maxSide) inSampleSize *= 2
+            }
+            val bitmap = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+                ?: return@withContext null
+            val orientation = runCatching {
+                resolver.openInputStream(uri)?.use {
+                    ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+                }
+            }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
+            bitmap.orientFromExif(orientation)
+        } catch (_: IOException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
     }
 
     fun share(image: ImageCreation) {

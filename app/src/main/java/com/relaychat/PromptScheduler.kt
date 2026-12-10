@@ -27,6 +27,7 @@ import androidx.work.await
 import androidx.work.workDataOf
 import com.relaychat.data.ChatDatabase
 import com.relaychat.data.ChatModel
+import com.relaychat.data.scheduledPromptRequirements
 import com.relaychat.data.ChatTurn
 import com.relaychat.data.Conversation
 import com.relaychat.data.CustomProvider
@@ -194,8 +195,11 @@ class ScheduledPromptWorker(context: Context, parameters: WorkerParameters) : Co
             val profile = config.provider(prompt.providerId)?.takeIf { it.enabled }
                 ?: throw ChatFailure("This provider is unavailable. Edit the scheduled prompt to choose another model.")
             val model = config.resolveModel(ChatModel(profile, prompt.modelId, prompt.modelLabel))
-            val connection = config.connection(profile)
             provider = model
+            scheduledPromptRequirements.failureFor(model)?.let {
+                throw ChatFailure("$it Edit the scheduled prompt to switch models.")
+            }
+            val connection = config.connection(profile)
             val answer = StringBuilder()
             api.streamEvents(model, connection.key, listOf(ChatTurn(Role.USER, prompt.prompt)), connection.options)
                 .collect { event ->
@@ -226,7 +230,8 @@ class ScheduledPromptWorker(context: Context, parameters: WorkerParameters) : Co
                         val activity = RequestActivity(
                             provider = prompt.providerId, model = prompt.modelId, source = RequestSource.SCHEDULED_PROMPT,
                             status = outcome, elapsedMs = SystemClock.elapsedRealtime() - started,
-                            failure = failure, scheduleId = prompt.id
+                            failure = failure, scheduleId = prompt.id,
+                            conversationId = finished?.lastChatId.takeIf { outcome == RequestStatus.SUCCESS }
                         ).withTokenUsage(usage, protocol)
                         val spend = UsageSpendStore.get(applicationContext)
                         if (spend.preferences.value.dailyBudget != null) runCatching { spend.refreshPrices() }

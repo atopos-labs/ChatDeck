@@ -36,10 +36,25 @@ import com.relaychat.data.decodeAttachments
 
 private val searchWhitespace = Regex("\\s+")
 
+internal data class ChatFindMatch(val message: Message, val start: Int)
+
+internal fun findChatOccurrences(messages: List<Message>, term: String): List<ChatFindMatch> = buildList {
+    if (term.isEmpty()) return@buildList
+    for (message in messages) {
+        var from = 0
+        while (from < message.text.length) {
+            val hit = message.text.indexOf(term, startIndex = from, ignoreCase = true)
+            if (hit < 0) break
+            add(ChatFindMatch(message, hit))
+            from = hit + term.length
+        }
+    }
+}
+
 @Composable
 internal fun ChatFindBar(
     query: String,
-    matches: List<Message>,
+    matches: List<ChatFindMatch>,
     matchIndex: Int,
     onQuery: (String) -> Unit,
     onStep: (Int) -> Unit,
@@ -71,8 +86,8 @@ internal fun ChatFindBar(
             Text(
                 when {
                     query.isBlank() -> ""
-                    matches.isEmpty() -> "No matching messages"
-                    else -> "Message ${matchIndex + 1} of ${matches.size}"
+                    matches.isEmpty() -> "No matches"
+                    else -> "Match ${matchIndex + 1} of ${matches.size}"
                 },
                 modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.labelMedium,
@@ -80,25 +95,23 @@ internal fun ChatFindBar(
             )
             onOutline?.let { TextButton(onClick = it) { Text("Prompt outline") } }
         }
-        matches.getOrNull(matchIndex)?.let { message ->
-            val term = query.trim()
-            val hit = message.text.indexOf(term, ignoreCase = true)
-            if (hit >= 0) {
-                val end = hit + term.length
-                val startPreview = (hit - 32).coerceAtLeast(0)
-                val endPreview = (end + 48).coerceAtMost(message.text.length)
-                val excerpt = buildAnnotatedString {
-                    if (startPreview > 0) append("…")
-                    append(message.text.substring(startPreview, hit).replace(searchWhitespace, " "))
-                    withStyle(SpanStyle(color = colors.onPrimaryContainer, background = colors.primaryContainer)) {
-                        append(message.text.substring(hit, end).replace(searchWhitespace, " "))
-                    }
-                    append(message.text.substring(end, endPreview).replace(searchWhitespace, " "))
-                    if (endPreview < message.text.length) append("…")
+        matches.getOrNull(matchIndex)?.let { (message, hit) ->
+            val end = hit + query.trim().length
+            val before = (hit - 32).coerceAtLeast(0)
+            val after = (end + 48).coerceAtMost(message.text.length)
+            val startPreview = if (before > 0 && message.text[before].isLowSurrogate()) before - 1 else before
+            val endPreview = if (after < message.text.length && message.text[after].isLowSurrogate()) after + 1 else after
+            val excerpt = buildAnnotatedString {
+                if (startPreview > 0) append("…")
+                append(message.text.substring(startPreview, hit).replace(searchWhitespace, " "))
+                withStyle(SpanStyle(color = colors.onPrimaryContainer, background = colors.primaryContainer)) {
+                    append(message.text.substring(hit, end).replace(searchWhitespace, " "))
                 }
-                Text(excerpt, Modifier.padding(bottom = 6.dp), style = MaterialTheme.typography.bodySmall,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                append(message.text.substring(end, endPreview).replace(searchWhitespace, " "))
+                if (endPreview < message.text.length) append("…")
             }
+            Text(excerpt, Modifier.padding(bottom = 6.dp), style = MaterialTheme.typography.bodySmall,
+                maxLines = 4, overflow = TextOverflow.Ellipsis)
         }
     }
     HorizontalDivider()

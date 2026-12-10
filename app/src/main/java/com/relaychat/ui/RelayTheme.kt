@@ -24,77 +24,75 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.relaychat.R
 
 private val light = lightColorScheme(
-    primary = Color(0xFF483D86),
+    primary = Color(0xFF191919),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFEBE5FA),
-    onPrimaryContainer = Color(0xFF32285F),
-    secondary = Color(0xFF5E5673),
+    primaryContainer = Color(0xFFEFEFEE),
+    onPrimaryContainer = Color(0xFF191919),
+    secondary = Color(0xFF454544),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFEDE8F3),
-    onSecondaryContainer = Color(0xFF373044),
+    secondaryContainer = Color(0xFFEDEDEB),
+    onSecondaryContainer = Color(0xFF202020),
     tertiary = Color(0xFF30685D),
     onTertiary = Color.White,
     tertiaryContainer = Color(0xFFDCECE5),
     onTertiaryContainer = Color(0xFF214A41),
-    background = Color(0xFFFAF8F5),
-    onBackground = Color(0xFF23212B),
-    surface = Color(0xFFFEFCFF),
-    onSurface = Color(0xFF23212B),
-    surfaceVariant = Color(0xFFEDE8F0),
-    onSurfaceVariant = Color(0xFF5C5665),
-    surfaceContainerLowest = Color(0xFFFFFEFC),
-    surfaceContainerLow = Color(0xFFF7F4F2),
-    surfaceContainer = Color(0xFFF1EDED),
-    surfaceContainerHigh = Color(0xFFECE7EB),
-    surfaceContainerHighest = Color(0xFFE4DEE7),
-    inverseSurface = Color(0xFF302C3B),
-    inverseOnSurface = Color(0xFFF8F4FE),
-    inversePrimary = Color(0xFFD0C4FF),
-    outline = Color(0xFF837C8B),
-    outlineVariant = Color(0xFFDED7DF),
+    background = Color(0xFFFCFCFB),
+    onBackground = Color(0xFF191919),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF191919),
+    surfaceVariant = Color(0xFFF1F1F0),
+    onSurfaceVariant = Color(0xFF555553),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF8F8F7),
+    surfaceContainer = Color(0xFFF1F1F0),
+    surfaceContainerHigh = Color(0xFFEBEBEA),
+    surfaceContainerHighest = Color(0xFFE1E1DF),
+    inverseSurface = Color(0xFF272727),
+    inverseOnSurface = Color(0xFFFAFAFA),
+    inversePrimary = Color(0xFFE7E7E7),
+    outline = Color(0xFF888886),
+    outlineVariant = Color(0xFFE1E1DF),
     error = Color(0xFF9B292F),
     errorContainer = Color(0xFFFBE8E8),
     onErrorContainer = Color(0xFF68181D)
 )
 
 private val nearBlack = darkColorScheme(
-    primary = Color(0xFFCEC1FF),
-    onPrimary = Color(0xFF2F225E),
-    primaryContainer = Color(0xFF342951),
-    onPrimaryContainer = Color(0xFFEAE0FF),
-    secondary = Color(0xFFC9BEDA),
-    onSecondary = Color(0xFF332C40),
-    secondaryContainer = Color(0xFF373044),
-    onSecondaryContainer = Color(0xFFEAE2F2),
+    primary = Color(0xFFF5F5F4),
+    onPrimary = Color(0xFF161616),
+    primaryContainer = Color(0xFF303030),
+    onPrimaryContainer = Color(0xFFF6F6F6),
+    secondary = Color(0xFFD1D1CF),
+    onSecondary = Color(0xFF191919),
+    secondaryContainer = Color(0xFF2D2D2D),
+    onSecondaryContainer = Color(0xFFF2F2F2),
     tertiary = Color(0xFFA8D7C5),
     onTertiary = Color(0xFF153C33),
     tertiaryContainer = Color(0xFF263E36),
     onTertiaryContainer = Color(0xFFC4ECDD),
-    background = Color(0xFF17161E),
-    onBackground = Color(0xFFF0EBF2),
-    surface = Color(0xFF201E29),
-    onSurface = Color(0xFFF0EBF2),
-    surfaceVariant = Color(0xFF353040),
-    onSurfaceVariant = Color(0xFFCBC3D2),
-    surfaceContainerLowest = Color(0xFF201E29),
-    surfaceContainerLow = Color(0xFF1D1B24),
-    surfaceContainer = Color(0xFF272430),
-    surfaceContainerHigh = Color(0xFF302C3A),
-    surfaceContainerHighest = Color(0xFF393444),
-    inverseSurface = Color(0xFFEAE2F2),
-    inverseOnSurface = Color(0xFF25212D),
-    inversePrimary = Color(0xFF483D86),
-    outline = Color(0xFF9B91A5),
-    outlineVariant = Color(0xFF453D50),
+    background = Color(0xFF0C0C0C),
+    onBackground = Color(0xFFF4F4F3),
+    surface = Color(0xFF171717),
+    onSurface = Color(0xFFF4F4F3),
+    surfaceVariant = Color(0xFF282828),
+    onSurfaceVariant = Color(0xFFBDBDBB),
+    surfaceContainerLowest = Color(0xFF1E1E1E),
+    surfaceContainerLow = Color(0xFF141414),
+    surfaceContainer = Color(0xFF202020),
+    surfaceContainerHigh = Color(0xFF2B2B2B),
+    surfaceContainerHighest = Color(0xFF363636),
+    inverseSurface = Color(0xFFEBEBEA),
+    inverseOnSurface = Color(0xFF202020),
+    inversePrimary = Color(0xFF252525),
+    outline = Color(0xFF858583),
+    outlineVariant = Color(0xFF373737),
     error = Color(0xFFFFB9B9),
     onError = Color(0xFF5D0B12),
     errorContainer = Color(0xFF551F24),
@@ -103,12 +101,7 @@ private val nearBlack = darkColorScheme(
 
 internal const val DEFAULT_CHAT_TEXT_SIZE_SP = 15
 
-private val interfaceFont = FontFamily(
-    Font(R.font.dm_sans_regular, FontWeight.Normal),
-    Font(R.font.dm_sans_medium, FontWeight.Medium),
-    Font(R.font.dm_sans_semibold, FontWeight.SemiBold)
-)
-private val displayFont = FontFamily(Font(R.font.instrument_serif_regular))
+private val interfaceFont = FontFamily.SansSerif
 
 private val pageTitle = TextStyle(
     fontFamily = interfaceFont, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
@@ -125,7 +118,7 @@ internal fun chatContentStyle(sizeSp: Int, font: FontFamily): TextStyle =
     primaryText.copy(fontSize = sizeSp.sp, lineHeight = chatLineHeight(sizeSp).sp, fontFamily = font)
 
 private val typography = Typography(
-    displaySmall = TextStyle(fontFamily = displayFont, fontSize = 48.sp, lineHeight = 48.sp),
+    displaySmall = pageTitle.copy(fontSize = 32.sp, lineHeight = 39.sp),
     headlineLarge = pageTitle.copy(fontSize = 30.sp, lineHeight = 35.sp),
     headlineMedium = pageTitle.copy(fontSize = 26.sp, lineHeight = 32.sp),
     headlineSmall = pageTitle,
@@ -157,6 +150,7 @@ fun RelayTheme(dark: Boolean, content: @Composable () -> Unit) {
 enum class GlyphShape(val commands: String) {
     MENU("M4 6H20 M4 12H20 M4 18H20"),
     PLUS("M12 5V19 M5 12H19"),
+    MINUS("M5 12H19"),
     DOWN("M6 9L12 15L18 9"),
     UP("M6 15L12 9L18 15"),
     JUMP_DOWN("M6 5L12 11L18 5 M6 12L12 18L18 12"),

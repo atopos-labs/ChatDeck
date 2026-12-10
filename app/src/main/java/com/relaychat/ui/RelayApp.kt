@@ -70,19 +70,19 @@ import com.relaychat.AppearanceMode
 import com.relaychat.ChatViewModel
 import com.relaychat.data.GenerationPreferences
 import com.relaychat.data.MessageStatus
-import com.relaychat.data.ModelModality
-import com.relaychat.data.Role
 import com.relaychat.data.branchMessages
-import com.relaychat.data.decodeAttachments
-import com.relaychat.data.inputModality
-import com.relaychat.data.recentMessages
+import com.relaychat.data.chatInputRequirements
+import com.relaychat.data.ModelModality
+import com.relaychat.data.supportsChatInput
+import com.relaychat.data.ChatInputHistory
+import com.relaychat.data.chatInputHistory
 import com.relaychat.data.validBranchCompaction
 import com.relaychat.network.searchMode
 import kotlinx.coroutines.launch
 
 private enum class Screen {
     CHAT, SETTINGS, API_KEYS, PROVIDER_MODELS, MODEL_PICKER, MODELS, BACKUP, APPEARANCE, ASSISTANTS, SPEECH, REQUEST_ACTIVITY,
-    ACTIVE_TASKS, SAVED_PROMPTS, BOOKMARKS, WEB_SEARCH, SCHEDULED_PROMPTS, IMAGES, ABOUT
+    ACTIVE_TASKS, SAVED_PROMPTS, BOOKMARKS, WEB_SEARCH, SCHEDULED_PROMPTS, IMAGES, ABOUT, LIBRARY
 }
 
 @Composable
@@ -114,9 +114,8 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
     }
     val fullContextNextSend = viewModel.usesFullContextForNextSend(privateSession?.id ?: selectedId)
     val sendCompaction = compaction.takeUnless { fullContextNextSend }
-    val historyAttachments = remember(transcript?.messages, sendCompaction) {
-        transcript?.messages.orEmpty().recentMessages(sendCompaction).asSequence().filter { it.role == Role.USER }
-            .flatMap { runCatching { decodeAttachments(it.attachmentData) }.getOrDefault(emptyList()) }.toList()
+    val inputHistory = remember(transcript?.messages, sendCompaction) {
+        runCatching { transcript?.messages.orEmpty().chatInputHistory(sendCompaction) }.getOrDefault(ChatInputHistory())
     }
     val assistantId = when {
         privateSession != null -> privateSession.assistantId
@@ -139,11 +138,16 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
     }
     val activeChatId = privateSession?.id ?: selectedId
     var screen by rememberSaveable { mutableStateOf(Screen.CHAT) }
+    var imagesFromBackup by rememberSaveable { mutableStateOf(false) }
+    var chatOrigin by rememberSaveable { mutableStateOf<Screen?>(null) }
+    var scheduleTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var scheduleJump by rememberSaveable { mutableIntStateOf(0) }
     var usageSpendLaunch by rememberSaveable { mutableIntStateOf(0) }
     var keysFrom by rememberSaveable { mutableStateOf(Screen.CHAT) }
     var catalogProviderId by rememberSaveable { mutableStateOf<String?>(null) }
     var chatCredentialProviderId by rememberSaveable { mutableStateOf<String?>(null) }
     var branchMessageId by rememberSaveable { mutableStateOf<String?>(null) }
+    var quickModelsOpen by rememberSaveable(selectedId, privateSession?.id) { mutableStateOf(false) }
     var searchTargetMessageId by rememberSaveable { mutableStateOf<String?>(null) }
     var searchJump by rememberSaveable { mutableIntStateOf(0) }
     var savedSettingsOpen by rememberSaveable(selectedId) { mutableStateOf(false) }
@@ -171,6 +175,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
         if (revision > 0 && revision != handledShare) {
             handledShare = revision
             searchTargetMessageId = null
+            chatOrigin = null
             screen = Screen.CHAT
             drawer.close()
         }
@@ -184,6 +189,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
     }
     LaunchedEffect(viewModel.schedulesRequested) {
         if (viewModel.schedulesRequested) {
+            scheduleTarget = null
             screen = Screen.SCHEDULED_PROMPTS
             drawer.close()
             viewModel.acknowledgeSchedules()
@@ -192,6 +198,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
     LaunchedEffect(viewModel.usageSpendRequested) {
         if (viewModel.usageSpendRequested) {
             usageSpendLaunch++
+            pageState.removeState(Screen.REQUEST_ACTIVITY.name)
             screen = Screen.REQUEST_ACTIVITY
             drawer.close()
             viewModel.acknowledgeUsageSpend()
@@ -218,7 +225,19 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
     val openPicker: (String?) -> Unit = { messageId ->
         pageState.removeState(Screen.MODEL_PICKER.name)
         branchMessageId = messageId
-        screen = Screen.MODEL_PICKER
+        quickModelsOpen = true
+    }
+    val pickerRequirements = { source: String? ->
+        if (source == null) {
+            chatInputRequirements(
+                privateSession?.draft ?: viewModel.draft, attachments, inputHistory,
+                generation.systemPrompt, hasSummary = sendCompaction != null
+            )
+        } else {
+            val branchMessages = transcript?.messages.orEmpty().branchMessages(source)
+            val branchCompaction = branchMessages.validBranchCompaction(compaction)
+            branchMessages.chatInputRequirements(branchCompaction, generation.systemPrompt)
+        }
     }
     val openKeys = {
         keysFrom = screen
@@ -247,7 +266,15 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
             Screen.REQUEST_ACTIVITY, Screen.ACTIVE_TASKS, Screen.ABOUT -> Screen.SETTINGS
             Screen.ASSISTANTS -> assistantsFrom
             Screen.SAVED_PROMPTS -> promptsFrom
+            Screen.IMAGES -> if (imagesFromBackup) {
+                imagesFromBackup = false
+                Screen.BACKUP
+            } else Screen.CHAT
             Screen.WEB_SEARCH -> webSearchFrom
+            Screen.SCHEDULED_PROMPTS -> if (scheduleTarget == null) Screen.CHAT else {
+                scheduleTarget = null
+                Screen.REQUEST_ACTIVITY
+            }
             else -> Screen.CHAT
         }
     }
@@ -266,7 +293,12 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
         } else proceed()
     }
     val openChat: (String, String?) -> Unit = { chatId, messageId ->
+        val origin = screen.takeIf {
+            it == Screen.BOOKMARKS || it == Screen.LIBRARY || it == Screen.SCHEDULED_PROMPTS ||
+                it == Screen.REQUEST_ACTIVITY || it == Screen.ACTIVE_TASKS
+        }
         guardPrivateExit {
+            chatOrigin = origin
             searchTargetMessageId = messageId
             if (messageId != null) searchJump++
             viewModel.openChat(chatId)
@@ -276,6 +308,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
     }
     val newChat = {
         guardPrivateExit {
+            chatOrigin = null
             searchTargetMessageId = null
             viewModel.newChat()
             screen = Screen.CHAT
@@ -289,8 +322,19 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
             screen = Screen.CHAT
         }
     }
-    BackHandler(screen != Screen.CHAT || (privateSession != null && !drawerVisible)) {
-        if (screen == Screen.CHAT) endPrivateChat() else closePage()
+    val returnToOrigin: (() -> Unit)? = chatOrigin?.takeIf { privateSession == null }?.let { origin ->
+        {
+            chatOrigin = null
+            searchTargetMessageId = null
+            screen = origin
+        }
+    }
+    BackHandler(screen != Screen.CHAT || (!drawerVisible && (privateSession != null || returnToOrigin != null))) {
+        when {
+            screen != Screen.CHAT -> closePage()
+            privateSession != null -> endPrivateChat()
+            else -> returnToOrigin?.invoke()
+        }
     }
 
     RelayLayout(
@@ -316,28 +360,25 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                                 screen = Screen.SETTINGS
                             }
                         },
-                        onBookmarks = {
+                        onLibrary = {
+                            focus.clearFocus()
                             scope.launch {
                                 drawer.close()
-                                screen = Screen.BOOKMARKS
+                                screen = Screen.LIBRARY
                             }
                         },
                         onScheduledPrompts = {
                             scope.launch {
                                 drawer.close()
+                                scheduleTarget = null
                                 screen = Screen.SCHEDULED_PROMPTS
-                            }
-                        },
-                        onImages = {
-                            scope.launch {
-                                drawer.close()
-                                screen = Screen.IMAGES
                             }
                         },
                         onNewChat = newChat,
                         onNewPrivateChat = ({
                             guardPrivateExit {
                                 searchTargetMessageId = null
+                                chatOrigin = null
                                 savedSettingsOpen = false
                                 viewModel.newPrivateChat()
                                 closeDrawer()
@@ -383,7 +424,9 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                     compaction = compaction,
                     compacting = activeChatId != null && activeChatId == viewModel.compactingChatId,
                     fullContextNextSend = fullContextNextSend,
-                    onCompactChat = activeChatId?.takeIf { model != null && model.provider in viewModel.configured }
+                    onCompactChat = activeChatId?.takeIf {
+                        model != null && model.provider in viewModel.configured && model.supportsChatInput(ModelModality.TEXT)
+                    }
                         ?.let { id -> { viewModel.compactChat(id) } },
                     onToggleFullContext = activeChatId?.let { id -> { viewModel.toggleFullContextForNextSend(id) } },
                     alternatives = transcript?.alternatives.orEmpty(),
@@ -392,7 +435,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                     liveReply = liveReply,
                     draft = privateSession?.draft ?: viewModel.draft,
                     attachments = attachments,
-                    historyAttachments = historyAttachments,
+                    inputHistory = inputHistory,
                     importingAttachment = viewModel.importingAttachment,
                     busy = viewModel.busy,
                     canStop = viewModel.canStop,
@@ -412,6 +455,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                         focus.clearFocus()
                         scope.launch { drawer.open() }
                     },
+                    onBackToOrigin = returnToOrigin,
                     onSettings = {
                         if (model == null) openKeys() else chatCredentialProviderId = model.provider.name
                     },
@@ -437,6 +481,8 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
             }
             Screen.SETTINGS -> pageState.SaveableStateProvider(Screen.SETTINGS.name) {
                 SettingsScreen(
+                    themeName = appearance.name.lowercase().replaceFirstChar { it.uppercase() },
+                    providerCount = viewModel.configured.size,
                     onBack = closePage,
                     onProviders = openKeys,
                     onModels = { screen = Screen.MODELS },
@@ -474,7 +520,7 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
             Screen.MODELS -> pageState.SaveableStateProvider(Screen.MODELS.name) {
                 ModelPicker(viewModel, model, branching = false, onDismiss = closePage, onSettings = openKeys)
             }
-            Screen.REQUEST_ACTIVITY -> {
+            Screen.REQUEST_ACTIVITY -> pageState.SaveableStateProvider(Screen.REQUEST_ACTIVITY.name) {
                 val schedules by viewModel.scheduledPrompts.collectAsStateWithLifecycle(initialValue = emptyList())
                 val catalogs = viewModel.models
                 RequestActivityScreen(
@@ -483,25 +529,32 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                     conversationTitles = remember(conversations) { conversations.associate { it.id to it.title } },
                     scheduleTitles = remember(schedules) { schedules.associate { it.id to it.title } },
                     availableModels = remember(catalogs, model) { catalogs.values.flatten() + listOfNotNull(model) },
-                    spendLaunch = usageSpendLaunch
+                    spendLaunch = usageSpendLaunch,
+                    onOpenChat = { openChat(it, null) },
+                    onOpenSchedule = {
+                        scheduleTarget = it
+                        scheduleJump++
+                        screen = Screen.SCHEDULED_PROMPTS
+                    }
                 )
             }
             Screen.ACTIVE_TASKS -> {
                 val taskChatId = viewModel.compactingChatId ?: viewModel.activeReplyChatId
                 val replyChat = conversations.firstOrNull { it.id == taskChatId }
                 val titleChat = conversations.firstOrNull { it.id == viewModel.generatingTitleFor }
+                val privateTask = privateSession != null && privateSession.id == taskChatId
                 val openReply: (() -> Unit)? = if (replyChat != null) ({ openChat(replyChat.id, null) })
-                    else if (privateSession != null) ({ screen = Screen.CHAT }) else null
+                    else if (privateTask) ({ screen = Screen.CHAT }) else null
                 ActiveTasksPanel(
-                    isActive = viewModel.busy,
+                    isActive = taskChatId != null,
                     canStop = viewModel.canStop,
                     generatingTitle = viewModel.generatingTitleFor != null,
                     onStop = viewModel::stop,
                     onBack = closePage,
-                    replyChatTitle = replyChat?.title ?: "Private chat".takeIf { privateSession != null },
-                    replyModelLabel = viewModel.activeReplyModel?.label,
+                    replyChatTitle = replyChat?.title ?: "Private chat".takeIf { privateTask },
+                    replyModelLabel = (viewModel.activeCompactionModel ?: viewModel.activeReplyModel)?.label,
                     titleChatTitle = titleChat?.title,
-                    titleModelLabel = titleChat?.let(viewModel::modelFor)?.label,
+                    titleModelLabel = viewModel.activeTitleModel?.label,
                     onOpenReply = openReply,
                     onOpenTitle = titleChat?.let { taskChat -> { openChat(taskChat.id, null) } },
                     compacting = viewModel.compactingChatId != null
@@ -513,17 +566,29 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                 AssistantsScreen(assistants, viewModel, closePage, openKeys)
             }
             Screen.SAVED_PROMPTS -> SavedPromptsScreen(savedPrompts, viewModel, closePage)
-            Screen.SCHEDULED_PROMPTS -> pageState.SaveableStateProvider(Screen.SCHEDULED_PROMPTS.name) {
+            Screen.SCHEDULED_PROMPTS -> pageState.SaveableStateProvider(
+                if (scheduleTarget == null) Screen.SCHEDULED_PROMPTS.name else "request-schedule"
+            ) {
                 ScheduledPromptsScreen(viewModel, model.takeIf { privateSession == null },
                     onOpenChat = { openChat(it, null) }, chatIds = conversations.mapTo(hashSetOf()) { it.id },
                     onProviders = openKeys, onBack = closePage,
-                    savedPrompts = savedPrompts, onManagePrompts = openSavedPrompts)
+                    savedPrompts = savedPrompts, onManagePrompts = openSavedPrompts,
+                    targetScheduleId = scheduleTarget, scheduleJump = scheduleJump)
             }
             Screen.IMAGES -> pageState.SaveableStateProvider(Screen.IMAGES.name) {
-                ImagesScreen(viewModel, onProviders = openKeys, onBack = closePage)
+                ImagesScreen(viewModel, onProviders = openKeys, onBack = closePage, startInHistory = imagesFromBackup)
+            }
+            Screen.LIBRARY -> pageState.SaveableStateProvider(Screen.LIBRARY.name) {
+                LibraryScreen(
+                    viewModel = viewModel,
+                    savedPrompts = savedPrompts,
+                    onOpenBookmark = { openChat(it.conversationId, it.messageId) },
+                    onProviders = openKeys,
+                    onBack = closePage
+                )
             }
             Screen.WEB_SEARCH -> WebSearchSettings(viewModel, closePage)
-            Screen.BOOKMARKS -> {
+            Screen.BOOKMARKS -> pageState.SaveableStateProvider(Screen.BOOKMARKS.name) {
                 BookmarksScreen(
                     observeBookmarks = viewModel::bookmarks,
                     canRemove = !viewModel.busy,
@@ -533,30 +598,22 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                 )
             }
             Screen.BACKUP -> pageState.SaveableStateProvider(Screen.BACKUP.name) {
-                BackupScreen(onBack = closePage)
+                BackupScreen(onBack = closePage, onOpenImages = {
+                    pageState.removeState(Screen.IMAGES.name)
+                    imagesFromBackup = true
+                    screen = Screen.IMAGES
+                })
             }
             Screen.MODEL_PICKER -> ChatPageState(pageState, Screen.MODEL_PICKER.name, privateSession?.id) {
                 val source = branchMessageId
-                val branchMessages = source?.let { transcript?.messages.orEmpty().branchMessages(it) }.orEmpty()
-                val branchCompaction = branchMessages.validBranchCompaction(compaction)
-                val pickerFiles = if (source == null) attachments + historyAttachments else {
-                    branchMessages.recentMessages(branchCompaction).filter { it.role == Role.USER }
-                        .flatMap { runCatching { decodeAttachments(it.attachmentData) }.getOrDefault(emptyList()) }
-                }
-                val requiredInputs = pickerFiles.mapNotNull { it.inputModality }.toMutableSet()
-                val branchPrompt = branchMessages.lastOrNull()
-                val branchPromptFiles = branchPrompt?.let { runCatching { decodeAttachments(it.attachmentData) }.getOrDefault(emptyList()) }.orEmpty()
-                if (branchPrompt != null && (branchPrompt.text.isNotBlank() || !generation.systemPrompt.isNullOrBlank() ||
-                        branchPromptFiles.isEmpty() || branchPromptFiles.any { it.isText })) {
-                    requiredInputs += ModelModality.TEXT
-                }
+                val requirements = pickerRequirements(source)
                 ModelPicker(
                     viewModel = viewModel,
                     selected = model,
                     branching = branchMessageId != null,
                     onDismiss = closePage,
                     onSettings = openKeys,
-                    requiredInputs = requiredInputs,
+                    requiredInputs = requirements.inputs,
                     onSelect = { choice ->
                         val id = selectedId
                         closePage()
@@ -569,6 +626,32 @@ fun RelayApp(viewModel: ChatViewModel, appearance: AppearanceMode, chatAppearanc
                 )
             }
         }
+    }
+    if (screen == Screen.CHAT && quickModelsOpen) {
+        val source = branchMessageId
+        QuickModelPicker(
+            viewModel = viewModel,
+            current = model,
+            requiredInputs = pickerRequirements(source).inputs,
+            branching = source != null,
+            onBrowse = {
+                quickModelsOpen = false
+                screen = Screen.MODEL_PICKER
+            },
+            onDismiss = {
+                quickModelsOpen = false
+                branchMessageId = null
+            },
+            onSelect = { choice ->
+                quickModelsOpen = false
+                branchMessageId = null
+                if (source == null) viewModel.selectModel(choice)
+                else selectedId?.let { id ->
+                    searchTargetMessageId = null
+                    viewModel.branch(id, source, choice)
+                }
+            }
+        )
     }
     chatCredentialProviderId?.let(viewModel.providerSettings::provider)?.let { provider ->
         ProviderCredentialDialog(viewModel, provider) { chatCredentialProviderId = null }
@@ -671,7 +754,6 @@ fun PageHeader(title: String, onBack: () -> Unit, trailing: @Composable () -> Un
             )
             trailing()
         }
-        HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 

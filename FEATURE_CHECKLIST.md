@@ -71,7 +71,7 @@ ChatDeck already ships pinning, message search with snippets and jump-to-result,
 
 ### Media creation and translation
 
-- [x] Generate images in a dedicated workspace in the chat drawer.
+- [x] Generate images in the image workspace under Library.
 - [ ] Add video generation.
 - [x] Accept reference images for editing and expose supported aspect ratios.
 - [x] Keep an image history with preview, save, share, and bulk deletion.

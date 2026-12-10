@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,10 +28,12 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -44,18 +47,34 @@ import com.relaychat.data.PromptTemplate
 import com.relaychat.data.SavedPrompt
 
 @Composable
-internal fun SavedPromptsScreen(prompts: List<SavedPrompt>, viewModel: ChatViewModel, onBack: () -> Unit) {
+internal fun SavedPromptsScreen(
+    prompts: List<SavedPrompt>,
+    viewModel: ChatViewModel,
+    onBack: () -> Unit,
+    inLibrary: Boolean = false
+) {
     var editorId by rememberSaveable { mutableStateOf<String?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
     val matching = remember(prompts, query) { prompts.filter { it.matches(query) } }
     Column(Modifier.fillMaxSize()) {
-        PageHeader("Saved prompts", onBack) {
-            if (prompts.isNotEmpty()) {
-                GlyphButton(GlyphShape.PLUS, "New saved prompt", { editorId = "" }, enabled = viewModel.ready)
+        if (!inLibrary) {
+            PageHeader("Saved prompts", onBack) {
+                if (prompts.isNotEmpty()) {
+                    GlyphButton(GlyphShape.PLUS, "New saved prompt", { editorId = "" }, enabled = viewModel.ready)
+                }
             }
         }
-        if (prompts.isNotEmpty()) {
-            LibrarySearch(query, "Search prompts", { query = it }, Modifier.padding(horizontal = 18.dp, vertical = 8.dp))
+        if (inLibrary || prompts.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                LibrarySearch(query, "Search prompts", { query = it }, Modifier.weight(1f))
+                if (inLibrary && prompts.isNotEmpty()) {
+                    GlyphButton(GlyphShape.PLUS, "New saved prompt", { editorId = "" }, enabled = viewModel.ready)
+                }
+            }
         }
         LazyColumn(contentPadding = PaddingValues(vertical = 12.dp)) {
             if (prompts.isEmpty()) item {
@@ -157,6 +176,8 @@ private fun FillPromptTemplate(
     } else {
         rememberSaveable(prompt.id, saver = promptValuesSaver) { mutableStateMapOf<String, String>() }
     }
+    var rejectedValues by if (privateChat) remember(prompt.id) { mutableStateOf<List<String>>(emptyList()) }
+        else rememberSaveable(prompt.id) { mutableStateOf<List<String>>(emptyList()) }
     val preview = template.preview(values, maxLength)
     val complete = template.variables.all { !values[it].isNullOrBlank() }
     AlertDialog(
@@ -169,22 +190,31 @@ private fun FillPromptTemplate(
                         value = values[name].orEmpty(),
                         onValueChange = { value ->
                             val otherLength = values.entries.sumOf { (key, text) -> if (key == name) 0 else text.length }
-                            if (otherLength + value.length <= ChatViewModel.MAX_PROMPT_CHARS) values[name] = value
+                            if (value.length <= MAX_PROMPT_DRAFT_CHARS - otherLength) {
+                                values[name] = value
+                                if (name in rejectedValues) rejectedValues = rejectedValues - name
+                            } else if (name !in rejectedValues) rejectedValues = rejectedValues + name
                         },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        isError = name in rejectedValues,
+                        supportingText = if (name in rejectedValues) ({ Text(promptLimitRejection(MAX_PROMPT_DRAFT_CHARS)) }) else null,
                         maxLines = 4
                     )
                 }
                 item {
                     Text("Preview", style = MaterialTheme.typography.titleSmall)
                     if (preview != null) Text(preview)
-                    else Text("Shorten the values to fit the prompt limit.", color = MaterialTheme.colorScheme.error)
+                    else Text(
+                        "${template.expandedLength(values)} / $maxLength characters. Shorten the values to continue.",
+                        Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        color = MaterialTheme.colorScheme.error
+                    )
                 }
             }
         },
         confirmButton = {
-            Button(onClick = { preview?.let(onUse) }, enabled = complete && preview != null) { Text(useLabel) }
+            Button(onClick = { preview?.let(onUse) }, enabled = complete && preview != null && rejectedValues.isEmpty()) { Text(useLabel) }
         },
         dismissButton = { TextButton(onClick = onBack) { Text("Back") } }
     )
@@ -234,13 +264,17 @@ private fun PromptRow(
 
 @Composable
 private fun PromptEditor(prompt: SavedPrompt?, viewModel: ChatViewModel, onClose: () -> Unit) {
-    var title by rememberSaveable { mutableStateOf(prompt?.title.orEmpty()) }
-    var text by rememberSaveable { mutableStateOf(prompt?.text.orEmpty()) }
+    var titleDraft by rememberSaveable(stateSaver = titleDraftSaver) { mutableStateOf<String?>(null) }
+    var textDraft by rememberSaveable(stateSaver = promptDraftSaver) { mutableStateOf<String?>(null) }
+    val title = titleDraft ?: prompt?.title.orEmpty()
+    val text = textDraft ?: prompt?.text.orEmpty()
     var saving by remember { mutableStateOf(false) }
     var confirmingDelete by rememberSaveable { mutableStateOf(false) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     val changed = title != prompt?.title.orEmpty() || text != prompt?.text.orEmpty()
-    val canSave = changed && title.isNotBlank() && text.isNotBlank()
+    var titleRejected by rememberSaveable { mutableStateOf(false) }
+    var textRejected by rememberSaveable { mutableStateOf(false) }
+    val canSave = changed && !titleRejected && !textRejected && promptFitsLimits(title, text, SAVED_PROMPT_TITLE_LIMIT)
     val submit: () -> Unit = {
         saving = true
         error = null
@@ -268,11 +302,23 @@ private fun PromptEditor(prompt: SavedPrompt?, viewModel: ChatViewModel, onClose
             title = { Text(if (prompt == null) "New saved prompt" else "Edit saved prompt") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(title, { title = it.take(80) }, Modifier.fillMaxWidth(),
-                        label = { Text("Title") }, singleLine = true, enabled = !saving)
-                    OutlinedTextField(text, { text = it.take(ChatViewModel.MAX_PROMPT_CHARS) }, Modifier.fillMaxWidth(),
-                        label = { Text("Prompt") }, minLines = 3, maxLines = 6, enabled = !saving,
-                        supportingText = { Text("Use {{topic}} to ask for a value each time you select this prompt.") })
+                    OutlinedTextField(title, {
+                        titleRejected = rejectPromptLengthEdit(title, it, MAX_TITLE_DRAFT_CHARS)
+                        if (!titleRejected) titleDraft = it
+                    }, Modifier.fillMaxWidth(), label = { Text("Title") }, singleLine = true, enabled = !saving,
+                        isError = titleRejected || title.length > SAVED_PROMPT_TITLE_LIMIT,
+                        supportingText = { PromptLengthHint(title.length, SAVED_PROMPT_TITLE_LIMIT, MAX_TITLE_DRAFT_CHARS, titleRejected) })
+                    OutlinedTextField(text, {
+                        textRejected = rejectPromptLengthEdit(text, it, MAX_PROMPT_DRAFT_CHARS)
+                        if (!textRejected) textDraft = it
+                    }, Modifier.fillMaxWidth(), label = { Text("Prompt") }, minLines = 3, maxLines = 6, enabled = !saving,
+                        isError = textRejected || text.length > ChatViewModel.MAX_PROMPT_CHARS,
+                        supportingText = {
+                            Column {
+                                PromptLengthHint(text.length, ChatViewModel.MAX_PROMPT_CHARS, MAX_PROMPT_DRAFT_CHARS, textRejected)
+                                Text("Use {{topic}} to ask for a value each time you select this prompt.")
+                            }
+                        })
                     if (prompt != null) {
                         TextButton(onClick = { confirmingDelete = true }, enabled = !saving) {
                             Text("Delete prompt", color = MaterialTheme.colorScheme.error)
@@ -300,4 +346,46 @@ private fun PromptEditor(prompt: SavedPrompt?, viewModel: ChatViewModel, onClose
             onSave = if (canSave) ({ confirmingExit = false; submit() }) else null
         )
     }
+}
+
+
+private const val SAVED_PROMPT_TITLE_LIMIT = 80
+
+internal fun promptFitsLimits(title: String, prompt: String, titleLimit: Int): Boolean =
+    title.isNotBlank() && title.length <= titleLimit && prompt.isNotBlank() && prompt.length <= ChatViewModel.MAX_PROMPT_CHARS
+
+// Keep editable drafts bounded separately from the limit for saved prompts.
+internal const val MAX_TITLE_DRAFT_CHARS = 2_048
+internal const val MAX_PROMPT_DRAFT_CHARS = 64_000
+
+internal val titleDraftSaver = boundedPromptDraftSaver(MAX_TITLE_DRAFT_CHARS)
+internal val promptDraftSaver = boundedPromptDraftSaver(MAX_PROMPT_DRAFT_CHARS)
+
+private fun boundedPromptDraftSaver(limit: Int) = Saver<String?, String>(
+    save = { it?.takeIf { draft -> draft.length <= limit } },
+    restore = { it }
+)
+
+// Older values above the editor cap can still be shortened without discarding their contents.
+internal fun rejectPromptLengthEdit(current: String, proposed: String, limit: Int): Boolean =
+    proposed.length > limit && proposed.length >= current.length
+
+private fun promptLimitRejection(limit: Int) =
+    "This edit exceeds the editor’s $limit-character limit and was not applied."
+
+internal fun promptLengthHintText(length: Int, limit: Int, editLimit: Int, rejected: Boolean): String {
+    val count = "$length / $limit characters"
+    return when {
+        rejected -> "$count. ${promptLimitRejection(editLimit)}"
+        length > limit -> "$count. Shorten this field to continue."
+        else -> count
+    }
+}
+
+@Composable
+internal fun PromptLengthHint(length: Int, limit: Int, editLimit: Int, rejected: Boolean) {
+    Text(
+        promptLengthHintText(length, limit, editLimit, rejected),
+        Modifier.semantics { if (rejected || length > limit) liveRegion = LiveRegionMode.Polite }
+    )
 }

@@ -10,15 +10,19 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -33,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -41,14 +46,22 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.relaychat.data.AttachmentStore
 import com.relaychat.data.ChatAttachment
 import kotlinx.coroutines.Dispatchers
@@ -62,7 +75,8 @@ internal fun AttachMenu(
     chatId: String?,
     privateId: String?,
     onAttach: (uris: List<Uri>, chatId: String?, privateId: String?) -> Unit,
-    cameraDirectory: File?
+    cameraDirectory: File?,
+    moreActions: @Composable (close: () -> Unit) -> Unit = {}
 ) {
     var menuOpen by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -111,6 +125,7 @@ internal fun AttachMenu(
                         error = "No file picker is available."
                     }
                 })
+                moreActions { menuOpen = false }
             }
         }
     }
@@ -180,14 +195,16 @@ private fun AttachmentTile(
 }
 
 @Composable
-private fun AttachmentThumbnail(attachment: ChatAttachment, store: AttachmentStore?) {
+internal fun AttachmentThumbnail(attachment: ChatAttachment, store: AttachmentStore? = null, size: Dp = attachmentTileHeight) {
     val context = LocalContext.current.applicationContext
-    val maxSide = with(LocalDensity.current) { (attachmentTileHeight * 2).roundToPx() }
+    val maxSide = with(LocalDensity.current) { (size * 2).roundToPx() }
     val thumbnail by produceState<Bitmap?>(null, attachment, store, maxSide) {
         value = withContext(Dispatchers.IO) {
             try {
                 (store ?: AttachmentStore(context)).previewImage(attachment, maxSide)
             } catch (_: IOException) {
+                null
+            } catch (_: IllegalArgumentException) {
                 null
             }
         }
@@ -226,13 +243,16 @@ internal fun AttachmentList(
 
 @Composable
 private fun AttachmentDialog(attachment: ChatAttachment, store: AttachmentStore?, onDismiss: () -> Unit) {
+    if (attachment.isImage) {
+        key(attachment.id, store) { PhotoViewer(attachment, store, onDismiss) }
+        return
+    }
     val context = LocalContext.current
     val preview by produceState<Preview?>(null, attachment, store) {
         value = withContext(Dispatchers.IO) {
             val files = store ?: AttachmentStore(context.applicationContext)
             try {
                 when {
-                    attachment.isImage -> files.previewImage(attachment)?.let { Preview.Photo(it) } ?: Preview.Unavailable
                     attachment.isText -> Preview.TextContent(files.previewText(attachment, 12_000))
                     else -> Preview.Metadata
                 }
@@ -249,7 +269,6 @@ private fun AttachmentDialog(attachment: ChatAttachment, store: AttachmentStore?
                 Text(Formatter.formatShortFileSize(context, attachment.size), style = MaterialTheme.typography.bodySmall)
                 when (val content = preview) {
                     null -> Text("Loading preview…")
-                    is Preview.Photo -> Image(content.image.asImageBitmap(), attachment.name, Modifier.heightIn(max = 360.dp))
                     is Preview.TextContent -> Text(content.text, Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()))
                     Preview.Metadata -> Text(attachment.mediaType)
                     Preview.Unavailable -> Text("Could not load the attachment preview.")
@@ -260,8 +279,76 @@ private fun AttachmentDialog(attachment: ChatAttachment, store: AttachmentStore?
     )
 }
 
+@Composable
+private fun PhotoViewer(attachment: ChatAttachment, store: AttachmentStore?, onDismiss: () -> Unit) {
+    val context = LocalContext.current.applicationContext
+    val preview by produceState<Result<Bitmap?>?>(null, attachment, store) {
+        value = withContext(Dispatchers.IO) {
+            try {
+                Result.success((store ?: AttachmentStore(context)).previewImage(attachment, 2048))
+            } catch (failure: IOException) {
+                Result.failure(failure)
+            } catch (failure: IllegalArgumentException) {
+                Result.failure(failure)
+            }
+        }
+    }
+    val image = preview?.getOrNull()
+    var viewport by remember { mutableStateOf(IntSize.Zero) }
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    fun updateTransform(nextZoom: Float, pan: Offset = Offset.Zero) {
+        val photo = image ?: return
+        val scale = nextZoom.coerceIn(1f, 5f)
+        val fit = minOf(viewport.width.toFloat() / photo.width, viewport.height.toFloat() / photo.height)
+        val horizontalLimit = ((photo.width * fit * scale - viewport.width) / 2).coerceAtLeast(0f)
+        val verticalLimit = ((photo.height * fit * scale - viewport.height) / 2).coerceAtLeast(0f)
+        val position = offset * (scale / zoom) + pan
+        offset = Offset(position.x.coerceIn(-horizontalLimit, horizontalLimit), position.y.coerceIn(-verticalLimit, verticalLimit))
+        zoom = scale
+    }
+    val transform = rememberTransformableState { scale, pan, _ -> updateTransform(zoom * scale, pan) }
+    RelayTheme(dark = true) {
+        Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(attachment.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        GlyphButton(GlyphShape.CLOSE, "Close", onDismiss)
+                    }
+                    Box(Modifier.fillMaxWidth().weight(1f).clipToBounds().onSizeChanged {
+                        viewport = it
+                        updateTransform(zoom)
+                    }.transformable(transform), contentAlignment = Alignment.Center) {
+                        if (image != null) {
+                            Image(image.asImageBitmap(), attachment.name, Modifier.fillMaxSize().graphicsLayer {
+                                scaleX = zoom
+                                scaleY = zoom
+                                translationX = offset.x
+                                translationY = offset.y
+                            }, contentScale = ContentScale.Fit)
+                        } else if (preview == null) {
+                            LoadingStatus("Loading photo")
+                        } else {
+                            Text("Could not load the photo.", Modifier.padding(16.dp))
+                        }
+                    }
+                    if (image != null) Row(
+                        Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        GlyphButton(GlyphShape.MINUS, "Zoom out", { updateTransform(zoom / 1.5f) }, enabled = zoom > 1f)
+                        TextButton(onClick = { updateTransform(1f) }, enabled = zoom > 1f) { Text("Reset zoom") }
+                        GlyphButton(GlyphShape.PLUS, "Zoom in", { updateTransform(zoom * 1.5f) }, enabled = zoom < 5f)
+                    }
+                }
+            }
+        }
+    }
+}
+
 private sealed interface Preview {
-    data class Photo(val image: Bitmap) : Preview
     data class TextContent(val text: String) : Preview
     data object Metadata : Preview
     data object Unavailable : Preview

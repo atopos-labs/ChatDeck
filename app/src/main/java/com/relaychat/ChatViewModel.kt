@@ -26,7 +26,6 @@ import com.relaychat.data.ChatAttachment
 import com.relaychat.data.ChatCompaction
 import com.relaychat.data.ChatDao
 import com.relaychat.data.ChatModel
-import com.relaychat.data.ChatProtocol
 import com.relaychat.data.ChatTurn
 import com.relaychat.data.COMPACTION_RECENT_TURNS
 import com.relaychat.data.Conversation
@@ -54,7 +53,9 @@ import com.relaychat.data.RequestStatus
 import com.relaychat.data.Role
 import com.relaychat.data.attachmentIds
 import com.relaychat.data.branchMessages
+import com.relaychat.data.chatInputRequirements
 import com.relaychat.data.compactionChunks
+import com.relaychat.data.chatInputHistory
 import com.relaychat.data.compactionFingerprint
 import com.relaychat.data.compactionPrefix
 import com.relaychat.data.compactedTextContextCharacters
@@ -63,9 +64,9 @@ import com.relaychat.data.decodeAttachments
 import com.relaychat.data.encodeAttachments
 import com.relaychat.data.withTokenUsage
 import com.relaychat.data.estimatedTextTokens
+import com.relaychat.data.chatContextHistory
 import com.relaychat.data.hasRetryableReply
 import com.relaychat.data.modelKey
-import com.relaychat.data.pendingTextContextCharacters
 import com.relaychat.data.recentMessages
 import com.relaychat.data.requestMessages
 import com.relaychat.data.searchBookmarks
@@ -75,8 +76,6 @@ import com.relaychat.data.toAlternative
 import com.relaychat.data.validCompaction
 import com.relaychat.data.encode
 import com.relaychat.data.ModelModality
-import com.relaychat.data.inputModality
-import com.relaychat.data.supportsAttachmentInput
 import com.relaychat.data.normalizeModelId
 import com.relaychat.network.ChatApi
 import com.relaychat.network.ChatFailure
@@ -161,9 +160,9 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     val legacyTheme = preferences.data
         .catch { failure -> if (failure is IOException) emit(emptyPreferences()) else throw failure }
         .map { saved ->
-            AppearanceMode.entries.firstOrNull { it.name == saved[appearancePreference] } ?: AppearanceMode.LIGHT
+            AppearanceMode.entries.firstOrNull { it.name == saved[appearancePreference] } ?: AppearanceMode.SYSTEM
         }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, AppearanceMode.LIGHT)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppearanceMode.SYSTEM)
 
     var ready by mutableStateOf(false)
         private set
@@ -236,6 +235,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     internal var activeReplyChatId by mutableStateOf<String?>(null)
         private set
     internal var activeReplyModel by mutableStateOf<ChatModel?>(null)
+        private set
+    internal var activeCompactionModel by mutableStateOf<ChatModel?>(null)
+        private set
+    internal var activeTitleModel by mutableStateOf<ChatModel?>(null)
         private set
     var notice by mutableStateOf<String?>(null)
         private set
@@ -826,8 +829,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         } ?: return
         if (!canUse(model)) return
         val textEnabled = model.supportsInput(ModelModality.TEXT)
-        if (!textEnabled && (prompt.isNotBlank() || attachments.any { it.isText })) {
-            notice = "Enable Text input for ${model.label} to send a written prompt or document."
+        chatInputRequirements(prompt, attachments).failureFor(model)?.let {
+            notice = it
             return
         }
         if (sendIssue?.chatId == chatId) clearSendIssue()
@@ -874,9 +877,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             val settings = replySettings(chat, session)
             val history = dao.messages(chat.id)
             val compaction = if (useFullContext) null else history.validCompaction(dao.compaction(chat.id))
-            val allAttachments = history.recentMessages(compaction).filter { it.role == Role.USER }
-                .flatMap { decodeAttachments(it.attachmentData) } + attachments
-            checkAttachments(settings.model, allAttachments)
+            chatInputRequirements(
+                prompt, attachments, history.chatInputHistory(compaction),
+                settings.generation.systemPrompt, hasSummary = compaction != null
+            ).failureFor(settings.model)?.let { throw ChatFailure(it) }
             val position = (history.lastOrNull()?.position ?: -1) + 1
             val user = Message(
                 uuid(), chat.id, position, Role.USER, prompt,
@@ -962,13 +966,11 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             val original = history.firstOrNull { it.id == messageId && it.role == Role.USER }
                 ?: error("Missing prompt")
             val prefix = history.takeWhile { it.position < original.position }
-            if (!settings.model.supportsInput(ModelModality.TEXT)) {
-                throw ChatFailure("Enable Text input for ${settings.model.label} to edit a written prompt.")
-            }
             val edited = original.copy(text = prompt)
             val requestHistory = prefix + edited
             val compaction = requestHistory.validCompaction(dao.compaction(id))
-            checkAttachments(settings.model, requestHistory.recentMessages(compaction).flatMap { decodeAttachments(it.attachmentData) })
+            requestHistory.chatInputRequirements(compaction, settings.generation.systemPrompt)
+                .failureFor(settings.model)?.let { throw ChatFailure(it) }
             val assistant = blankReply(id, original.position + 1)
             PendingReply(chat, requestHistory, assistant, settings, replacedPrompt = original, compaction = compaction)
         }
@@ -1009,6 +1011,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             val history = dao.messages(id)
             if (!history.hasRetryableReply()) throw ChatFailure("This reply’s original prompt is unavailable.")
             val last = history.last()
+            val requestHistory = history.dropLast(1)
+            val compaction = requestHistory.validCompaction(dao.compaction(id))
+            requestHistory.chatInputRequirements(compaction, settings.generation.systemPrompt)
+                .failureFor(settings.model)?.let { throw ChatFailure(it) }
             dao.saveAlternative(last.toAlternative())
             val assistant = last.copy(
                 text = "", status = MessageStatus.STREAMING, error = null, replyMetadata = null,
@@ -1016,8 +1022,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             )
             dao.update(assistant)
             dao.touch(id, System.currentTimeMillis())
-            val requestHistory = history.dropLast(1)
-            PendingReply(chat, requestHistory, assistant, settings, compaction = requestHistory.validCompaction(dao.compaction(id)))
+            PendingReply(chat, requestHistory, assistant, settings, compaction = compaction)
         }
     }
 
@@ -1060,14 +1065,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     assistantModelOverride = source.assistantId != null)
             val settings = replySettings(chat)
             val compaction = sourceMessages.compactionForBranch(dao.compaction(chatId), messages)
-            val prompt = messages.last()
-            val promptFiles = decodeAttachments(prompt.attachmentData)
-            if (!settings.model.supportsInput(ModelModality.TEXT) &&
-                (prompt.text.isNotBlank() || promptFiles.isEmpty() || promptFiles.any { it.isText } ||
-                    !settings.generation.systemPrompt.isNullOrBlank())) {
-                throw ChatFailure("Enable Text input for ${settings.model.label} to branch from this prompt.")
-            }
-            checkAttachments(settings.model, messages.recentMessages(compaction).flatMap { decodeAttachments(it.attachmentData) })
+            messages.chatInputRequirements(compaction, settings.generation.systemPrompt)
+                .failureFor(settings.model)?.let { throw ChatFailure(it) }
             val assistant = blankReply(id, messages.size)
             dao.insert(chat)
             dao.insert(messages + assistant)
@@ -1094,6 +1093,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 val snapshot = compactionSnapshot(target, id) ?: throw ChatFailure("This chat is unavailable.")
                 val settings = generationSettings(snapshot.chat, session)
                     ?: throw ChatFailure("Choose a connected model to compact this chat.")
+                activeCompactionModel = settings.model
                 compactHistory(target, snapshot, settings, session)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1104,6 +1104,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             } finally {
                 canStop = false
                 compactingChatId = null
+                activeCompactionModel = null
                 busy = false
             }
         }
@@ -1116,12 +1117,17 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         if (snapshot.newMessages.isEmpty()) return
         val settings = generationSettings(snapshot.chat, session) ?: return
         val model = settings.model
-        val requestCharacters = snapshot.history.compactedTextContextCharacters(snapshot.active) +
-            pendingTextContextCharacters(prompt, attachments, settings.generation.systemPrompt)
+        chatInputRequirements(
+            prompt, attachments, snapshot.history.chatInputHistory(snapshot.active),
+            settings.generation.systemPrompt, hasSummary = snapshot.active != null
+        ).failureFor(model)?.let { throw ChatFailure(it) }
+        val estimate = snapshot.history.chatContextHistory(snapshot.active).estimate(prompt, attachments, settings.generation.systemPrompt)
         val reservedOutput = settings.generation.maxOutputTokens ?: model.settings.maxOutputTokens ?: 0
-        if (!shouldAutoCompact(contextLimitFor(model), estimatedTextTokens(requestCharacters), reservedOutput)) return
+        // Unknown media tokens cannot be used as a trigger. Compact when text alone meets the threshold.
+        if (!shouldAutoCompact(contextLimitFor(model), estimate.textTokens, reservedOutput)) return
 
         compactingChatId = id
+        activeCompactionModel = model
         canStop = true
         try {
             compactHistory(target, snapshot, settings, session)
@@ -1132,6 +1138,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         } finally {
             canStop = false
             compactingChatId = null
+            activeCompactionModel = null
         }
     }
 
@@ -1316,6 +1323,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 val outputLimit = minOf(model.settings.maxOutputTokens ?: 192, model.settings.contextTokens ?: 192, 192)
                 val titleModel = model.copy(settings = model.settings.copy(maxOutputTokens = outputLimit))
                 requestedModel = model
+                activeTitleModel = model
                 val connection = providerSettings.connection(model.provider)
                 val options = (connection.options ?: ChatRequestOptions())
                     .withGeneration(GenerationPreferences(streaming = settings.generation.streaming))
@@ -1347,6 +1355,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 notice = "Could not generate a chat title."
             } finally {
                 generatingTitleFor = null
+                activeTitleModel = null
                 requestedModel?.let { recordRequest(it, RequestSource.TITLE, status, started, usage, requestFailure, id) }
             }
         }
@@ -1595,9 +1604,9 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     promptEditPreview = Transcript(reply.chat.id, reply.history + reply.message, compaction = reply.compaction)
                 }
                 onPrepared()
+                activeReplyChatId = reply.chat.id
+                activeReplyModel = reply.settings.model
                 if (session == null) {
-                    activeReplyChatId = reply.chat.id
-                    activeReplyModel = reply.settings.model
                     if (selectedId.value == previousId) select(reply.chat.id)
                     notifying = ReplyNotificationProgress.start(context)
                 }
@@ -1640,7 +1649,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             val connection = providerSettings.connection(model.provider)
             val store = session?.attachmentStore ?: attachmentStore
             val turns = withContext(Dispatchers.IO) {
-                val recent = requestTurns(model, reply.history.recentMessages(reply.compaction), store)
+                val recent = requestTurns(reply.history.recentMessages(reply.compaction), store)
                 reply.compaction?.let { listOf(it.asTurn()) + recent } ?: recent
             }
             val mode = if (model.supportsInput(ModelModality.TEXT) && reply.settings.generation.webSearch == true) {
@@ -1756,11 +1765,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     }
 
     private fun requestTurns(
-        model: ChatModel, history: List<Message>, store: AttachmentStore = attachmentStore
+        history: List<Message>, store: AttachmentStore = attachmentStore
     ): List<ChatTurn> {
         val messages = history.requestMessages()
         val attachments = messages.map { decodeAttachments(it.attachmentData) }
-        checkAttachments(model, attachments.flatten())
         return messages.zip(attachments) { message, files ->
             try {
                 ChatTurn(message.role, messageText(message, files, store), files.filterNot { it.isText }.map(store::input))
@@ -1776,22 +1784,6 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             if (isNotEmpty()) append("\n\n")
             append("Attached document: ").append(file.name).append('\n')
             append(store.previewText(file, AttachmentStore.TEXT_LIMIT))
-        }
-    }
-
-    private fun checkAttachments(model: ChatModel, attachments: List<ChatAttachment>) {
-        val media = attachments.filterNot { it.isText }
-        if (media.sumOf { it.size } > AttachmentStore.MAX_INLINE_BYTES) {
-            throw ChatFailure("This chat exceeds the 12 MB media limit. Remove an attachment or start a new chat.")
-        }
-        for (file in media) {
-            val modality = file.inputModality ?: continue
-            if (modality != ModelModality.IMAGE && model.provider.protocol != ChatProtocol.GEMINI) {
-                throw ChatFailure("Choose a Gemini model with ${modality.name.lowercase()} input to send ${file.name}.")
-            }
-            if (!model.supportsAttachmentInput(modality)) {
-                throw ChatFailure("${model.label} doesn’t have ${modality.name.lowercase()} input enabled for ${file.name}.")
-            }
         }
     }
 

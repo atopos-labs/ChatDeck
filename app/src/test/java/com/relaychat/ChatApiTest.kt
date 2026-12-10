@@ -89,6 +89,10 @@ class ChatApiTest {
             Triple(listOf(imageTurn.copy(text = "Attached document: note.txt\nPrivate text")), null, "Text input disabled"),
             Triple(listOf(imageTurn.copy(attachments = listOf(image, AttachmentInput("text/plain", "dGV4dA==")))),
                 null, "Text input disabled"),
+            Triple(listOf(imageTurn.copy(text = "Earlier caption"), imageTurn), null, "Text input disabled"),
+            Triple(listOf(ChatTurn(Role.USER, "Attached document: note.txt\nEarlier text"), imageTurn),
+                null, "Text input disabled"),
+            Triple(listOf(imageTurn, ChatTurn(Role.ASSISTANT, "Earlier answer"), imageTurn), null, "Text input disabled"),
             Triple(listOf(imageTurn), ChatRequestOptions(generation = GenerationPreferences(systemPrompt = "Private instructions")),
                 "Remove the system instructions"),
             Triple(listOf(imageTurn), ChatRequestOptions(body = """{"instructions":"Private instructions"}"""),
@@ -103,7 +107,7 @@ class ChatApiTest {
     }
 
     @Test
-    fun imageOnlyChatKeepsMediaAndOmitsOlderTextAndExtractedDocuments() = runBlocking {
+    fun imageOnlyChatKeepsEarlierAndCurrentMediaWithoutEmptyTextParts() = runBlocking {
         events(
             "data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n\n",
             "data: {\"type\":\"response.completed\"}\n\n"
@@ -112,8 +116,8 @@ class ChatApiTest {
             ModelSettings(inputModalities = setOf(ModelModality.IMAGE))
         )
         val turns = listOf(
-            ChatTurn(Role.USER, "Attached document: note.txt\nPrivate text", listOf(AttachmentInput("image/png", "b2xk"))),
-            ChatTurn(Role.ASSISTANT, "Previous answer"),
+            ChatTurn(Role.USER, "", listOf(AttachmentInput("image/png", "b2xk"))),
+            ChatTurn(Role.ASSISTANT, ""),
             ChatTurn(Role.USER, "", listOf(AttachmentInput("image/png", "bmV3")))
         )
         api.stream(model, "test-key", turns).toList()
@@ -282,6 +286,8 @@ class ChatApiTest {
         val imagePrompt = listOf(ChatTurn(Role.USER, "Describe this", listOf(AttachmentInput("image/jpeg", "aW1hZ2U="))))
         val fixtures = listOf(
             Triple(413, "", "upload size limit"),
+            Triple(415, "", "attachment type"),
+            Triple(400, """{"error":{"code":"unsupported_input_modality","message":"private-token"}}""", "choose another model"),
             Triple(400, """{"error":{"code":"context_length_exceeded","message":"private-token"}}""", "context window"),
             Triple(422, """{"error":{"message":"No context left. private-token"}}""", "context window"),
             Triple(400, """{"error":{"message":"private-token"}}""", "rejected the request")

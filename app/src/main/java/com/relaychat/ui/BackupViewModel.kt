@@ -86,6 +86,10 @@ class BackupViewModel(application: Application) : AndroidViewModel(application) 
         chooseExportLocation = false
     }
 
+    internal fun restorePickerUnavailable() {
+        error = "ChatDeck couldn’t open the file picker."
+    }
+
     internal fun exportLocationUnavailable() {
         finishExport(null)
         error = "ChatDeck couldn’t open the file picker."

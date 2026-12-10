@@ -40,6 +40,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel as composeViewModel
 import com.relaychat.ChatViewModel
 import com.relaychat.data.ChatModel
 import com.relaychat.data.ChatProtocol
@@ -58,31 +60,83 @@ import kotlinx.coroutines.launch
 import java.text.NumberFormat
 import java.util.UUID
 
+// Editor drafts survive configuration changes in memory, including fields that may contain credentials.
+internal class ProviderEditorDrafts : ViewModel() {
+    private val providers = mutableMapOf<String?, CustomProviderDraft>()
+    private val models = mutableMapOf<Pair<String, String>, ModelSettingsDraft>()
+
+    fun provider(existing: CustomProvider?) = providers.getOrPut(existing?.name) { CustomProviderDraft(existing) }
+    fun clearProvider(existing: CustomProvider?) { providers.remove(existing?.name) }
+
+    fun model(model: ChatModel, resolved: ChatModel) =
+        models.getOrPut(model.provider.name to model.id) { ModelSettingsDraft(resolved) }
+    fun clearModel(model: ChatModel) { models.remove(model.provider.name to model.id) }
+}
+
+internal class CustomProviderDraft(existing: CustomProvider?) {
+    val id = existing?.name ?: "custom_${UUID.randomUUID()}"
+    val name = mutableStateOf(existing?.label.orEmpty())
+    val baseUrl = mutableStateOf(existing?.baseUrl.orEmpty())
+    val protocol = mutableStateOf(existing?.protocol ?: ChatProtocol.CHAT_COMPLETIONS)
+    val modelsPath = mutableStateOf(existing?.modelsPath ?: "models")
+    val chatPath = mutableStateOf(existing?.chatPath ?: defaultChatPath(protocol.value))
+    val enabled = mutableStateOf(existing?.enabled ?: true)
+    val requiresKey = mutableStateOf(existing?.requiresKey ?: true)
+    val apiKey = mutableStateOf("")
+    val headers = mutableStateOf("")
+    val body = mutableStateOf("")
+    val originalHeaders = mutableStateOf("")
+    val originalBody = mutableStateOf("")
+    val savedKey = mutableStateOf(false)
+    val loaded = mutableStateOf(existing == null)
+    val error = mutableStateOf<String?>(null)
+    val advanced = mutableStateOf(false)
+    val lastScope = mutableStateOf(existing?.credentialScope())
+}
+
+internal class ModelSettingsDraft(resolved: ChatModel) {
+    private val original = resolved.settings
+    val manual = mutableStateOf(resolved.hasSettingsOverride)
+    val input = mutableStateOf(original.inputModalities)
+    val output = mutableStateOf(original.outputModalities)
+    val capabilities = mutableStateOf(original.capabilities)
+    val context = mutableStateOf(original.contextTokens?.toString().orEmpty())
+    val limit = mutableStateOf(original.maxOutputTokens?.toString().orEmpty())
+    val body = mutableStateOf(original.requestBody)
+    val error = mutableStateOf<String?>(null)
+}
+
 @Composable
 internal fun CustomProviderDialog(viewModel: ChatViewModel, existing: CustomProvider?, onClose: () -> Unit) {
-    val id = remember(existing) { existing?.name ?: "custom_${UUID.randomUUID()}" }
-    var name by remember { mutableStateOf(existing?.label.orEmpty()) }
-    var baseUrl by remember { mutableStateOf(existing?.baseUrl.orEmpty()) }
-    var protocol by remember { mutableStateOf(existing?.protocol ?: ChatProtocol.CHAT_COMPLETIONS) }
-    var modelsPath by remember { mutableStateOf(existing?.modelsPath ?: "models") }
-    var chatPath by remember { mutableStateOf(existing?.chatPath ?: defaultChatPath(protocol)) }
-    var enabled by remember { mutableStateOf(existing?.enabled ?: true) }
-    var requiresKey by remember { mutableStateOf(existing?.requiresKey ?: true) }
-    var apiKey by remember { mutableStateOf("") }
-    var headers by remember { mutableStateOf("") }
-    var body by remember { mutableStateOf("") }
-    var originalHeaders by remember { mutableStateOf("") }
-    var originalBody by remember { mutableStateOf("") }
-    var savedKey by remember { mutableStateOf(false) }
-    var loaded by remember { mutableStateOf(existing == null) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var advanced by remember { mutableStateOf(false) }
-    var lastScope by remember { mutableStateOf(existing?.credentialScope()) }
+    val drafts: ProviderEditorDrafts = composeViewModel()
+    val draft = drafts.provider(existing)
+    val close = {
+        drafts.clearProvider(existing)
+        onClose()
+    }
+    val id = draft.id
+    var name by draft.name
+    var baseUrl by draft.baseUrl
+    var protocol by draft.protocol
+    var modelsPath by draft.modelsPath
+    var chatPath by draft.chatPath
+    var enabled by draft.enabled
+    var requiresKey by draft.requiresKey
+    var apiKey by draft.apiKey
+    var headers by draft.headers
+    var body by draft.body
+    var originalHeaders by draft.originalHeaders
+    var originalBody by draft.originalBody
+    var savedKey by draft.savedKey
+    var loaded by draft.loaded
+    var error by draft.error
+    var advanced by draft.advanced
+    var lastScope by draft.lastScope
     val saving = viewModel.savingProviderSettings
     val canEdit = loaded && !saving
 
     LaunchedEffect(existing) {
-        if (existing != null) {
+        if (existing != null && !loaded) {
             try {
                 val fields = viewModel.providerSettings.editFields(existing)
                 savedKey = fields.hasKey
@@ -115,9 +169,9 @@ internal fun CustomProviderDialog(viewModel: ChatViewModel, existing: CustomProv
     val changed = loaded && (profile != original || apiKey.isNotEmpty() || headers != originalHeaders || body != originalBody)
     val save = {
         error = null
-        viewModel.saveCustomProvider(profile, apiKey, headers, body, onClose) { error = it }
+        viewModel.saveCustomProvider(profile, apiKey, headers, body, close) { error = it }
     }
-    val leave = rememberSettingsExit(changed, saving, onClose, save, canSave = canEdit)
+    val leave = rememberSettingsExit(changed, saving, close, save, canSave = canEdit)
     AlertDialog(
         onDismissRequest = leave,
         title = { Text(if (existing == null) "Add custom provider" else "Edit custom provider") },
@@ -272,19 +326,25 @@ internal fun ModelSettingsDialog(
     val original = resolved.settings
     val defaults = resolved.automaticSettings()
     val hasOverride = resolved.hasSettingsOverride
-    var manual by remember { mutableStateOf(hasOverride) }
-    var input by remember { mutableStateOf(original.inputModalities) }
-    var output by remember { mutableStateOf(original.outputModalities) }
-    var capabilities by remember { mutableStateOf(original.capabilities) }
-    var context by remember { mutableStateOf(original.contextTokens?.toString().orEmpty()) }
-    var limit by remember { mutableStateOf(original.maxOutputTokens?.toString().orEmpty()) }
-    var body by remember { mutableStateOf(original.requestBody) }
-    var error by remember { mutableStateOf<String?>(null) }
+    val drafts = if (readOnly) null else composeViewModel<ProviderEditorDrafts>()
+    val draft = drafts?.model(model, resolved) ?: remember(model.provider.name, model.id) { ModelSettingsDraft(resolved) }
+    val close = {
+        drafts?.clearModel(model)
+        onClose()
+    }
+    var manual by draft.manual
+    var input by draft.input
+    var output by draft.output
+    var capabilities by draft.capabilities
+    var context by draft.context
+    var limit by draft.limit
+    var body by draft.body
+    var error by draft.error
     val saving = viewModel.savingProviderSettings
     val options = ModelSettings(input, output, capabilities, context.toIntOrNull(), limit.toIntOrNull(), body)
-    val save = { viewModel.saveModelSettings(model, options.takeIf { manual }, onClose) { error = it } }
+    val save = { viewModel.saveModelSettings(model, options.takeIf { manual }, close) { error = it } }
     val changed = manual != hasOverride || manual && options != original
-    val leave = rememberSettingsExit(!readOnly && changed, saving, onClose, save)
+    val leave = rememberSettingsExit(!readOnly && changed, saving, close, save)
     AlertDialog(
         onDismissRequest = leave,
         title = { Text(if (readOnly) "Model details" else "Model settings") },

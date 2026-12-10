@@ -213,6 +213,10 @@ internal fun Bitmap.orientFromExif(file: File): Bitmap {
     val orientation = runCatching {
         ExifInterface(file.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
     }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+    return orientFromExif(orientation)
+}
+
+internal fun Bitmap.orientFromExif(orientation: Int): Bitmap {
     val matrix = Matrix().apply {
         when (orientation) {
             ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> setScale(-1f, 1f)

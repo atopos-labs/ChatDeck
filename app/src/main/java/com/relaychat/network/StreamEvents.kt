@@ -5,6 +5,7 @@ import com.relaychat.data.ProviderProfile
 import com.relaychat.data.ReplySource
 import com.relaychat.data.ReplyTool
 import com.relaychat.data.ReplyUsage
+import com.relaychat.data.RequestFailure
 import com.relaychat.data.addTokenCounts
 import com.relaychat.data.count
 import com.relaychat.data.objects
@@ -68,7 +69,7 @@ internal class StreamEvents(
         private set
     private var emittedText = false
     private var tokenLimit = false
-    private var terminalError: String? = null
+    private var terminalError: ChatFailure? = null
     private val tools = mutableMapOf<String, ReplyTool>()
     private val toolStarts = mutableMapOf<String, Long>()
     private val sources = mutableSetOf<ReplySource>()
@@ -97,10 +98,10 @@ internal class StreamEvents(
     }
 
     fun checkComplete() {
-        terminalError?.let { throw ChatFailure(it) }
-        if (tokenLimit) throw ChatFailure("The model reached its output limit. The partial reply was saved.")
-        if (!finished) throw ChatFailure("The reply ended early. You can retry.", retryDelayMs = SHORT_RETRY_DELAY_MS)
-        if (!emittedText) throw ChatFailure("The model returned no text. Try a different prompt or model.")
+        terminalError?.let { throw it }
+        if (tokenLimit) throw ChatFailure("The model reached its output limit. The partial reply was saved.", requestFailure = RequestFailure.OUTPUT_LIMIT)
+        if (!finished) throw ChatFailure("The reply ended early. You can retry.", retryDelayMs = SHORT_RETRY_DELAY_MS, requestFailure = RequestFailure.INCOMPLETE)
+        if (!emittedText) throw ChatFailure("The model returned no text. Try a different prompt or model.", requestFailure = RequestFailure.NO_REPLY)
     }
 
     private fun MutableList<ChatStreamEvent>.chatCompletions(json: JSONObject) {
@@ -123,15 +124,15 @@ internal class StreamEvents(
                 finish(mayHaveTrailingUsage = true)
             }
             "content_filter", "safety" -> {
-                terminalError = "${provider.label} filtered this reply."
+                terminalError = ChatFailure("${provider.label} filtered this reply.", requestFailure = RequestFailure.FILTERED)
                 finish(mayHaveTrailingUsage = true)
             }
             "tool_calls", "function_call" -> {
-                terminalError = "The model requested a tool. Try a different model or prompt."
+                terminalError = ChatFailure("The model requested a tool. Try a different model or prompt.", requestFailure = RequestFailure.TOOL_REQUIRED)
                 finish(mayHaveTrailingUsage = true)
             }
             else -> {
-                terminalError = providerError(choice).message
+                terminalError = providerError(choice)
                 finish(mayHaveTrailingUsage = true)
             }
         }
@@ -188,13 +189,13 @@ internal class StreamEvents(
                 responseMetadata(response)
                 tokenLimit = response?.optJSONObject("incomplete_details")
                     ?.optString("reason") == "max_output_tokens"
-                if (!tokenLimit) terminalError = "${provider.label} ended this reply before completion."
+                if (!tokenLimit) terminalError = ChatFailure("${provider.label} ended this reply before completion.", requestFailure = RequestFailure.INCOMPLETE)
                 finish()
             }
             "response.failed", "error" -> {
                 val response = json.optJSONObject("response")
                 responseMetadata(response)
-                terminalError = providerError(response ?: json).message
+                terminalError = providerError(response ?: json)
                 finish()
             }
         }
@@ -288,8 +289,8 @@ internal class StreamEvents(
             "message_delta" -> {
                 when (json.optJSONObject("delta")?.optString("stop_reason")) {
                     "max_tokens" -> tokenLimit = true
-                    "refusal" -> terminalError = "${provider.label} filtered this reply."
-                    "tool_use" -> terminalError = "The model requested a tool. Try a different model or prompt."
+                    "refusal" -> terminalError = ChatFailure("${provider.label} filtered this reply.", requestFailure = RequestFailure.FILTERED)
+                    "tool_use" -> terminalError = ChatFailure("The model requested a tool. Try a different model or prompt.", requestFailure = RequestFailure.TOOL_REQUIRED)
                 }
                 anthropicUsage(json.optJSONObject("usage"))
             }
@@ -337,7 +338,7 @@ internal class StreamEvents(
         })
         if (finished) return
         if (json.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty().isNotEmpty()) {
-            throw ChatFailure("Gemini blocked this prompt. Try rephrasing it.")
+            throw ChatFailure("Gemini blocked this prompt. Try rephrasing it.", requestFailure = RequestFailure.FILTERED)
         }
         val candidate = json.optJSONArray("candidates")?.optJSONObject(0) ?: return
         when (candidate.optString("finishReason")) {
@@ -348,7 +349,12 @@ internal class StreamEvents(
                 finish(mayHaveTrailingUsage = true)
             }
             else -> {
-                terminalError = "Gemini ended this reply before completion. Try rephrasing your prompt."
+                val filtered = candidate.optString("finishReason") in
+                    setOf("SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY")
+                terminalError = ChatFailure(
+                    "Gemini ended this reply before completion. Try rephrasing your prompt.",
+                    requestFailure = if (filtered) RequestFailure.FILTERED else RequestFailure.INCOMPLETE
+                )
                 finish()
                 return
             }
@@ -412,16 +418,20 @@ internal class StreamEvents(
     }
 
     private fun providerError(json: JSONObject): ChatFailure {
-        if (json.exceedsContextWindow()) return ChatFailure(CONTEXT_LIMIT_MESSAGE)
+        json.inputFailure()?.let { return it }
         val error = json.optJSONObject("error") ?: json
         val type = error.optString("code").ifBlank { error.optString("type") }
         return when (type) {
+            "401", "403", "invalid_api_key", "authentication_error", "permission_error" ->
+                ChatFailure("${provider.label} denied access. Check your API key and model permissions.", requestFailure = RequestFailure.AUTHENTICATION)
+            "404", "model_not_found", "not_found_error" ->
+                ChatFailure("${provider.label} couldn’t find this model.", requestFailure = RequestFailure.MODEL_NOT_FOUND)
             "429", "rate_limit_exceeded", "rate_limit_error" ->
-                ChatFailure("${provider.label} limited this request. Check your quota or retry shortly.", retryDelayMs = SHORT_RETRY_DELAY_MS)
+                ChatFailure("${provider.label} limited this request. Check your quota or retry shortly.", retryDelayMs = SHORT_RETRY_DELAY_MS, requestFailure = RequestFailure.RATE_LIMIT)
             "402", "insufficient_credits", "insufficient_quota" ->
-                ChatFailure("${provider.label} requires more credits for this request. Check your provider balance.")
+                ChatFailure("${provider.label} requires more credits for this request. Check your provider balance.", requestFailure = RequestFailure.PAYMENT)
             "500", "502", "503", "overloaded_error", "server_error" ->
-                ChatFailure("${provider.label} is temporarily unavailable. Try again shortly.", retryDelayMs = SHORT_RETRY_DELAY_MS)
+                ChatFailure("${provider.label} is temporarily unavailable. Try again shortly.", retryDelayMs = SHORT_RETRY_DELAY_MS, requestFailure = RequestFailure.PROVIDER)
             else -> ChatFailure("${provider.label} couldn’t finish this reply. You can retry.")
         }
     }

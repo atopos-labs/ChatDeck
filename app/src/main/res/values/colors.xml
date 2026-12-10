@@ -1,4 +1,4 @@
 <resources>
-    <color name="launcher_background">#302C3B</color>
-    <color name="daylight_background">#FAF8F5</color>
+    <color name="launcher_background">#1B1B1B</color>
+    <color name="daylight_background">#FCFCFB</color>
 </resources>

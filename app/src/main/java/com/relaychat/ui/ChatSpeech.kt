@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -54,22 +55,42 @@ class ChatSpeechController(private val context: Context) {
     var error by mutableStateOf<String?>(null); private set
     var speakingMessageId by mutableStateOf<String?>(null); private set
     private var engine: TextToSpeech? = null
-    private var ready = false
+    internal var ready by mutableStateOf(false); private set
+    internal var initializationError by mutableStateOf<String?>(null); private set
+    private var initializationAttempt = 0
     private var utteranceId: String? = null
     private var disposed = false
 
-    init {
-        engine = TextToSpeech(context.applicationContext) { status ->
-            // The Android callback is asynchronous; defer until the constructor has assigned engine.
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                if (!disposed) initialize(status)
+    init { retryInitialization() }
+
+    internal fun retryInitialization() {
+        if (disposed) return
+        val attempt = ++initializationAttempt
+        stop()
+        engine?.shutdown()
+        engine = null
+        ready = false
+        voices = emptyList()
+        error = null
+        initializationError = null
+        try {
+            engine = TextToSpeech(context.applicationContext) { status ->
+                // Defer until the constructor has assigned the engine.
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    if (!disposed && attempt == initializationAttempt) initialize(status)
+                }
             }
+        } catch (_: RuntimeException) {
+            initializationError = SPEECH_UNAVAILABLE
         }
     }
 
     private fun initialize(status: Int) {
         val tts = engine ?: return
-        if (status != TextToSpeech.SUCCESS) return
+        if (status != TextToSpeech.SUCCESS) {
+            initializationError = SPEECH_UNAVAILABLE
+            return
+        }
         ready = true
         voices = tts.voices.orEmpty().filter { !it.isNetworkConnectionRequired }
             .sortedBy { it.name }.map { it.name to "${it.locale.displayName} (${it.name})" }
@@ -116,7 +137,10 @@ class ChatSpeechController(private val context: Context) {
     }
 
     private fun play(messageId: String, text: String, preferences: SpeechPreferences) {
-        if (!ready) { error = "Text-to-speech is not available yet. Check your device's speech settings."; return }
+        if (!ready) {
+            error = initializationError ?: "Text-to-speech is still starting. Try again in a moment."
+            return
+        }
         val tts = engine ?: return
         if (text.isBlank()) return
         stop()
@@ -142,6 +166,7 @@ class ChatSpeechController(private val context: Context) {
 
     private companion object {
         const val PREVIEW_ID = "speech-preview"
+        const val SPEECH_UNAVAILABLE = "Could not start text-to-speech. Check your device’s speech engine and try again."
     }
 }
 
@@ -189,8 +214,10 @@ fun DictationButton(draft: String, onDraft: (String) -> Unit, enabled: Boolean =
     if (error != null) AlertDialog(onDismissRequest = { error = null }, confirmButton = { TextButton(onClick = { error = null }) { Text("OK") } }, text = { Text(error.orEmpty()) })
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SpeechSettings(controller: ChatSpeechController, onBack: () -> Unit) {
+    val context = LocalContext.current
     val saved = controller.settings
     val scope = rememberCoroutineScope()
     var autoRead by rememberSaveable { mutableStateOf(saved.autoRead) }
@@ -199,6 +226,7 @@ internal fun SpeechSettings(controller: ChatSpeechController, onBack: () -> Unit
     var expanded by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf(false) }
+    var systemSettingsError by remember { mutableStateOf(false) }
     val draft = SpeechPreferences(autoRead, rate, voice)
     DisposableEffect(controller) { onDispose(controller::stopPreview) }
     SettingsForm("Speech", onBack, changed = draft != saved, saving = saving, onSave = {
@@ -218,6 +246,22 @@ internal fun SpeechSettings(controller: ChatSpeechController, onBack: () -> Unit
             }
         }
     }) {
+        if (!controller.ready && controller.initializationError == null) {
+            SettingsStatus("Starting text-to-speech…")
+        }
+        controller.initializationError?.let { message ->
+            SettingsStatus(message, isError = true)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { systemSettingsError = false; controller.retryInitialization() }) { Text("Retry speech") }
+                TextButton(onClick = {
+                    systemSettingsError = !runCatching {
+                        context.startActivity(Intent("com.android.settings.TTS_SETTINGS"))
+                    }.isSuccess
+                    if (systemSettingsError) runCatching { context.startActivity(Intent(Settings.ACTION_SETTINGS)) }
+                }) { Text("Android speech settings") }
+            }
+            if (systemSettingsError) SettingsStatus("Open Text-to-speech output in Android Settings.", isError = true)
+        }
         SettingsSectionTitle("Playback")
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -265,7 +309,7 @@ internal fun SpeechSettings(controller: ChatSpeechController, onBack: () -> Unit
         }
         TextButton(onClick = {
             if (controller.previewing) controller.stopPreview() else controller.preview(draft)
-        }, enabled = !saving) {
+        }, enabled = !saving && controller.ready) {
             ActionLabel(if (controller.previewing) GlyphShape.STOP else GlyphShape.SPEECH,
                 if (controller.previewing) "Stop preview" else "Preview voice")
         }

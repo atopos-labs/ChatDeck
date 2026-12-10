@@ -37,6 +37,10 @@ class RequestActivityTest {
         assertEquals(RequestFailure.AUTHENTICATION, RequestFailure.from(ChatFailure("Provider details", 401)))
         assertEquals(RequestFailure.RATE_LIMIT, RequestFailure.from(ChatFailure("Provider details", 429)))
         assertEquals(RequestFailure.PROVIDER, RequestFailure.from(ChatFailure("Provider details", 503)))
+        assertEquals(RequestFailure.MODEL_NOT_FOUND, RequestFailure.from(ChatFailure("Provider details", 404)))
+        assertEquals(RequestFailure.PAYLOAD_LIMIT, RequestFailure.from(ChatFailure("Provider details", 413)))
+        assertEquals(RequestFailure.CONTEXT_LIMIT, RequestFailure.from(
+            ChatFailure("Provider details", 400, requestFailure = RequestFailure.CONTEXT_LIMIT)))
         assertEquals(RequestFailure.TIMEOUT, RequestFailure.from(connectionFailure("Fixture", SocketTimeoutException())))
         assertEquals(RequestFailure.OTHER, RequestFailure.from(IllegalStateException("Sensitive details")))
     }

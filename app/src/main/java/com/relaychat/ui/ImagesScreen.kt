@@ -10,6 +10,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -20,10 +21,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -40,6 +43,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -50,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -70,9 +75,17 @@ import com.relaychat.network.StudioModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+private const val MAX_IMAGE_PROMPT_CHARS = 8_000
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onBack: () -> Unit) {
+internal fun ImagesScreen(
+    viewModel: ChatViewModel,
+    onProviders: () -> Unit,
+    onBack: () -> Unit,
+    inLibrary: Boolean = false,
+    startInHistory: Boolean = inLibrary
+) {
     val studio = viewModel.imageStudio
     val loadedHistory by studio.history.collectAsStateWithLifecycle(initialValue = null)
     val history = loadedHistory.orEmpty()
@@ -83,7 +96,17 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
     var aspect by rememberSaveable { mutableStateOf(ImageAspect.AUTO) }
     var quality by rememberSaveable { mutableStateOf(ImageQuality.AUTO) }
     var references by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
-    var inHistory by rememberSaveable { mutableStateOf(false) }
+    var inHistory by rememberSaveable { mutableStateOf(startInHistory) }
+    var historyQuery by rememberSaveable { mutableStateOf("") }
+    val historyScroll = rememberLazyGridState()
+    val matchingHistory = remember(history, historyQuery) {
+        val term = historyQuery.trim()
+        history.filter {
+            it.prompt.contains(term, ignoreCase = true) ||
+                it.modelLabel.contains(term, ignoreCase = true) ||
+                it.modelId.contains(term, ignoreCase = true)
+        }
+    }
     var modelPicker by rememberSaveable { mutableStateOf(false) }
     var previewId by rememberSaveable { mutableStateOf<String?>(null) }
     var reuseEdits by rememberSaveable { mutableStateOf<Boolean?>(null) }
@@ -174,13 +197,15 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
     }
     BackHandler(inHistory && selectionMode, onBack = back)
     Column(Modifier.fillMaxSize().imePadding()) {
-        PageHeader("Images", back)
-        TabRow(selectedTabIndex = if (inHistory) 1 else 0) {
-            Tab(selected = !inHistory, onClick = { leaveSelection(); inHistory = false }) {
-                Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) { ActionLabel(GlyphShape.IMAGE, "Create") }
-            }
-            Tab(selected = inHistory, onClick = { inHistory = true }) {
-                Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) { ActionLabel(GlyphShape.CLOCK, "History") }
+        if (!inLibrary) {
+            PageHeader("Images", back)
+            TabRow(selectedTabIndex = if (inHistory) 1 else 0) {
+                Tab(selected = !inHistory, onClick = { leaveSelection(); inHistory = false }) {
+                    Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) { ActionLabel(GlyphShape.IMAGE, "Create") }
+                }
+                Tab(selected = inHistory, onClick = { inHistory = true }) {
+                    Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) { ActionLabel(GlyphShape.CLOCK, "History") }
+                }
             }
         }
         actionNotice?.takeIf { previewId == null }?.let { notice ->
@@ -191,6 +216,21 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
         }
         val tabMotion = Modifier.enterOnChange(inHistory)
         if (inHistory) {
+            if (inLibrary || history.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    LibrarySearch(historyQuery, "Search images", {
+                        historyQuery = it
+                        leaveSelection()
+                    }, Modifier.weight(1f))
+                    if (inLibrary && history.isNotEmpty()) {
+                        GlyphButton(GlyphShape.PLUS, "Create an image", { leaveSelection(); inHistory = false })
+                    }
+                }
+            }
             if (deleting) LoadingStatus("Deleting images")
             if (loadedHistory == null) {
                 LoadingStatus("Loading images")
@@ -200,6 +240,8 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
                     Text("Images you generate appear here.", style = MaterialTheme.typography.bodyMedium)
                     TextButton(onClick = { leaveSelection(); inHistory = false }) { ActionLabel(GlyphShape.IMAGE, "Create an image") }
                 }
+            } else if (matchingHistory.isEmpty()) {
+                Text("No matching images.", tabMotion.padding(18.dp), style = MaterialTheme.typography.bodyMedium)
             } else {
                 FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { selectionMode = !selectionMode; selected = arrayListOf() }) {
@@ -210,9 +252,10 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
                         Text("Delete (${selected.size})")
                     }
                 }
-                LazyVerticalGrid(columns = GridCells.Adaptive(136.dp), modifier = tabMotion.weight(1f).padding(horizontal = 12.dp),
+                LazyVerticalGrid(columns = GridCells.Adaptive(136.dp), state = historyScroll,
+                    modifier = tabMotion.weight(1f).padding(horizontal = 18.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(history, key = ImageCreation::id) { image ->
+                    items(matchingHistory, key = ImageCreation::id) { image ->
                         val marked = image.id in selected
                         Surface(onClick = {
                             if (selectionMode) selected = ArrayList(if (marked) selected.filterNot { it == image.id } else selected + image.id)
@@ -234,6 +277,9 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
             }
         } else {
             Column(tabMotion.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (inLibrary) {
+                    TextButton(onClick = { inHistory = true }) { ActionLabel(GlyphShape.CLOCK, "Image history") }
+                }
                 if (target == null && models.isNotEmpty()) {
                     Text("The selected image model is unavailable.")
                     TextButton(enabled = !studio.running, onClick = { modelPicker = true }) {
@@ -252,8 +298,11 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
                         Text("Model: ${target.model.label} · ${target.model.provider.label}")
                     }
                 }
-                OutlinedTextField(prompt, { prompt = it.take(8000) }, Modifier.fillMaxWidth(), enabled = !studio.running,
-                    label = { Text(if (references.isEmpty()) "Describe the image" else "Describe the edit") }, minLines = 4)
+                val promptTooLong = prompt.length > MAX_IMAGE_PROMPT_CHARS
+                OutlinedTextField(prompt, { prompt = it }, Modifier.fillMaxWidth(), enabled = !studio.running,
+                    label = { Text(if (references.isEmpty()) "Describe the image" else "Describe the edit") },
+                    isError = promptTooLong, minLines = 4, maxLines = 10,
+                    supportingText = if (promptTooLong) ({ Text("Shorten the prompt to 8,000 characters or fewer.") }) else null)
                 if (target?.aspect == true) {
                     Text("Aspect ratio", style = MaterialTheme.typography.titleSmall)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -268,11 +317,10 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
                 if (target?.edits == true || references.isNotEmpty()) {
                     Text("Reference images", style = MaterialTheme.typography.titleSmall)
                     references.forEachIndexed { index, uri ->
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            val name by produceState<String?>(null, uri) { value = studio.referenceName(Uri.parse(uri)) }
-                            Text(name ?: "Reference ${index + 1}", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            GlyphButton(GlyphShape.CLOSE, "Remove reference ${index + 1}",
-                                { references = ArrayList(references.filterNot { it == uri }) }, enabled = !studio.running)
+                        key(uri) {
+                            ReferenceImageRow(studio, Uri.parse(uri), index + 1, !studio.running) {
+                                references = ArrayList(references.filterNot { it == uri })
+                            }
                         }
                     }
                     if (references.isNotEmpty() && target?.edits == false) {
@@ -288,7 +336,8 @@ internal fun ImagesScreen(viewModel: ChatViewModel, onProviders: () -> Unit, onB
                 if (studio.running) {
                     LoadingStatus("Creating image")
                     TextButton(onClick = studio::cancel) { Text("Cancel generation") }
-                } else Button(enabled = target != null && prompt.isNotBlank() && (references.isEmpty() || target.edits), onClick = {
+                } else Button(enabled = target != null && prompt.isNotBlank() && !promptTooLong &&
+                    (references.isEmpty() || target.edits), onClick = {
                     val chosen = target ?: return@Button
                     actionNotice = null
                     studio.generate(chosen, prompt.trim(), aspect, quality, references.map(Uri::parse))
@@ -398,6 +447,26 @@ private fun StudioModelDialog(
             }
         }
     }, confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } })
+}
+
+@Composable
+private fun ReferenceImageRow(studio: ImageStudio, uri: Uri, number: Int, enabled: Boolean, onRemove: () -> Unit) {
+    val size = 56.dp
+    val maxSide = with(LocalDensity.current) { (size * 2).roundToPx() }
+    val name by produceState<String?>(null, studio, uri) { value = studio.referenceName(uri) }
+    val thumbnail by produceState<Bitmap?>(null, studio, uri, maxSide) { value = studio.referenceThumbnail(uri, maxSide) }
+    val label = name?.takeIf(String::isNotBlank) ?: "Reference $number"
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Surface(Modifier.size(size), shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+            val image = thumbnail
+            if (image == null) Box(contentAlignment = Alignment.Center) {
+                Glyph(GlyphShape.IMAGE, MaterialTheme.colorScheme.onSurfaceVariant, 20.dp)
+            } else Image(image.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        }
+        Text(label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        GlyphButton(GlyphShape.CLOSE, "Remove reference $number, $label", onRemove, enabled = enabled)
+    }
 }
 
 @Composable

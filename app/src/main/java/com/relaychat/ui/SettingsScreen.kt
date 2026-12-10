@@ -53,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -156,6 +157,8 @@ internal fun UnsavedChangesDialog(
 
 @Composable
 fun SettingsScreen(
+    themeName: String,
+    providerCount: Int,
     onBack: () -> Unit,
     onProviders: () -> Unit,
     onModels: () -> Unit,
@@ -176,31 +179,31 @@ fun SettingsScreen(
             contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 22.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            item("chat") {
-                SettingsGroup("Chat") {
-                    SettingsRow(GlyphShape.APPEARANCE, "Appearance", "Theme, fonts, and text size", onAppearance)
-                    SettingsRow(GlyphShape.DECK, "Assistants", "Profiles and reply defaults", onAssistants)
-                    SettingsRow(GlyphShape.PROMPT, "Saved prompts", "Reusable text for the composer", onSavedPrompts)
-                    SettingsRow(GlyphShape.SPEECH, "Speech", "Voice, playback speed, and autoplay", onSpeech)
-                }
-            }
             item("connections") {
                 SettingsGroup("Connections") {
-                    SettingsRow(GlyphShape.KEY, "Providers", "API keys and custom endpoints", onProviders)
-                    SettingsRow(GlyphShape.LAYERS, "Models", "Capabilities, limits, and favorites", onModels)
-                    SettingsRow(GlyphShape.SEARCH, "Web search", "Tavily API key", onWebSearch)
+                    SettingsRow(GlyphShape.KEY, "Providers", onProviders, "$providerCount connected")
+                    SettingsRow(GlyphShape.LAYERS, "Models", onModels)
+                    SettingsRow(GlyphShape.SEARCH, "Web search", onWebSearch)
+                }
+            }
+            item("chat") {
+                SettingsGroup("Preferences") {
+                    SettingsRow(GlyphShape.APPEARANCE, "Appearance", onAppearance, themeName)
+                    SettingsRow(GlyphShape.DECK, "Assistants", onAssistants)
+                    SettingsRow(GlyphShape.PROMPT, "Saved prompts", onSavedPrompts)
+                    SettingsRow(GlyphShape.SPEECH, "Speech", onSpeech)
                 }
             }
             item("data") {
-                SettingsGroup("Data and activity") {
-                    SettingsRow(GlyphShape.BACKUP, "Back up & restore", "Local ZIP backups", onBackup)
-                    SettingsRow(GlyphShape.ACTIVITY, "Usage & request log", "Token totals, spend, and requests", onRequestActivity)
-                    SettingsRow(GlyphShape.RETRY, "Active tasks", "Progress for running requests", onActiveTasks)
+                SettingsGroup("Data") {
+                    SettingsRow(GlyphShape.BACKUP, "Back up & restore", onBackup)
+                    SettingsRow(GlyphShape.ACTIVITY, "Usage & request log", onRequestActivity)
+                    SettingsRow(GlyphShape.RETRY, "Chat tasks", onActiveTasks)
                 }
             }
             item("about") {
                 SettingsGroup("App") {
-                    SettingsRow(GlyphShape.DECK, "About", "Version, privacy, and support", onAbout)
+                    SettingsRow(GlyphShape.DECK, "About", onAbout)
                 }
             }
         }
@@ -230,32 +233,30 @@ private fun SettingsGroup(label: String, content: @Composable ColumnScope.() -> 
             label, Modifier.padding(start = 5.dp).semantics { heading() },
             color = colors.primary, style = MaterialTheme.typography.titleSmall
         )
-        Surface(
-            Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
-            color = colors.outlineVariant, border = BorderStroke(1.dp, colors.outlineVariant)
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(1.dp), content = content)
-        }
+        Column(Modifier.fillMaxWidth(), content = content)
     }
 }
 
 @Composable
-private fun SettingsRow(glyph: GlyphShape, label: String, summary: String, onClick: () -> Unit) {
+private fun SettingsRow(glyph: GlyphShape, label: String, onClick: () -> Unit, value: String? = null) {
     val colors = MaterialTheme.colorScheme
+    val stackValue = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 330
     ListItem(
         headlineContent = { Text(label, style = MaterialTheme.typography.titleMedium) },
-        supportingContent = { Text(summary, style = MaterialTheme.typography.bodySmall) },
-        leadingContent = {
-            Surface(shape = RoundedCornerShape(12.dp), color = colors.primaryContainer) {
-                Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
-                    Glyph(glyph, colors.onPrimaryContainer, 18.dp)
-                }
+        supportingContent = if (stackValue && value != null) {
+            { Text(value, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant) }
+        } else null,
+        leadingContent = { Glyph(glyph, colors.onSurface, 22.dp) },
+        trailingContent = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (!stackValue && value != null) Text(value, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                Glyph(GlyphShape.RIGHT, colors.onSurfaceVariant, 16.dp)
             }
         },
-        trailingContent = { Glyph(GlyphShape.RIGHT, colors.onSurfaceVariant, 16.dp) },
         modifier = Modifier.clickable(role = Role.Button, onClick = onClick),
-        colors = ListItemDefaults.colors(containerColor = colors.surfaceContainerLowest)
+        colors = ListItemDefaults.colors(containerColor = colors.background)
     )
+    HorizontalDivider(Modifier.padding(start = 56.dp), color = colors.outlineVariant)
 }
 
 @Composable

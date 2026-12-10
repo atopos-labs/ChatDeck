@@ -41,6 +41,7 @@ class PromptTemplateTest {
         val template = PromptTemplate("a{{x}}/{{x}}z")
         val values = mapOf("x" to "123")
 
+        assertEquals(9L, template.expandedLength(values))
         assertEquals("a123/123z", template.preview(values, 9))
         assertNull(template.preview(values, 8))
         assertNull(template.preview(values, 4))
