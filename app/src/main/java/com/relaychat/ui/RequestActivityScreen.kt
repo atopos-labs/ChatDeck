@@ -217,6 +217,9 @@ fun RequestActivityScreen(
                     }
                 }
             }
+            if (entries.any { it.provider == Provider.CHATGPT.name }) item("chatgpt-usage") {
+                ChatGptUsageLink("Manage ChatGPT plan usage")
+            }
             if (tab == UsageTab.SPEND) {
                 item("estimate") {
                     UsageSpendSummary(filtered, todayEntries, spendModels, spendPreferences, priceRefresh, spendStore,

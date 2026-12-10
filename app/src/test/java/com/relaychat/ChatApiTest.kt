@@ -41,10 +41,59 @@ class ChatApiTest {
         server = MockWebServer().apply { start() }
         api = ChatApi(endpoints = mapOf(
             Provider.OPENAI to server.url("/v1/"),
+            Provider.CHATGPT to server.url("/plan/v1/"),
             Provider.ANTHROPIC to server.url("/v1/"),
             Provider.GEMINI to server.url("/v1beta/"),
             Provider.PERPLEXITY to server.url("/v1/")
         ))
+    }
+
+    @Test
+    fun chatGptListsOnlyAccountVisibleModelsInServerOrder() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"models":[
+          {"slug":"z","display_name":"First choice","visibility":"list","input_modalities":["text","image"]},
+          {"slug":"hidden","visibility":"hide"},{"slug":"a","visibility":"list"},{"slug":"z","visibility":"list"}
+        ]}"""))
+        val models = api.listModels(Provider.CHATGPT, "plan-token")
+        assertEquals(listOf("z", "a"), models.map { it.id })
+        assertEquals("First choice", models.first().label)
+        assertTrue(models.first().supportsInput(ModelModality.IMAGE))
+        val request = server.takeRequest()
+        assertEquals("/plan/v1/models", request.path)
+        assertEquals("Bearer plan-token", request.getHeader("Authorization"))
+    }
+
+    @Test
+    fun chatGptStreamsWithPlanCompatibleOptionsOnly() = runBlocking {
+        events("""data: {"type":"response.output_text.delta","delta":"OK"}""" + "\n\n",
+            """data: {"type":"response.completed"}""" + "\n\n")
+        val options = ChatRequestOptions(body = """{"metadata":{"unused":"value"}}""",
+            generation = GenerationPreferences(streaming = false, maxOutputTokens = 512, systemPrompt = "Be concise"))
+        val turns = prompt + ChatTurn(Role.ASSISTANT, "Hi") + ChatTurn(Role.USER, "Continue")
+        assertEquals(listOf("OK"), api.stream(ChatModel(Provider.CHATGPT, "entitled", "Plan model"), "plan-token", turns, options).toList())
+        val request = server.takeRequest()
+        assertEquals("/plan/v1/responses", request.path)
+        assertEquals("Bearer plan-token", request.getHeader("Authorization"))
+        val body = JSONObject(request.body.readUtf8())
+        assertEquals(setOf("model", "input", "instructions", "stream", "store"), body.keys().asSequence().toSet())
+        assertTrue(body.getBoolean("stream"))
+        assertFalse(body.getBoolean("store"))
+        assertEquals("Be concise", body.getString("instructions"))
+        assertEquals("assistant", body.getJSONArray("input").getJSONObject(1).getString("role"))
+    }
+
+    @Test
+    fun chatGptReportsUsageLimitsBeforeOrDuringStream() = runBlocking {
+        val code = "subscription_sharing_usage_limit_exceeded"
+        server.enqueue(MockResponse().setResponseCode(429).setBody("""{"error":{"code":"$code"}}"""))
+        events("""data: {"type":"response.failed","response":{"error":{"code":"$code"}}}""" + "\n\n")
+        repeat(2) {
+            val error = runCatching { api.stream(ChatModel(Provider.CHATGPT, "allowed", "Plan"), "plan-token", prompt).toList() }
+                .exceptionOrNull() as ChatFailure
+            assertEquals(com.relaychat.data.RequestFailure.RATE_LIMIT, error.requestFailure)
+            assertTrue(error.message.orEmpty().contains("usage limit"))
+        }
+        assertEquals(2, server.requestCount)
     }
 
     @After

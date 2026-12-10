@@ -19,10 +19,12 @@ ChatDeck is a native Android app for chatting with AI models, running scheduled 
 ## Get started
 
 1. Install ChatDeck on Android 8.0 or newer. See [GitHub Releases](https://github.com/atopos-labs/ChatDeck/releases) or [build a preview APK](docs/releasing.md).
-2. Tap **Connect a provider** in a new chat. Choose a provider, enter its API key, and use **Save key** to check the connection. You can manage connections later under **Settings → Providers**.
+2. Tap **Connect a provider** in a new chat. For a ChatGPT subscription, choose **ChatGPT plan → Connect → Continue with ChatGPT** and approve plan usage in your browser. For an API account, choose its provider, enter the API key and tap **Save key**. Manage either connection under **Settings → Providers**.
 3. Return to chat and choose a model if one was not selected automatically. Tap a starter to insert an editable first message. In **Settings → Models**, search by name or filter by **Images**, **Reasoning**, **Tools**, and **Favorites**. Tap **Save favorites** after changing your starred models.
 
-ChatDeck uses the quota and billing of your selected API account. Model capabilities and availability depend on the provider and model.
+The ChatGPT plan picker lists models available to the signed-in account. Eligible requests use that plan or its credits, including scheduled prompts that use the plan provider. **Manage usage** opens ChatGPT settings. The separate **OpenAI** provider uses API billing.
+
+ChatDeck uses OpenAI’s on-device sign-in flow. For a paid or remotely hosted distribution, follow OpenAI’s partner process before launch. [OpenAI integration guide](https://developers.openai.com/siwc/token-sharing-open-source/)
 
 ## Features
 

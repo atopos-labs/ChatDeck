@@ -34,6 +34,8 @@ internal class ProviderConfiguration(
     private val api: ChatApi,
     private val requestActivity: RequestActivityStore
 ) {
+    val chatGpt = ChatGptSessions(vault)
+
     var customProviders by mutableStateOf(emptyList<CustomProvider>())
         private set
     private var customWithKeys by mutableStateOf(emptySet<String>())
@@ -146,6 +148,7 @@ internal class ProviderConfiguration(
     suspend fun connection(provider: ProviderProfile): ProviderConnection {
         try {
             return withContext(Dispatchers.IO) {
+                if (provider == Provider.CHATGPT) return@withContext ProviderConnection(chatGpt.accessToken())
                 when (provider) {
                     is Provider -> ProviderConnection(
                         vault.read(provider) ?: throw ChatFailure("Add your ${provider.label} API key in Settings, then retry."),

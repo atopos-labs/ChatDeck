@@ -112,6 +112,9 @@ internal fun QuickModelPicker(
         .filter { it in viewModel.configured }
         .sortedBy { it.name != current?.provider?.name }
     val catalog = viewModel.models
+    LaunchedEffect(Provider.CHATGPT in providers) {
+        if (Provider.CHATGPT in providers && Provider.CHATGPT !in catalog) viewModel.refreshModels(Provider.CHATGPT)
+    }
     val candidates = remember(providers, catalog, current) {
         val favoritesAndRecents = providers.flatMap { provider ->
             val known = catalog[provider].orEmpty().associateBy { it.id }
@@ -119,7 +122,9 @@ internal fun QuickModelPicker(
                 viewModel.recentModels.load(provider).map { known[it.id] ?: it }
         }
         (listOfNotNull(current?.takeIf { it.provider in providers }) + favoritesAndRecents +
-            providers.flatMap { catalog[it].orEmpty() }).distinctBy { it.favoriteKey() }
+            providers.flatMap { catalog[it].orEmpty() })
+            .filter { model -> model.provider != Provider.CHATGPT || catalog[Provider.CHATGPT].orEmpty().any { it.id == model.id } }
+            .distinctBy { it.favoriteKey() }
     }
     val catalogOnlyIds = remember(providers) { providers.associate { it.name to favoriteStore.catalogOnly(it.name) } }
     val options = candidates.asSequence().map(viewModel::resolveModel)
@@ -285,7 +290,8 @@ fun ModelPicker(
     val current = selected?.let(viewModel::resolveModel)
     val recent = remember(provider.name) { viewModel.recentModels.load(provider) }
     val availableById = remember(catalog, current, provider, recent, favoriteIds) {
-        (catalog + listOfNotNull(current?.takeIf { it.provider.name == provider.name }) + recent +
+        if (provider == Provider.CHATGPT) catalog.associateBy { it.id }
+        else (catalog + listOfNotNull(current?.takeIf { it.provider.name == provider.name }) + recent +
             favoriteIds.map { ChatModel(provider, it, it) }).distinctBy { it.id }.associateBy { it.id }
     }
     val query = search.trim()
@@ -302,6 +308,10 @@ fun ModelPicker(
     val allFavoriteModels = if (allFavorites) providers.flatMap { candidate ->
         val ids = favoritesFor(candidate)
         if (ids.isEmpty()) emptyList() else {
+            if (candidate == Provider.CHATGPT) {
+                return@flatMap (if (candidate == provider) catalog else viewModel.models[candidate].orEmpty())
+                    .filter { it.id in ids }.map(viewModel::resolveModel)
+            }
             val known = if (candidate == provider) availableById else
                 (viewModel.recentModels.load(candidate) + viewModel.models[candidate].orEmpty()).associateBy(ChatModel::id)
             ids.map { id -> viewModel.resolveModel(known[id] ?: ChatModel(candidate, id, id)) }
@@ -322,7 +332,7 @@ fun ModelPicker(
         allFavorites -> visibleFavorites.firstOrNull { it.favoriteKey() == allFavoritesChoice }
         !connected -> null
         choiceId != null -> availableById[choiceId]?.let(viewModel::resolveModel)
-            ?: manualModelId?.takeIf { it == choiceId }?.let { viewModel.resolveModel(ChatModel(provider, it, it)) }
+            ?: manualModelId?.takeIf { provider != Provider.CHATGPT && it == choiceId }?.let { viewModel.resolveModel(ChatModel(provider, it, it)) }
         current?.provider?.name == provider.name -> availableById[current.id]
         else -> null
     }
@@ -469,7 +479,8 @@ fun ModelPicker(
             when {
                 !connected -> item("missingKey") {
                     Text(
-                        if (provider.enabled) "Add an API key for ${provider.label} to use its models."
+                        if (provider == Provider.CHATGPT) "Connect your ChatGPT account to see models available with your plan."
+                        else if (provider.enabled) "Add an API key for ${provider.label} to use its models."
                         else "Enable ${provider.label} in Settings to use its models.",
                         color = colors.onSurfaceVariant
                     )
@@ -527,6 +538,7 @@ fun ModelPicker(
                                     modelFilters != 0 -> "No models match your filters."
                                     query.isNotEmpty() -> "No models match your search."
                                     requiredInputs.isNotEmpty() -> "No compatible models listed. Try another provider."
+                                    provider == Provider.CHATGPT -> "No models are available for this ChatGPT account."
                                     else -> "No models are listed for this key."
                                 },
                                 canClear = modelFilters != 0 || query.isNotEmpty(),
@@ -538,7 +550,7 @@ fun ModelPicker(
                         item("available") { Text("Available models", style = MaterialTheme.typography.titleMedium) }
                         items(availableModels, key = { "model:" + it.id }) { renderModel(it) }
                     }
-                    item("custom") {
+                    if (provider != Provider.CHATGPT) item("custom") {
                         TextButton(onClick = { custom = true }, modifier = Modifier.heightIn(min = 48.dp)) {
                             ActionLabel(GlyphShape.PLUS, "Enter model ID")
                         }
@@ -578,6 +590,7 @@ fun ModelPicker(
         ) {
             Text(
                 when {
+                    needsKey && actionProvider == Provider.CHATGPT -> "Connect ChatGPT"
                     needsKey -> if (actionProvider?.enabled == false) "Enable provider" else "Add API key"
                     managing && choice != null && catalogOnly(choice) -> "Model details"
                     managing -> "Edit model settings"
@@ -730,6 +743,7 @@ private fun ProviderMenu(
                             if (provider in configured || !provider.enabled) {
                                 val status = when {
                                     !provider.enabled -> "Disabled"
+                                    provider == Provider.CHATGPT -> "Using ChatGPT plan"
                                     provider.requiresKey -> "Key saved"
                                     else -> "No API key required"
                                 }
@@ -785,6 +799,7 @@ private fun ModelRow(
                     if (showProvider) {
                         val status = when {
                             !model.provider.enabled -> " · Disabled"
+                            !providerConfigured && model.provider == Provider.CHATGPT -> " · Sign-in needed"
                             !providerConfigured -> " · API key needed"
                             else -> ""
                         }

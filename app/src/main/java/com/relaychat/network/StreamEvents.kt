@@ -1,6 +1,7 @@
 package com.relaychat.network
 
 import com.relaychat.data.ChatProtocol
+import com.relaychat.data.Provider
 import com.relaychat.data.ProviderProfile
 import com.relaychat.data.ReplySource
 import com.relaychat.data.ReplyTool
@@ -418,6 +419,7 @@ internal class StreamEvents(
     }
 
     private fun providerError(json: JSONObject): ChatFailure {
+        if (provider == Provider.CHATGPT) chatGptFailure(json)?.let { return it }
         json.inputFailure()?.let { return it }
         val error = json.optJSONObject("error") ?: json
         val type = error.optString("code").ifBlank { error.optString("type") }

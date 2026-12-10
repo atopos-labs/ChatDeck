@@ -27,6 +27,14 @@ class KeyVault(context: Context) {
         removeKeyFile(keyAlias(provider))
     }
 
+    internal fun chatGptState(): JSONObject = synchronized(lock) {
+        read("relay_chatgpt_accounts")?.let(::JSONObject) ?: JSONObject()
+    }
+
+    internal fun saveChatGptState(state: JSONObject) = synchronized(lock) {
+        write("relay_chatgpt_accounts", state.toString())
+    }
+
     internal fun hasTavilyKey(): Boolean = synchronized(lock) { file(TAVILY_ALIAS).baseFile.exists() }
 
     internal fun readTavilyKey(): String? = synchronized(lock) { read(TAVILY_ALIAS) }

@@ -317,6 +317,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     dao.recoverReplyAlternatives()
                 }
                 builtInConfigured = withContext(Dispatchers.IO) { vault.providers() }
+                reloadChatGptAccounts()
                 tavilyConfigured = withContext(Dispatchers.IO) { vault.hasTavilyKey() }
                 if (!providerSettings.load()) notice = "Android couldn’t unlock some provider settings."
                 var draftsReadable = true
@@ -1439,7 +1440,9 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
                 val connection = providerSettings.connection(provider)
-                models = models + (provider to api.listModels(provider, connection.key, connection.options))
+                val available = api.listModels(provider, connection.key, connection.options)
+                models = models + (provider to available)
+                if (provider == Provider.CHATGPT && draftModel == null) available.firstOrNull()?.let(::rememberModel)
             } catch (failure: ChatFailure) {
                 modelErrors = modelErrors + (provider to (failure.message ?: "Couldn’t load models."))
             } catch (cancelled: CancellationException) {
@@ -1518,6 +1521,98 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             } finally {
                 savingProviderSettings = false
             }
+        }
+    }
+
+    internal var chatGptAccounts by mutableStateOf(ChatGptAccounts())
+        private set
+    internal var chatGptConnecting by mutableStateOf(false)
+        private set
+    internal var chatGptSigningOut by mutableStateOf(false)
+        private set
+    internal var chatGptMessage by mutableStateOf<String?>(null)
+        private set
+    private var signInJob: Job? = null
+
+    private suspend fun updateChatGptAccounts() {
+        chatGptAccounts = providerSettings.chatGpt.snapshot()
+        builtInConfigured = if (chatGptAccounts.canChat) builtInConfigured + Provider.CHATGPT
+            else builtInConfigured - Provider.CHATGPT
+    }
+
+    internal suspend fun reloadChatGptAccounts() {
+        try {
+            updateChatGptAccounts()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            chatGptMessage = "Android couldn’t unlock the saved ChatGPT connection."
+        }
+    }
+
+    internal fun connectChatGpt(existing: String?, openBrowser: (String) -> Unit) {
+        if (chatGptConnecting || busy) return
+        chatGptConnecting = true
+        chatGptMessage = null
+        signInJob = viewModelScope.launch {
+            try {
+                providerSettings.chatGpt.signIn(existing) { url ->
+                    withContext(Dispatchers.Main) { openBrowser(url) }
+                }
+                invalidateCatalog(Provider.CHATGPT.name)
+                updateChatGptAccounts()
+                if (chatGptAccounts.canChat) {
+                    refreshModels(Provider.CHATGPT)
+                } else {
+                    chatGptMessage = "Signed in. Authorize plan usage to send messages with this account."
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: ChatFailure) {
+                chatGptMessage = failure.message
+            } catch (_: android.content.ActivityNotFoundException) {
+                chatGptMessage = "Android couldn’t open a browser. Install or enable a browser and try again."
+            } catch (_: Exception) {
+                chatGptMessage = "ChatGPT sign-in could not be verified. Try again."
+            } finally {
+                chatGptConnecting = false
+                signInJob = null
+            }
+        }
+    }
+
+    internal fun cancelChatGptSignIn() { signInJob?.cancel() }
+
+    internal fun signOutChatGpt(client: String) {
+        if (chatGptConnecting || busy) return
+        chatGptConnecting = true
+        chatGptSigningOut = true
+        chatGptMessage = null
+        viewModelScope.launch {
+            try {
+                val revoked = providerSettings.chatGpt.signOut(client)
+                invalidateCatalog(Provider.CHATGPT.name)
+                updateChatGptAccounts()
+                if (draftModel?.provider == Provider.CHATGPT && !chatGptAccounts.canChat) rememberModel(null)
+                if (!revoked) chatGptMessage = "Signed out on this device. Disconnect ChatDeck in ChatGPT settings to confirm revocation."
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                chatGptMessage = "Android couldn’t update your ChatGPT connection. Try again."
+            } finally {
+                chatGptSigningOut = false
+                chatGptConnecting = false
+            }
+        }
+    }
+
+    internal fun acknowledgeChatGptPlan() {
+        viewModelScope.launch {
+            try {
+                providerSettings.chatGpt.acknowledge()
+                updateChatGptAccounts()
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { notice = "Android couldn’t save the ChatGPT preference." }
         }
     }
 

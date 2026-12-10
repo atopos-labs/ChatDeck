@@ -198,6 +198,16 @@ class ChatApi(
     private suspend fun fetchModels(
         provider: ProviderProfile, key: String?, options: ChatRequestOptions?, includeAll: Boolean
     ): List<ChatModel> {
+        if (provider == Provider.CHATGPT) {
+            val (page, _) = readModelPage(provider, key, null, null)
+            val catalog = page.optJSONArray("models") ?: throw ChatFailure("ChatGPT did not return an account model catalog.")
+            return catalog.objects().filter { it.optString("visibility") == "list" }.mapNotNull { item ->
+                val slug = provider.normalizeModelId(item.optString("slug")) ?: return@mapNotNull null
+                val info = catalogInfo(item, true, emptyList(), emptySet())
+                ChatModel(provider, slug, item.optString("display_name").ifBlank { slug }, catalogInfo = info)
+                    .withModelSettings(null)
+            }.distinctBy { it.id }.toList()
+        }
         val labelFields = when (provider.protocol) {
             ChatProtocol.GEMINI -> listOf("displayName")
             ChatProtocol.CHAT_COMPLETIONS -> listOf("display_name", "name", "title", "displayName")
@@ -309,7 +319,7 @@ class ChatApi(
         return callbackFlow {
             val provider = model.provider
             val generation = options?.generation ?: GenerationPreferences()
-            val streaming = generation.streaming != false
+            val streaming = model.provider == Provider.CHATGPT || generation.streaming != false
             val search = generation.webSearch ?: webSearch
             if (!provider.enabled) throw ChatFailure("Enable ${provider.label} in Settings to send a message.", requestFailure = RequestFailure.CONFIGURATION)
             if (search && !model.supportsNativeWebSearch()) throw ChatFailure("Web search is unavailable for this model.", requestFailure = RequestFailure.CONFIGURATION)
@@ -387,6 +397,7 @@ class ChatApi(
         options: ChatRequestOptions? = null
     ): Request.Builder =
         Request.Builder().url(url).apply {
+            if (provider == Provider.CHATGPT && key.isNullOrBlank()) throw ChatFailure("Connect your ChatGPT account in Providers.", requestFailure = RequestFailure.AUTHENTICATION)
             if (provider.requiresKey && key.isNullOrEmpty()) throw ChatFailure("Add a ${provider.label} API key in Settings.", requestFailure = RequestFailure.AUTHENTICATION)
             if (provider is CustomProvider) {
                 require(url.isHttps && url.username.isEmpty() && url.password.isEmpty())
@@ -417,7 +428,7 @@ class ChatApi(
             override fun onResponse(call: Call, response: Response) {
                 try {
                     val data = response.use {
-                        if (!it.isSuccessful) throw httpFailure(provider, it.code)
+                        if (!it.isSuccessful) throw chatHttpFailure(provider, it)
                         val body = requireNotNull(it.body)
                         if (maxBytes == null) JSONObject(body.string()) else {
                             val source = body.source()
@@ -613,7 +624,34 @@ internal fun JSONObject.inputFailure(status: Int? = null): ChatFailure? {
     }
 }
 
+internal fun chatGptFailure(json: JSONObject, status: Int? = null): ChatFailure? {
+    val code = (json.optJSONObject("error") ?: json).optString("code")
+    val message = when (code) {
+        "subscription_sharing_usage_limit_exceeded" -> "ChatGPT plan usage limit reached. Review your limit in ChatGPT usage settings."
+        "subscription_sharing_user_not_eligible" -> "Your ChatGPT account or workspace is not eligible to share plan usage."
+        "subscription_sharing_user_unavailable", "subscription_sharing_usage_unavailable" -> "ChatGPT could not check plan usage. Try again later."
+        "subscription_sharing_unsupported_capability" -> "Your ChatGPT plan does not support this request. Change the input or model."
+        "subscription_sharing_route_not_supported" -> "This action is unavailable through a ChatGPT plan."
+        "subscription_sharing_invalid_user", "chatpass_v2_invalid_authorization_context", "chatpass_v2_scope_not_authorized" -> "Reconnect your ChatGPT account in Providers."
+        else -> when (status) {
+            401 -> "Your ChatGPT authorization was rejected. Reconnect in Providers."
+            403 -> "Your ChatGPT account or workspace does not allow this request."
+            else -> return null
+        }
+    }
+    return ChatFailure(message, statusCode = status, requestFailure = when (code) {
+        "subscription_sharing_usage_limit_exceeded" -> RequestFailure.RATE_LIMIT
+        "subscription_sharing_user_unavailable", "subscription_sharing_usage_unavailable" -> RequestFailure.PROVIDER
+        "subscription_sharing_unsupported_capability" -> RequestFailure.UNSUPPORTED_INPUT
+        else -> RequestFailure.AUTHENTICATION
+    })
+}
+
 private fun chatHttpFailure(provider: ProviderProfile, response: Response): ChatFailure {
+    if (provider == Provider.CHATGPT) {
+        val detail = runCatching { JSONObject(response.peekBody(16L * 1024).string()) }.getOrElse { JSONObject() }
+        chatGptFailure(detail, response.code)?.let { return it }
+    }
     if (response.code == 400 || response.code == 422) {
         val specific = try {
             JSONObject(response.peekBody(16L * 1024).string()).inputFailure(response.code)
@@ -659,7 +697,7 @@ private fun payload(
     generation: GenerationPreferences
 ): JSONObject {
     val messages = JSONArray()
-    val body = mergedRequestFields(providerBody, model)
+    val body = if (model.provider == Provider.CHATGPT) JSONObject() else mergedRequestFields(providerBody, model)
     val acceptsText = model.supportsInput(ModelModality.TEXT)
     if (!acceptsText && (!generation.systemPrompt.isNullOrBlank() ||
             listOf("instructions", "system", "systemInstruction", "system_instruction").any { field ->
@@ -689,6 +727,12 @@ private fun payload(
             message.put("content", turn.text)
         }
         messages.put(message)
+    }
+    if (model.provider == Provider.CHATGPT) {
+        return body.put("model", model.id).put("input", messages).put("store", false).put("stream", true).apply {
+            generation.systemPrompt?.takeIf(String::isNotBlank)?.let { put("instructions", it) }
+            generation.reasoningEffort?.let { put("reasoning", JSONObject().put("effort", it.name.lowercase())) }
+        }
     }
     return when (protocol) {
         ChatProtocol.RESPONSES -> body.put("model", model.id).put("input", messages)

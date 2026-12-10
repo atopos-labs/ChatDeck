@@ -79,8 +79,8 @@ private val otherProviders = listOf(Provider.ANONROUTER, Provider.OPENAI, Provid
 private val popularProviders = Provider.entries.filter {
     it.keyPage != null && !it.offersUncensoredModels && it !in otherProviders
 }
-internal val liveProviders = uncensoredProviders + popularProviders + otherProviders
-private val topKeyProviders = listOf(Provider.OPENAI, Provider.ANTHROPIC, Provider.GEMINI)
+internal val liveProviders = uncensoredProviders + popularProviders + otherProviders + Provider.CHATGPT
+private val topKeyProviders = listOf(Provider.CHATGPT, Provider.OPENAI, Provider.ANTHROPIC, Provider.GEMINI)
 private val keyProviders = topKeyProviders + liveProviders.filterNot { it in topKeyProviders }
 
 @Composable
@@ -291,7 +291,7 @@ fun ProviderSettingsScreen(viewModel: ChatViewModel, onBack: () -> Unit, onBrows
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (viewModel.configured.isEmpty()) {
                         Text(
-                            "Add an API key to get live replies from a provider.",
+                            "Connect your ChatGPT plan or add a provider API key.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.onSurfaceVariant
                         )
@@ -419,6 +419,13 @@ private fun ProviderKeyRow(
 ) {
     val colors = MaterialTheme.colorScheme
     var menu by remember(provider) { mutableStateOf(false) }
+    if (provider == Provider.CHATGPT) {
+        ProviderRow(provider, if (connected) "Using ChatGPT plan" else "Use your subscription", modifier = Modifier.padding(horizontal = 12.dp)) {
+            if (connected) BrowseProviderModels(provider, onBrowseModels, enabled = !editing)
+            TextButton(onClick = onEdit, enabled = !editing) { Text(if (connected) "Manage" else "Connect") }
+        }
+        return
+    }
     val status = if (!connected) null else if (provider.requiresKey) "Key saved" else "Connected"
     ProviderRow(provider, status, modifier = Modifier.padding(horizontal = 12.dp)) {
         BrowseProviderModels(provider, onBrowseModels, enabled = !editing)
@@ -508,7 +515,8 @@ internal fun ProviderCredentialDialog(viewModel: ChatViewModel, provider: Provid
     when (provider) {
         is Provider -> {
             LaunchedEffect(provider) { viewModel.resetKeyError() }
-            KeyDialog(provider, provider in viewModel.configured, viewModel, onClose)
+            if (provider == Provider.CHATGPT) ChatGptAccountDialog(viewModel, onClose)
+            else KeyDialog(provider, provider in viewModel.configured, viewModel, onClose)
         }
         is CustomProvider -> CustomProviderDialog(viewModel, provider, onClose)
     }

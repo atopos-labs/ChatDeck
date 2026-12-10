@@ -13,6 +13,7 @@ enum class Provider(
 ) : ProviderProfile {
     // Existing saved chats can still contain this provider. It has no network endpoint.
     DEMO("No model selected", null, null),
+    CHATGPT("ChatGPT plan", null, "https://api.openai.com/v1/", ChatProtocol.RESPONSES),
     OPENAI(
         "OpenAI", "https://platform.openai.com/api-keys", "https://api.openai.com/v1/",
         ChatProtocol.RESPONSES, preferredModelId = "gpt-4.1-mini"

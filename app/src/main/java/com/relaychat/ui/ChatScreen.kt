@@ -105,6 +105,7 @@ import com.relaychat.network.WebSearchMode
 import com.relaychat.R
 import com.relaychat.data.ChatAttachment
 import com.relaychat.data.ChatCompaction
+import com.relaychat.data.Provider
 import com.relaychat.data.ChatModel
 import com.relaychat.data.Message
 import com.relaychat.data.MessageStatus
@@ -192,7 +193,7 @@ internal fun ChatScreen(
         loadingChat -> null
         model == null && !hasApiKeys -> ComposerSetup("Connect a provider", GlyphShape.KEY, onSettings)
         model == null -> ComposerSetup("Choose a model", GlyphShape.LAYERS, onPickModel)
-        needsKey -> ComposerSetup(if (model.provider.enabled) "Add API key" else "Enable provider", GlyphShape.KEY, onSettings)
+        needsKey -> ComposerSetup(if (model.provider == Provider.CHATGPT) "Connect ChatGPT" else if (model.provider.enabled) "Add API key" else "Enable provider", GlyphShape.KEY, onSettings)
         else -> null
     }
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
@@ -297,6 +298,7 @@ internal fun ChatScreen(
                 }
             }
         }
+        if (model?.provider == Provider.CHATGPT && !needsKey) ChatGptUsageLink("Using ChatGPT plan · Manage usage")
         notices()
         if (sendError != null) {
             Surface(
@@ -550,9 +552,10 @@ private fun Welcome(
                 Text(
                     when {
                         model?.provider?.enabled == false -> "Enable ${model.provider.label} to use this model."
+                        model?.provider == Provider.CHATGPT -> "Connect your ChatGPT account to use your plan for this chat."
                         model != null -> "Add an API key for ${model.provider.label} to use this model."
                         setup.icon == GlyphShape.KEY ->
-                            "Connect an API key to chat with your models. Usage is billed by your provider."
+                            "Connect your ChatGPT plan or a provider API key to start chatting."
                         else -> "Your provider is connected. Choose a model for this chat."
                     },
                     Modifier.widthIn(max = 300.dp), style = MaterialTheme.typography.bodyMedium,
