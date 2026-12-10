@@ -177,6 +177,7 @@ internal fun defaultModelSettings(provider: ProviderProfile, id: String): ModelS
         Provider.ANTHROPIC -> id.startsWith("claude-3") || id.startsWith("claude-sonnet-4") ||
             id.startsWith("claude-opus-4") || id.startsWith("claude-haiku-4")
         Provider.GEMINI -> id.startsWith("gemini-2") || id.startsWith("gemini-3")
+        Provider.DEEPSEEK -> id in setOf("deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp")
         else -> false
     }
     return ModelSettings(inputModalities = if (image) setOf(ModelModality.TEXT, ModelModality.IMAGE) else setOf(ModelModality.TEXT))

@@ -15,6 +15,7 @@ import com.relaychat.data.Role
 import com.relaychat.data.RequestFailure
 import com.relaychat.data.normalizeModelId
 import com.relaychat.data.objects
+import com.relaychat.data.string
 import com.relaychat.data.supportsAttachmentInput
 import com.relaychat.data.withModelSettings
 import com.relaychat.data.requestFields
@@ -38,6 +39,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okio.BufferedSource
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -74,7 +76,9 @@ class ChatApi(
 ) {
     private val client = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
     private val catalogLock = Mutex()
-    private data class RouteHints(val inputs: List<String>, val features: Set<String>)
+    private data class RouteHints(
+        val inputs: List<String>, val features: Set<String>, val contextTokens: Int?, val outputTokens: Int?
+    )
     private var anonRoutes = emptyMap<String, RouteHints>()
     private var nextAnonRefresh = 0L
     private val catalogClient by lazy { this.client.newBuilder().callTimeout(5, TimeUnit.SECONDS).build() }
@@ -100,7 +104,7 @@ class ChatApi(
                             if ("audio-input" in features) add("audio")
                             if ("video-input" in features) add("video")
                         }
-                        put(id, RouteHints(inputs, features))
+                        put(id, RouteHints(inputs, features, row.tokenLimit("contextTokens"), row.tokenLimit("maxOutputTokens")))
                     }
                 }
             }
@@ -206,7 +210,8 @@ class ChatApi(
             val (page, items) = readModelPage(provider, key, options, nextPage, includeAll)
             val anonCatalog = if (provider == Provider.ANONROUTER && items.objects().any {
                     supportsChat(provider, it, it.optString("id")) &&
-                        (it.needsAnonInputReport() || it.missingTools() || it.missingReasoning())
+                        (it.needsAnonInputReport() || it.missingTools() || it.missingReasoning() ||
+                            it.catalogContextLimit() == null || it.catalogOutputLimit() == null)
                 }) anonRouterRoutes() else emptyMap()
             for (index in 0 until items.length()) {
                 val item = items.optJSONObject(index) ?: continue
@@ -223,9 +228,15 @@ class ChatApi(
                 val label = labelFields.firstNotNullOfOrNull { field ->
                     (item.opt(field) as? String)?.takeIf(String::isNotBlank)
                 } ?: id
-                val hints = anonCatalog[id] ?: anonCatalog[item.optString("canonical_slug")]
+                val route = anonCatalog[id]
+                val hints = route ?: anonCatalog[item.optString("canonical_slug")]
                 val extraInputs = hints?.inputs?.takeIf { item.needsAnonInputReport() }.orEmpty()
-                val info = catalogInfo(item, chat, extraInputs, hints?.features.orEmpty())
+                val reported = catalogInfo(item, chat, extraInputs, hints?.features.orEmpty())
+                // Alternate routes can share a canonical model but have different limits.
+                val info = if (route == null) reported else reported.copy(
+                    contextTokens = reported.contextTokens ?: route.contextTokens,
+                    outputTokens = reported.outputTokens ?: route.outputTokens
+                )
                 models.add(ChatModel(provider, id, label, catalogInfo = info).withModelSettings(null))
             }
             nextPage = when {
@@ -334,7 +345,7 @@ class ChatApi(
                 override fun onResponse(call: Call, response: Response) {
                     try {
                         response.use {
-                            if (!it.isSuccessful) throw httpFailure(provider, it.code, it.header("Retry-After"))
+                            if (!it.isSuccessful) throw chatHttpFailure(provider, it)
                             val source = it.body?.source() ?: throw ChatFailure("The provider sent an empty response.")
                             val events = StreamEvents(provider, readTrailingUsage)
                             val consume = consume@{ event: ServerEvent ->
@@ -500,7 +511,6 @@ private fun JSONObject.missingReasoning(): Boolean {
 private fun catalogInfo(
     item: JSONObject, chatCompatible: Boolean, supplementalInputs: List<String>, supplementalFeatures: Set<String>
 ): ModelCatalogInfo {
-    val topProvider = item.optJSONObject("top_provider")
     val capabilities = item.optJSONObject("capabilities")
     val serverTools = capabilities?.optJSONObject("server_tools")
     val flags = catalogLabels(item.optJSONArray("supported_parameters"))
@@ -537,10 +547,9 @@ private fun catalogInfo(
                 capabilities.reportsSupport("thinking") || item.opt("thinking") == true ||
                 "reasoning" in supplementalFeatures && item.missingReasoning()) add(ModelCapability.REASONING)
         },
-        contextTokens = item.tokenLimit("context_length") ?: item.tokenLimit("context_window") ?: topProvider?.tokenLimit("context_length"),
+        contextTokens = item.catalogContextLimit(),
         inputTokens = item.tokenLimit("inputTokenLimit") ?: item.tokenLimit("max_input_tokens"),
-        outputTokens = item.tokenLimit("outputTokenLimit") ?: topProvider?.tokenLimit("max_completion_tokens")
-            ?: item.tokenLimit("max_completion_tokens") ?: item.tokenLimit("max_output_tokens") ?: item.tokenLimit("max_tokens"),
+        outputTokens = item.catalogOutputLimit(),
         features = buildSet {
             if (capabilities.reportsSupport("streaming")) add(CatalogFeature.STREAMING)
             if (capabilities.reportsSupport("web") || serverTools.reportsSupport("web_search")) add(CatalogFeature.WEB_ACCESS)
@@ -549,6 +558,13 @@ private fun catalogInfo(
         }
     )
 }
+
+private fun JSONObject.catalogContextLimit(): Int? = tokenLimit("context_length") ?: tokenLimit("context_window")
+    ?: optJSONObject("top_provider")?.tokenLimit("context_length")
+
+private fun JSONObject.catalogOutputLimit(): Int? = tokenLimit("outputTokenLimit")
+    ?: optJSONObject("top_provider")?.tokenLimit("max_completion_tokens")
+    ?: tokenLimit("max_completion_tokens") ?: tokenLimit("max_output_tokens") ?: tokenLimit("max_tokens")
 
 private fun JSONObject?.reportsSupport(key: String): Boolean =
     this?.opt(key) == true || this?.optJSONObject(key)?.opt("supported") == true
@@ -570,13 +586,42 @@ private fun catalogLabels(values: JSONArray?): List<String> = (0 until (values?.
     (values?.opt(index) as? String)?.trim()?.lowercase()?.takeIf(catalogLabelPattern::matches)
 }.distinct()
 
+internal const val CONTEXT_LIMIT_MESSAGE =
+    "This request exceeds the model’s context window. Compact the chat, remove attachments, or lower the output limit."
+
+private val contextErrorMessage = Regex(
+    """\b(?:context (?:length|window|limit) (?:exceeded|reached)|no context (?:is )?(?:left|remaining)|maximum context length)\b""",
+    RegexOption.IGNORE_CASE
+)
+
+internal fun JSONObject.exceedsContextWindow(): Boolean {
+    val error = optJSONObject("error") ?: this
+    val code = error.string("code")?.takeIf(String::isNotBlank) ?: error.string("type")
+    return code == "context_length_exceeded" || code == "context_window_exceeded" ||
+        contextErrorMessage.containsMatchIn(error.string("message").orEmpty())
+}
+
+private fun chatHttpFailure(provider: ProviderProfile, response: Response): ChatFailure {
+    if (response.code == 400 || response.code == 422) {
+        val exceedsContext = try {
+            JSONObject(response.peekBody(16L * 1024).string()).exceedsContextWindow()
+        } catch (_: IOException) {
+            false
+        } catch (_: JSONException) {
+            false
+        }
+        if (exceedsContext) return ChatFailure(CONTEXT_LIMIT_MESSAGE, statusCode = response.code)
+    }
+    return httpFailure(provider, response.code, response.header("Retry-After"))
+}
+
 private fun httpFailure(provider: ProviderProfile, code: Int, retryAfter: String? = null): ChatFailure = ChatFailure(
     when (code) {
         400, 422 -> "${provider.label} rejected the request. Try a different model or a shorter conversation."
         401, 403 -> "${provider.label} denied access. Check your API key and model permissions."
         402 -> "${provider.label} requires more credits for this request. Check your provider balance."
         404 -> "${provider.label} couldn’t find this model. Choose another model and retry."
-        413 -> "This conversation is too long for the provider. Start a new chat with a shorter prompt."
+        413 -> "The request exceeds ${provider.label}’s upload size limit. Try a smaller attachment or a shorter chat."
         408, 504 -> "${provider.label} timed out. Try again shortly."
         429 -> "${provider.label} limited this request. Check your quota or billing, or try again shortly."
         in 300..399 -> "${provider.label} redirected the request. Check the API paths in Settings."

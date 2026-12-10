@@ -277,6 +277,40 @@ class ChatApiTest {
     }
 
     @Test
+    fun providerUploadAndContextErrorsGiveDifferentRecoveryAdvice() = runBlocking {
+        val model = ChatModel(Provider.OPENAI, "gpt-4.1-mini", "GPT")
+        val imagePrompt = listOf(ChatTurn(Role.USER, "Describe this", listOf(AttachmentInput("image/jpeg", "aW1hZ2U="))))
+        val fixtures = listOf(
+            Triple(413, "", "upload size limit"),
+            Triple(400, """{"error":{"code":"context_length_exceeded","message":"private-token"}}""", "context window"),
+            Triple(422, """{"error":{"message":"No context left. private-token"}}""", "context window"),
+            Triple(400, """{"error":{"message":"private-token"}}""", "rejected the request")
+        )
+        for ((status, body, advice) in fixtures) {
+            server.enqueue(MockResponse().setResponseCode(status).setBody(body))
+            val failure = runCatching { api.stream(model, "fixture", imagePrompt).toList() }.exceptionOrNull() as ChatFailure
+            assertEquals(status, failure.statusCode)
+            assertTrue(failure.message.orEmpty().contains(advice))
+            assertFalse(failure.message.orEmpty().contains("private-token"))
+        }
+    }
+
+    @Test
+    fun deepSeekFlashAcceptsImagesAndRespectsExplicitModelSettings() = runBlocking {
+        val api = ChatApi(endpoints = mapOf(Provider.DEEPSEEK to server.url("/v1/")))
+        server.enqueue(MockResponse().setBody("""{"data":[
+            {"id":"deepseek-flash","name":"DeepSeek Flash","context_window":1048576},
+            {"id":"deepseek-v4-pro","name":"DeepSeek Pro","input_modalities":["text"]}
+        ]}"""))
+        val models = api.listModels(Provider.DEEPSEEK, "fixture").associateBy { it.id }
+        val flash = models.getValue(requireNotNull(Provider.DEEPSEEK.preferredModelId))
+        assertTrue(flash.supportsInput(ModelModality.IMAGE))
+        assertEquals(1048576, flash.catalogInfo?.contextTokens)
+        assertFalse(models.getValue("deepseek-v4-pro").supportsInput(ModelModality.IMAGE))
+        assertFalse(flash.withModelSettings(ModelSettings()).supportsInput(ModelModality.IMAGE))
+    }
+
+    @Test
     fun modelListPaginatesAndUsesProviderDisplayNames() = runBlocking {
         server.enqueue(MockResponse().setBody(
             """{"data":[{"id":"claude-first","display_name":"First"}],"has_more":true,"last_id":"claude-first"}"""
@@ -514,20 +548,28 @@ class ChatApiTest {
             anonRouterCatalogUrl = server.url("/public/models"))
         val keyed = """{"data":[
             {"id":"vision","model_type":"text"},
-            {"id":"explicit-text","input_modalities":["text"]},
+            {"id":"explicit-text","input_modalities":["text"],"context_length":64000,"max_output_tokens":8000},
             {"id":"no-vision","capabilities":{"vision":false,"tools":false,"reasoning":{"supported":false}}},
-            {"id":"unknown","model_type":"text"}
+            {"id":"unknown","model_type":"text"},
+            {"id":"route-alias","canonical_slug":"explicit-text","input_modalities":["text"]}
         ]}"""
         server.enqueue(MockResponse().setBody(keyed))
         server.enqueue(MockResponse().setBody("""{"models":[
-            {"id":"vision","primaryModality":"text","modalities":["text","image"],"features":["vision","tool-calling","reasoning"]},
-            {"id":"explicit-text","primaryModality":"text","modalities":["text","image"],"features":["vision"]},
+            {"id":"vision","primaryModality":"text","modalities":["text","image"],"features":["vision","tool-calling","reasoning"],"contextTokens":1000000,"maxOutputTokens":32768},
+            {"id":"explicit-text","primaryModality":"text","modalities":["text","image"],"features":["vision"],"contextTokens":1000000,"maxOutputTokens":32768},
             {"id":"no-vision","primaryModality":"text","modalities":["text","image"],"features":["vision","tool-calling","reasoning"]},
             {"id":"public-only","primaryModality":"text","modalities":["text","image"]}
         ]}"""))
         val first = api.listModels(Provider.ANONROUTER, "fixture", ChatRequestOptions(headers = mapOf("X-Private" to "secret")))
         assertEquals(listOf("vision"), first.filter { it.supportsInput(ModelModality.IMAGE) }.map { it.id })
         assertEquals(setOf(ModelCapability.TOOLS, ModelCapability.REASONING), first.single { it.id == "vision" }.settings.capabilities)
+        val vision = requireNotNull(first.single { it.id == "vision" }.catalogInfo)
+        assertEquals(1000000, vision.contextTokens)
+        assertEquals(32768, vision.outputTokens)
+        val explicit = requireNotNull(first.single { it.id == "explicit-text" }.catalogInfo)
+        assertEquals(64000, explicit.contextTokens)
+        assertEquals(8000, explicit.outputTokens)
+        assertNull(first.single { it.id == "route-alias" }.catalogInfo?.contextTokens)
         assertTrue(first.single { it.id == "no-vision" }.settings.capabilities.isEmpty())
         assertFalse(first.any { it.id == "public-only" })
         assertTrue(first.single { it.id == "unknown" }.catalogInfo!!.inputs.isEmpty())

@@ -55,6 +55,14 @@ class ChatStreamEventsTest {
     }
 
     @Test
+    fun reportsProviderContextErrorsFromTheReplyStream() = runBlocking {
+        events("""{"error":{"code":null,"type":"context_window_exceeded","message":"private-token"}}""")
+        val failure = runCatching { api.stream(openAi, "fixture", turns).toList() }.exceptionOrNull() as ChatFailure
+        assertTrue(failure.message.orEmpty().contains("context window"))
+        assertFalse(failure.message.orEmpty().contains("private-token"))
+    }
+
+    @Test
     fun responsesSearchStreamsReasoningToolLifecycleAndClickableCitations() = runBlocking {
         events(
             """{"type":"response.reasoning_summary_text.delta","item_id":"r1","summary_index":0,"delta":"Looking up the date."}""",

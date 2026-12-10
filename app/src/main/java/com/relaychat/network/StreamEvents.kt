@@ -412,6 +412,7 @@ internal class StreamEvents(
     }
 
     private fun providerError(json: JSONObject): ChatFailure {
+        if (json.exceedsContextWindow()) return ChatFailure(CONTEXT_LIMIT_MESSAGE)
         val error = json.optJSONObject("error") ?: json
         val type = error.optString("code").ifBlank { error.optString("type") }
         return when (type) {

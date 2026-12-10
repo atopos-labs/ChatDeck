@@ -72,7 +72,7 @@ enum class Provider(
     // New presets are ordered by visibility in comparable BYOK apps.
     DEEPSEEK(
         "DeepSeek", "https://platform.deepseek.com/api_keys", "https://api.deepseek.com/v1/",
-        preferredModelId = "deepseek-chat"
+        preferredModelId = "deepseek-flash"
     ),
     GROQ(
         "Groq", "https://console.groq.com/keys", "https://api.groq.com/openai/v1/",
