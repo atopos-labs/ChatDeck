@@ -1,14 +1,17 @@
 <data-extraction-rules>
     <cloud-backup>
-        <exclude domain="root" path="." />
-        <exclude domain="file" path="." />
-        <exclude domain="database" path="." />
-        <exclude domain="sharedpref" path="." />
-        <exclude domain="external" path="." />
-        <exclude domain="device_root" path="." />
-        <exclude domain="device_file" path="." />
-        <exclude domain="device_database" path="." />
-        <exclude domain="device_sharedpref" path="." />
+        <!-- Keep the cloud allowlist in sync with backup_rules.xml. -->
+        <include domain="database" path="relay-chat.db" />
+        <include domain="file" path="chat-attachments" />
+        <include domain="file" path="created_images" />
+        <include domain="file" path="datastore/relay_preferences.preferences_pb" />
+        <include domain="sharedpref" path="backup_reminders.xml" />
+        <include domain="sharedpref" path="chat_appearance.xml" />
+        <include domain="sharedpref" path="chat_folders.xml" />
+        <include domain="sharedpref" path="model_favorites.xml" />
+        <include domain="sharedpref" path="recent_models.xml" />
+        <include domain="sharedpref" path="speech.xml" />
+        <include domain="sharedpref" path="usage_spend.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="root" path="." />

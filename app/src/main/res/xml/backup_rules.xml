@@ -1,0 +1,14 @@
+<full-backup-content>
+    <!-- Keep this allowlist in sync with the cloud rules in data_extraction_rules.xml. -->
+    <include domain="database" path="relay-chat.db" />
+    <include domain="file" path="chat-attachments" />
+    <include domain="file" path="created_images" />
+    <include domain="file" path="datastore/relay_preferences.preferences_pb" />
+    <include domain="sharedpref" path="backup_reminders.xml" />
+    <include domain="sharedpref" path="chat_appearance.xml" />
+    <include domain="sharedpref" path="chat_folders.xml" />
+    <include domain="sharedpref" path="model_favorites.xml" />
+    <include domain="sharedpref" path="recent_models.xml" />
+    <include domain="sharedpref" path="speech.xml" />
+    <include domain="sharedpref" path="usage_spend.xml" />
+</full-backup-content>

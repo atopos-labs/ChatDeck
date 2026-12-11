@@ -133,6 +133,12 @@ interface ChatDao {
     @Upsert
     suspend fun saveScheduledPrompt(prompt: ScheduledPrompt)
 
+    @Query("""
+        UPDATE ScheduledPrompt SET enabled = 0, runningToken = NULL, queuedRun = NULL
+        WHERE enabled OR runningToken IS NOT NULL OR queuedRun IS NOT NULL
+    """)
+    suspend fun pauseRestoredSchedules()
+
     @Query("DELETE FROM ScheduledPrompt WHERE id = :id AND runningToken IS NULL")
     suspend fun deleteScheduledPrompt(id: String): Int
 
@@ -307,6 +313,7 @@ abstract class ChatDatabase : RoomDatabase() {
     }
 
     companion object {
+        internal const val FILE_NAME = "relay-chat.db"
         @Volatile private var instance: ChatDatabase? = null
         private val migration1To2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -418,7 +425,7 @@ abstract class ChatDatabase : RoomDatabase() {
             instance ?: Room.databaseBuilder(
                 context.applicationContext,
                 ChatDatabase::class.java,
-                "relay-chat.db"
+                FILE_NAME
             ).addMigrations(migration1To2, migration2To3, migration3To4, migration4To5, migration5To6, migration6To7,
                 migration7To8, migration8To9, migration9To10, migration10To11, migration11To12, migration12To13,
                 migration13To14, migration14To15)

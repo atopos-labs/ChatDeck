@@ -72,6 +72,7 @@ In **Settings → Models**, select a provider and a model to see its reported ca
 
 - **Regular chats.** Chats, drafts, attachments, and usage records stay in app-private storage. The selected model provider receives the content needed to answer, and the provider’s data policies apply to that request.
 - **Private chats.** ChatDeck keeps the conversation and draft in memory and uses temporary storage for attachments. Ending the session discards that state. Android blocks screen capture while the session is open. The provider still receives the content you send.
+- **Android Auto Backup.** When enabled in Android, a completed backup can restore saved chats and selected settings after a reinstall with a compatible signing key. Provider credentials stay on the device and must be entered again after a reinstall. Android applies a 25 MB cloud backup limit per app.
 - **ZIP backup.** **Settings → Back up & restore** saves chat transcripts, active compaction summaries, assistants, saved prompts and templates, reply versions, bookmarks, folders, and saved attachments. Restore merges the archive into existing data, keeps the device copy when IDs conflict, and recovers missing attachment files that an existing message still references. The ZIP is readable without a passphrase. Image creations can be exported separately from **Settings → Back up & restore → Export generated images**. See the [backup format](BACKUP-FORMAT.md) for the exact contents and version support.
 
 ## Build and test

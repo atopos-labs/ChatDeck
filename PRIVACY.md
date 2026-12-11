@@ -12,10 +12,12 @@ ChatDeck fetches public model prices and capabilities from catalog services such
 
 OpenAI handles sign-in and consent in your system browser. ChatDeck keeps the returned account identifier, email and authorization tokens in encrypted app-private storage excluded from backups. Eligible chat requests go directly to OpenAI and use the selected ChatGPT account’s plan or credits. ChatDeck sends the local conversation context needed for each request. Signing out removes the local tokens and requests revocation from OpenAI. The saved account label and registration identifier remain on this device for future sign-in.
 
-## Private chats and exports
+## Private chats and backups
 
 Private chats keep messages and drafts in memory, use temporary storage for attachments, and exclude these chats from saved history, local search, backups, and ChatDeck’s request log. Closing the private chat discards the session on your device. The configured provider still processes the requests you send.
 
-ChatDeck disables Android cloud backup for its app data. You can export a local ZIP backup, which can include saved chat content, saved prompts and attachments. The ZIP is readable without a passphrase and excludes credentials. When you save or share any export, its destination controls access to the exported copy. You can review the [backup format](BACKUP-FORMAT.md).
+When you enable Android Backup on your device, Android can back up saved chats, drafts, attachments, generated images, and selected settings to your backup account. API keys, ChatGPT sign-in data, provider configurations, request logs, and imported font files stay outside the Android backup. After restoring, scheduled prompts are paused until you resume them.
+
+You can export a local ZIP backup of saved chat content, saved prompts, and attachments. The ZIP is readable without a passphrase and excludes credentials. When you save or share any export, its destination controls access to the exported copy. You can review the [backup format](BACKUP-FORMAT.md).
 
 For privacy questions, contact the maintainers through the repository. Keep credentials, chat contents, and backups out of public issues. [ChatDeck on GitHub](https://github.com/atopos-labs/ChatDeck)
