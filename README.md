@@ -77,7 +77,7 @@ In **Settings → Models**, select a provider and a model to see its reported ca
 
 ## Build and test
 
-Use **JDK 17**, **Android SDK Platform 35**, Android SDK Build-Tools, and Platform-Tools. Let Android Studio configure the SDK path or set `ANDROID_HOME` before running Gradle from the repository root.
+Use **JDK 17**, **Android SDK Platform 36**, Android SDK Build-Tools, and Platform-Tools. Let Android Studio configure the SDK path or set `ANDROID_HOME` before running Gradle from the repository root.
 
 **macOS and Linux**
 
