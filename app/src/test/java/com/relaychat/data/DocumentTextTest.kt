@@ -7,6 +7,20 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 class DocumentTextTest {
+    @Test fun xlsxReadsSharedStringsAndPreservesSparseCellCoordinates() {
+        archive("xlsx", mapOf(
+            "xl/workbook.xml" to """<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+                <sheets><sheet name="Budget" r:id="one"/></sheets></workbook>""",
+            "xl/_rels/workbook.xml.rels" to """<Relationships><Relationship Id="one" Target="worksheets/sheet1.xml"/></Relationships>""",
+            "xl/sharedStrings.xml" to """<sst><si><r><t>Net </t></r><r><t>income</t></r></si></sst>""",
+            "xl/worksheets/sheet1.xml" to """<worksheet><sheetData><row>
+                <c r="A1" t="s"><v>0</v></c><c r="C1"><f>60+63</f><v>123</v></c>
+                <c r="D1" t="inlineStr"><is><t>USD</t></is></c></row></sheetData></worksheet>"""
+        )) {
+            assertEquals("Sheet: Budget\nA1: Net income\tC1: 123\tD1: USD", DocumentText.extract(it, null))
+        }
+    }
+
     private fun archive(extension: String, entries: Map<String, String>, block: (File) -> Unit) {
         val file = File.createTempFile("document-test", ".$extension")
         try {

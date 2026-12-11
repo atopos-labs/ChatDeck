@@ -125,6 +125,8 @@ import io.noties.markwon.AbstractMarkwonPlugin
 import io.noties.markwon.Markwon
 import io.noties.markwon.MarkwonConfiguration
 import io.noties.markwon.core.MarkwonTheme
+import io.noties.markwon.inlineparser.MarkwonInlineParserPlugin
+import io.noties.markwon.ext.latex.JLatexMathPlugin
 import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
 import io.noties.markwon.ext.tables.TablePlugin
 
@@ -138,6 +140,7 @@ internal fun ChatScreen(
     assistantBackground: AssistantBackground?,
     assistantControl: @Composable () -> Unit,
     title: String?,
+    projectName: String?,
     chatId: String?,
     privateSession: PrivateChatSession?,
     loadingChat: Boolean,
@@ -160,6 +163,9 @@ internal fun ChatScreen(
     hasApiKeys: Boolean,
     needsKey: Boolean,
     speech: ChatSpeechController,
+    voicePhase: VoicePhase,
+    onStartVoice: (() -> Unit)?,
+    onStopVoice: () -> Unit,
     onDraft: (String) -> Unit,
     onAttach: (uris: List<Uri>, chatId: String?, privateId: String?) -> Unit,
     onRemoveAttachment: (ChatAttachment) -> Unit,
@@ -281,6 +287,10 @@ internal fun ChatScreen(
             )
         }
         if (!finding) {
+            if (projectName != null) {
+                Text("Project · $projectName", Modifier.padding(horizontal = 18.dp, vertical = 3.dp),
+                    style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+            }
             val estimatedInstructions = listOfNotNull(systemPrompt, model?.replyChartHint).joinToString("\n\n")
             ChatContextMeter(privateSession?.id ?: chatId, contextLimit,
                 messages, draft, attachments, estimatedInstructions, model?.supportsChatInput(ModelModality.TEXT) != false, compaction, compacting, fullContextNextSend, !busy && !loadingChat && !importingAttachment,
@@ -380,6 +390,9 @@ internal fun ChatScreen(
             mcpEnabled = mcpEnabled,
             onMcpChange = onMcpChange,
             onConfigureMcp = onConfigureMcp,
+            voicePhase = voicePhase,
+            onStartVoice = onStartVoice,
+            onStopVoice = onStopVoice,
             onDraft = onDraft,
             savedPrompts = savedPrompts,
             onInsertPrompt = onInsertPrompt,
@@ -704,6 +717,9 @@ private fun Composer(
     mcpEnabled: Boolean,
     onMcpChange: ((Boolean) -> Unit)?,
     onConfigureMcp: (() -> Unit)?,
+    voicePhase: VoicePhase,
+    onStartVoice: (() -> Unit)?,
+    onStopVoice: () -> Unit,
     onDraft: (String) -> Unit,
     savedPrompts: List<SavedPrompt>,
     onInsertPrompt: (String) -> Unit,
@@ -822,6 +838,12 @@ private fun Composer(
                         Glyph(GlyphShape.CLOSE, LocalContentColor.current, 14.dp)
                     }
                 }
+                if (voicePhase != VoicePhase.OFF) {
+                    Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(voicePhase.label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                        TextButton(onClick = onStopVoice) { Text("Stop voice") }
+                    }
+                }
                 if (separateInputRow) messageField(Modifier.fillMaxWidth())
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     key(privateSession?.id) {
@@ -846,10 +868,16 @@ private fun Composer(
                             } else if (onConfigureMcp != null) {
                                 ActionMenuItem(GlyphShape.PLUG, "MCP server settings") { close(); onConfigureMcp() }
                             }
+                            if (onStartVoice != null) {
+                                ActionMenuItem(GlyphShape.MICROPHONE, "Start hands-free voice", enabled = ready) {
+                                    close()
+                                    onStartVoice()
+                                }
+                            }
                         }
                     }
                     if (separateInputRow) Spacer(Modifier.weight(1f)) else messageField(Modifier.weight(1f))
-                    if (!busy) DictationButton(draft, onDraft, enabled = canAttach)
+                    if (!busy && voicePhase == VoicePhase.OFF) DictationButton(draft, onDraft, enabled = canAttach)
                     if (busy || (setupAction == null && (draft.isNotBlank() || attachments.isNotEmpty()))) {
                         Button(
                             onClick = if (busy) onStop else onSend,
@@ -1245,8 +1273,16 @@ private fun Markdown(text: String, appearance: ChatAppearance) {
             ChatFont.IMPORTED -> runCatching { Typeface.createFromFile(appearance.fontPath) }.getOrDefault(Typeface.DEFAULT)
         }
     }
-    val markwon = remember(context) {
+    val mathSize = TypedValue.applyDimension(
+        TypedValue.COMPLEX_UNIT_SP, appearance.textSizeSp.toFloat(), context.resources.displayMetrics
+    )
+    val markwon = remember(context, mathSize, bodyColor) {
         Markwon.builder(context)
+            .usePlugin(MarkwonInlineParserPlugin.create())
+            .usePlugin(JLatexMathPlugin.create(mathSize) { config ->
+                config.inlinesEnabled(true)
+                config.theme().textColor(bodyColor)
+            })
             .usePlugin(object : AbstractMarkwonPlugin() {
                 override fun configureTheme(builder: MarkwonTheme.Builder) {
                     builder.headingBreakHeight(0)
@@ -1286,9 +1322,10 @@ private fun Markdown(text: String, appearance: ChatAppearance) {
             ).toInt())
             view.setTextColor(bodyColor)
             view.setLinkTextColor(linkColor)
-            if (view.tag != text) {
-                markwon.setMarkdown(view, text)
-                view.tag = text
+            val content = text to markwon
+            if (view.tag != content) {
+                markwon.setMarkdown(view, normalizeReplyMath(text))
+                view.tag = content
             }
         }
     )

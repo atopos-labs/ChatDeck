@@ -2,9 +2,27 @@
 
 import com.relaychat.data.ReplySource
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatCodeBlocksTest {
+    @Test fun mermaidStreamsAsSourceAndRendersOnlyAfterTheFenceCloses() {
+        val diagram = "flowchart LR\nA --> B"
+        assertEquals(listOf(MarkdownPart.Code("mermaid", diagram)), splitCodeFences("```mermaid\n$diagram", streaming = true))
+        assertEquals(listOf(MarkdownPart.Diagram(diagram)), splitCodeFences("```mermaid\n$diagram\n```\n"))
+        assertTrue(canRenderMermaid(diagram))
+        assertFalse(canRenderMermaid("%%{init: {}}%%\n$diagram"))
+        assertFalse(canRenderMermaid("---\nconfig: {}\n---\n$diagram"))
+    }
+
+    @Test fun normalizesMathDelimitersWithoutChangingCurrencyOrInlineCode() {
+        val prose = "Cost: $12 or $24. Code: `\$x$`. Math: \$x^2$ and \\(y\\)."
+        assertEquals("Cost: $12 or $24. Code: `\$x$`. Math: $\$x^2$$ and $\$y$$.", normalizeReplyMath(prose))
+        assertEquals("\n$$\n\\frac{1}{2}\n$$\n", normalizeReplyMath("\\[\\frac{1}{2}\\]"))
+        assertFalse(normalizeReplyMath("$$\\includegraphics{secret}$$").startsWith("$$"))
+    }
+
     @Test fun separatesFencesAndPreservesProse() {
         assertEquals(listOf(MarkdownPart.Prose("Before\n"), MarkdownPart.Code("kotlin", "val x = 1"), MarkdownPart.Prose("After")), splitCodeFences("Before\n```kotlin\nval x = 1\n```\nAfter"))
     }

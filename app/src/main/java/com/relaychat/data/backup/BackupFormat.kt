@@ -177,7 +177,7 @@ internal object BackupJson {
         }
         val folders = JSONArray()
         snapshot.folders.folders.forEach { folder ->
-            folders.put(JSONObject().put("id", folder.id).put("name", folder.name))
+            folders.put(folder.toJson())
         }
         val assignments = JSONObject()
         snapshot.folders.assignments.toSortedMap().forEach { (chatId, folderId) ->
@@ -432,7 +432,14 @@ internal object BackupJson {
             if (!id.matches(backupIdPattern) || !folderIds.add(id)) throw damaged()
             val name = item.string("name", MAX_FOLDER_NAME_CHARS, allowEmpty = false)
             if (name.isBlank()) throw damaged()
-            folders += ChatFolder(id, name)
+            val project = if (item.isNull("project")) null else try {
+                com.relaychat.data.ChatProject.fromJson(item.objectValue("project"))
+            } catch (_: IllegalArgumentException) {
+                throw damaged()
+            } catch (_: org.json.JSONException) {
+                throw damaged()
+            }
+            folders += ChatFolder(id, name, project)
         }
         val assignmentJson = folderData.objectValue("assignments")
         if (assignmentJson.length() > MAX_CONVERSATIONS) throw damaged()

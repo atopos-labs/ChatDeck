@@ -55,6 +55,7 @@ class ChatSpeechController(private val context: Context) {
     var error by mutableStateOf<String?>(null); private set
     var speakingMessageId by mutableStateOf<String?>(null); private set
     private var engine: TextToSpeech? = null
+    private var onPlaybackFinished: ((Boolean) -> Unit)? = null
     internal var ready by mutableStateOf(false); private set
     internal var initializationError by mutableStateOf<String?>(null); private set
     private var initializationAttempt = 0
@@ -111,6 +112,7 @@ class ChatSpeechController(private val context: Context) {
                     engine?.stop()
                     error = "Could not read this reply aloud."
                 }
+                finishPlayback(!failed)
             }
         }
     }
@@ -124,10 +126,24 @@ class ChatSpeechController(private val context: Context) {
         settings = next
     }
     fun clearError() { error = null }
-    fun stop() { utteranceId = null; speakingMessageId = null; engine?.stop() }
+    private fun finishPlayback(completed: Boolean) {
+        val callback = onPlaybackFinished
+        onPlaybackFinished = null
+        callback?.invoke(completed)
+    }
+
+    fun stop() {
+        utteranceId = null
+        speakingMessageId = null
+        engine?.stop()
+        finishPlayback(false)
+    }
     fun dispose() { disposed = true; stop(); engine?.shutdown(); engine = null }
 
     fun speak(messageId: String, text: String) = play(messageId, text, settings)
+
+    internal fun speakTurn(messageId: String, text: String, onFinished: (Boolean) -> Unit) =
+        play(messageId, text, settings, onFinished)
 
     internal fun preview(draft: SpeechPreferences) =
         play(PREVIEW_ID, "This is a sample of your selected voice and reading speed.", draft)
@@ -136,14 +152,21 @@ class ChatSpeechController(private val context: Context) {
         if (previewing) stop()
     }
 
-    private fun play(messageId: String, text: String, preferences: SpeechPreferences) {
+    private fun play(
+        messageId: String, text: String, preferences: SpeechPreferences, onFinished: ((Boolean) -> Unit)? = null
+    ) {
         if (!ready) {
             error = initializationError ?: "Text-to-speech is still starting. Try again in a moment."
+            onFinished?.invoke(false)
             return
         }
-        val tts = engine ?: return
-        if (text.isBlank()) return
+        val tts = engine
+        if (tts == null || text.isBlank()) {
+            onFinished?.invoke(false)
+            return
+        }
         stop()
+        onPlaybackFinished = onFinished
         error = null
         // A removed voice falls back to the engine default rather than silently failing.
         if (preferences.voice.isNotEmpty()) {

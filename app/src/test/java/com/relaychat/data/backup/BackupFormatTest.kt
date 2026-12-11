@@ -4,6 +4,9 @@ import com.relaychat.data.AssistantBackground
 import com.relaychat.data.ChatCompaction
 import com.relaychat.data.ChatFolder
 import com.relaychat.data.ChatFolderState
+import com.relaychat.data.ChatProject
+import com.relaychat.data.ProjectFile
+import com.relaychat.data.ProjectModel
 import com.relaychat.data.MessageStatus
 import com.relaychat.data.Provider
 import com.relaychat.data.SavedPrompt
@@ -20,6 +23,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BackupFormatTest {
+    @Test fun projectSettingsAndFilesRoundTripWithTheirFolder() {
+        val project = ChatProject("Use the glossary", ProjectModel("OPENAI", "fixture-model", "Fixture"),
+            listOf(ProjectFile("33333333-3333-4333-8333-333333333333", "Glossary.txt", "Use US spelling.")))
+        val projects = snapshot.copy(folders = ChatFolderState(
+            listOf(ChatFolder("project-1", "Writing", project)), mapOf("chat-1" to "project-1")
+        ))
+        val restored = BackupJson.decode(BackupJson.encode(projects, 1_700_000_000_200))
+        assertEquals(projects.folders, restored.folders)
+        assertEquals(Role.USER, restored.folders.folders.single().project?.referenceTurn()?.role)
+    }
+
     private val attachmentOne = BackupAttachment(
         id = "11111111-1111-4111-8111-111111111111",
         messageId = "msg-1",

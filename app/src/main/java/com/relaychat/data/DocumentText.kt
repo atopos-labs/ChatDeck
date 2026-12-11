@@ -45,26 +45,28 @@ object DocumentText {
         "http://purl.oclc.org/ooxml/officeDocument/relationships"
     )
 
-    fun extract(file: File, mimeType: String?, name: String = file.name): String {
+    fun extract(file: File, mimeType: String?, name: String = file.name, scanPdf: ((File) -> String)? = null): String {
         if (!file.isFile || !file.canRead()) throw DocumentTextException("Cannot read this document. Please attach it again.")
         if (file.length() > MAX_FILE_BYTES) throw DocumentTextException("This document is too large. Choose a file under 50 MB.")
         val type = when {
             name.endsWith(".pdf", true) || mimeType == "application/pdf" -> "pdf"
             name.endsWith(".docx", true) || mimeType == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
             name.endsWith(".pptx", true) || mimeType == "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> "pptx"
+            name.endsWith(".xlsx", true) || mimeType == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" -> "xlsx"
             name.endsWith(".epub", true) || mimeType == "application/epub+zip" -> "epub"
-            else -> throw DocumentTextException("Unsupported document type. Choose a PDF, DOCX, PPTX, or EPUB file.")
+            else -> throw DocumentTextException("Unsupported document type. Choose a PDF, DOCX, PPTX, XLSX, or EPUB file.")
         }
         try {
-            val text = if (type == "pdf") pdf(file) else Archive(file).use { archive ->
+            val text = if (type == "pdf") pdf(file).ifBlank { scanPdf?.invoke(file).orEmpty() } else Archive(file).use { archive ->
                 when (type) {
                     "docx" -> docx(archive)
                     "pptx" -> pptx(archive)
+                    "xlsx" -> xlsx(archive)
                     else -> epub(archive)
                 }
             }
             if (text.isBlank()) {
-                throw DocumentTextException(if (type == "pdf") "No selectable text found in this PDF. It may be scanned; use OCR first." else "No readable text found in this document.")
+                throw DocumentTextException(if (type == "pdf" && scanPdf == null) "No selectable text found in this PDF. It may be scanned." else "No readable text found in this document.")
             }
             return text
         } catch (e: DocumentTextException) {
@@ -159,6 +161,7 @@ object DocumentText {
             }
             return document
         }
+        fun contains(path: String) = zip.getEntry(path) != null
         override fun close() = zip.close()
     }
 
@@ -233,6 +236,52 @@ object DocumentText {
         val children = node.childNodes
         for (i in 0 until children.length) appendDrawingText(out, children.item(i), inParagraph || paragraph)
         if (paragraph) out.appendText("\n")
+    }
+
+    private fun xlsx(zip: Archive): String {
+        fun Node.elements(name: String): Sequence<Element> {
+            val children = (this as Element).getElementsByTagNameNS("*", name)
+            return (0 until children.length).asSequence().map { children.item(it) as Element }
+        }
+        fun Element.spreadsheetText() = elements("t").joinToString("") { it.textContent }
+        val workbookPath = "xl/workbook.xml"
+        val workbook = zip.xml(workbookPath).documentElement
+        val references = relationships(zip.xml("xl/_rels/workbook.xml.rels"))
+        val strings = if (zip.contains("xl/sharedStrings.xml")) {
+            zip.xml("xl/sharedStrings.xml").documentElement.elements("si").map { it.spreadsheetText() }.toList()
+        } else emptyList()
+        val sheets = workbook.elements("sheet").toList()
+        if (sheets.size > MAX_PARTS) throw DocumentTextException("This workbook has too many sheets to read safely.")
+        val output = ExtractedText()
+        for (sheet in sheets) {
+            val id = relationshipNamespaces.firstNotNullOfOrNull { sheet.getAttributeNS(it, "id").takeIf(String::isNotEmpty) }
+            val target = references[id] ?: throw DocumentTextException("This workbook has a missing worksheet.")
+            val data = zip.xml(resolve(workbookPath, target)).documentElement
+            val rows = data.elements("row").iterator()
+            if (!rows.hasNext()) continue
+            output.appendText("Sheet: ${sheet.getAttribute("name")}\n")
+            for (row in rows) {
+                var first = true
+                for (cell in row.elements("c")) {
+                    val raw = cell.elements("v").firstOrNull()?.textContent
+                    val value = when (cell.getAttribute("t")) {
+                        "s" -> raw?.toIntOrNull()?.let(strings::getOrNull)
+                        "inlineStr" -> cell.spreadsheetText()
+                        "b" -> raw?.let { if (it == "1") "TRUE" else "FALSE" }
+                        else -> raw ?: cell.elements("f").firstOrNull()?.textContent?.let { "=$it" }
+                    }?.replace(cellWhitespace, " ")?.trim().orEmpty()
+                    if (value.isEmpty()) continue
+                    if (!first) output.appendText("\t")
+                    val coordinate = cell.getAttribute("r")
+                    if (coordinate.isNotBlank()) output.appendText("$coordinate: ")
+                    output.appendText(value)
+                    first = false
+                }
+                if (!first) output.appendText("\n")
+            }
+            output.appendText("\n")
+        }
+        return output.text()
     }
 
     private fun epub(zip: Archive): String {

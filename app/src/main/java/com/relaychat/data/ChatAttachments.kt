@@ -228,7 +228,7 @@ internal class AttachmentStore(
             return text
         }
         if (mime == "application/pdf" || extension == "pdf") PDFBoxResourceLoader.init(context)
-        return DocumentText.extract(file, mime, name)
+        return DocumentText.extract(file, mime, name, scanPdf = ScannedPdfText::extract)
     }
 
     companion object {

@@ -92,6 +92,7 @@ fun ChatDrawer(
     onClose: () -> Unit,
     onSettings: () -> Unit,
     onLibrary: () -> Unit,
+    onProjects: () -> Unit,
     onScheduledPrompts: () -> Unit,
     onNewChat: () -> Unit,
     onNewPrivateChat: (() -> Unit)?,
@@ -222,9 +223,15 @@ fun ChatDrawer(
                     GlyphButton(GlyphShape.LOCK, "New private chat", { focus.clearFocus(); onNewPrivateChat?.invoke() },
                         enabled = onNewPrivateChat != null)
                 }
-                DrawerDestination(GlyphShape.LAYERS, "Library", Modifier.fillMaxWidth()) {
-                    focus.clearFocus()
-                    onLibrary()
+                Row(Modifier.fillMaxWidth()) {
+                    DrawerDestination(GlyphShape.LAYERS, "Library", Modifier.weight(1f)) {
+                        focus.clearFocus()
+                        onLibrary()
+                    }
+                    DrawerDestination(GlyphShape.FOLDER, "Projects", Modifier.weight(1f)) {
+                        focus.clearFocus()
+                        onProjects()
+                    }
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) {
@@ -456,7 +463,7 @@ fun ChatDrawer(
                 val folder = original?.copy(name = name.trim()) ?: ChatFolders.newFolder(name)
                 saveFolders { current ->
                     val updated = if (original == null) current.folders + folder
-                    else current.folders.map { if (it.id == folder.id) folder else it }
+                    else current.folders.map { if (it.id == folder.id) it.copy(name = folder.name) else it }
                     current.copy(folders = updated)
                 }
                 folderEdit = null

@@ -8,7 +8,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
-data class ChatFolder(val id: String, val name: String)
+data class ChatFolder(val id: String, val name: String, val project: ChatProject? = null) {
+    internal fun toJson() = JSONObject().put("id", id).put("name", name).put("project", project?.toJson())
+}
 data class ChatFolderState(val folders: List<ChatFolder> = emptyList(), val assignments: Map<String, String> = emptyMap())
 
 data class ChatFolderMergeResult(
@@ -78,7 +80,7 @@ class ChatFolders(context: Context) {
         fun newFolder(name: String) = ChatFolder(UUID.randomUUID().toString(), name.trim())
         fun encode(state: ChatFolderState): String {
             val folders = JSONArray()
-            state.folders.forEach { folders.put(JSONObject().put("id", it.id).put("name", it.name)) }
+            state.folders.forEach { folders.put(it.toJson()) }
             val assignments = JSONObject()
             state.assignments.forEach { (chat, folder) -> assignments.put(chat, folder) }
             return JSONObject().put("folders", folders).put("assignments", assignments).toString()
@@ -92,7 +94,8 @@ class ChatFolders(context: Context) {
                     val item = array.optJSONObject(i) ?: return@mapNotNull null
                     val id = item.optString("id")
                     val name = item.optString("name").trim()
-                    if (id.isBlank() || name.isBlank()) null else ChatFolder(id, name)
+                    val project = item.optJSONObject("project")?.let { runCatching { ChatProject.fromJson(it) }.getOrNull() }
+                    if (id.isBlank() || name.isBlank()) null else ChatFolder(id, name, project)
                 }.distinctBy { it.id }
                 val valid = folders.map { it.id }.toSet()
                 val obj = json.optJSONObject("assignments") ?: JSONObject()

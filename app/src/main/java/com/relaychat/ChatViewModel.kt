@@ -29,6 +29,11 @@ import androidx.lifecycle.viewModelScope
 import androidx.room.withTransaction
 import com.relaychat.data.ChatDatabase
 import com.relaychat.data.ChatFolders
+import com.relaychat.data.ChatFolder
+import com.relaychat.data.ChatProject
+import com.relaychat.data.MAX_PROJECT_FILE_CHARS
+import com.relaychat.data.ProjectFile
+import com.relaychat.data.ProjectModel
 import com.relaychat.data.ANONROUTER_JPEG_BYTES
 import com.relaychat.data.SMALL_JPEG_BYTES
 import com.relaychat.data.ImageUploadLimit
@@ -191,6 +196,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         private set
     private var mcpDecision: CompletableDeferred<Boolean>? = null
     private val attachmentStore = AttachmentStore(application)
+    private val folders = ChatFolders(application)
+    internal val folderState = folders.observe().stateIn(viewModelScope, SharingStarted.Eagerly, folders.load())
+    internal var draftProjectId by mutableStateOf(savedState.get<String>("draftProject"))
+        private set
     private val requestActivity = RequestActivityStore.get(application)
     internal val recentModels = RecentModels(application)
     internal val providerSettings = ProviderConfiguration(vault, api, requestActivity)
@@ -280,7 +289,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 assistantFor(id)?.takeUnless { it.archived } ?: return null
             }
             draftModelReference?.let { return storedModel(it[0], it[1], it[2]) }
-            return if (assistant == null) rememberedModel?.let(::resolveChatChoice) else modelFor(assistant)
+            return if (assistant == null) {
+                projectFolder(null)?.project?.model?.let(::modelForProject)
+                    ?: rememberedModel?.let(::resolveChatChoice)
+            } else modelFor(assistant)
         }
     var busy by mutableStateOf(false)
         private set
@@ -766,7 +778,63 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     fun newChat() {
         endPrivateChat()
+        if (draftProjectId != null) setDraftProject(null)
         select(null)
+    }
+
+    internal fun newProjectChat(id: String) {
+        if (busy || importingAttachment || folders.load().folders.none { it.id == id && it.project != null }) return
+        endPrivateChat()
+        setDraftProject(id)
+        select(null)
+    }
+
+    private fun setDraftProject(id: String?) {
+        draftProjectId = id
+        savedState["draftProject"] = id
+        setDraftAssistant(null)
+    }
+
+    internal fun modelForProject(model: ProjectModel): ChatModel? =
+        storedModel(model.providerId, model.modelId, model.label)
+
+    internal fun saveProject(folder: ChatFolder) {
+        require(folder.project != null)
+        ChatProject.fromJson(folder.project.toJson())
+        folders.update { state ->
+            val existing = state.folders.any { it.id == folder.id }
+            state.copy(folders = if (existing) state.folders.map { if (it.id == folder.id) folder else it }
+                else state.folders + folder)
+        }
+    }
+
+    internal suspend fun importProjectFile(uri: Uri): ProjectFile = withContext(Dispatchers.IO) {
+        val root = java.io.File(getApplication<Application>().cacheDir, "project-imports")
+        val importer = AttachmentStore(getApplication(), root)
+        val attachment = importer.import(uri)
+        try {
+            if (!attachment.isText) throw IOException("Choose a text file or a supported document.")
+            val text = importer.file(attachment.id).readText()
+            if (text.length > MAX_PROJECT_FILE_CHARS) {
+                throw IOException("${attachment.name} exceeds ${MAX_PROJECT_FILE_CHARS / 1_000},000 characters. Split it into smaller files.")
+            }
+            ProjectFile(attachment.id, attachment.name, text)
+        } finally {
+            importer.remove(attachment)
+        }
+    }
+
+    internal fun projectFolder(chatId: String?): ChatFolder? {
+        val state = folders.load()
+        val id = if (chatId == null) draftProjectId else state.assignments[chatId]
+        return state.folders.firstOrNull { it.id == id && it.project != null }
+    }
+
+    internal fun assignProjectChat(chatId: String, folderId: String) {
+        folders.update { state ->
+            if (state.folders.none { it.id == folderId && it.project != null }) state
+            else state.copy(assignments = state.assignments + (chatId to folderId))
+        }
     }
 
     internal fun newPrivateChat() {
@@ -908,7 +976,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     private fun retainNewDraftModel() {
         if (draftAssistantId == null && draftModelReference == null) {
-            rememberedModel?.let(::setDraftModelOverride)
+            draftModel?.let(::setDraftModelOverride)
         }
     }
 
@@ -952,7 +1020,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         }
         val id = selectedId.value
         val assigned = if (id == null) draftAssistantId else conversations.value.firstOrNull { it.id == id }?.assistantId
-        if (assigned == null) rememberModel(model)
+        if (assigned == null && projectFolder(id) == null) rememberModel(model)
         if (id == null) {
             setDraftModelOverride(model)
             recentModels.record(model)
@@ -979,6 +1047,14 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     }
 
     fun send() = send(useMcp = false)
+
+    internal fun sendVoicePrompt(words: String, chatId: String?): Boolean {
+        if (!ready || busy || importingAttachment || privateChat != null || selectedId.value != chatId ||
+            draft.isNotBlank() || draftAttachments.isNotEmpty() || words.isBlank() || words.length > MAX_PROMPT_CHARS) return false
+        updateDraft(words, null)
+        send()
+        return busy
+    }
 
     internal fun send(useMcp: Boolean) {
         val session = privateChat
@@ -1011,6 +1087,11 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         val modelOverride = session?.modelOverride ?: hasDraftModelOverride
         val overrides = (session?.overrides ?: draftOverrides).encode()
         val useFullContext = usesFullContextForNextSend(chatId)
+        val project = if (session == null) projectFolder(chatId) else null
+        if (project?.project?.hasContext == true && !textEnabled) {
+            notice = "Choose a text-capable model to use this project's files and instructions."
+            return
+        }
         startReply(session, beforePrepare = { target ->
             if (textEnabled && chatId != null && !useFullContext && contextLimitFor(model) != null) {
                 autoCompactBeforeSend(target, chatId, session, prompt, attachments)
@@ -1030,7 +1111,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 saveAttachmentDraft(chatId, emptyList())
                 if (chatId == null && sameDraft) {
                     draftOverrides = GenerationPreferences()
-                    setDraftAssistant(null)
+                    setDraftProject(null)
                 }
             }
         }) { dao ->
@@ -1049,7 +1130,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 )
                     .copy(assistantId = assistantId, assistantOverrides = overrides, assistantModelOverride = modelOverride)
                     .also { dao.insert(it) }
-            val settings = replySettings(chat, session)
+            val settings = replySettings(chat, session, project?.project)
             val history = dao.messages(chat.id)
             val compaction = if (useFullContext) null else history.validCompaction(dao.compaction(chat.id))
             chatInputRequirements(
@@ -1065,7 +1146,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             dao.insert(listOf(user, assistant))
             dao.touch(chat.id, now)
             if (tools.isNotEmpty() && !settings.model.supportsMcp()) throw ChatFailure("Choose a Chat Completions model for MCP tools.")
-            PendingReply(chat, history + user, assistant, settings, compaction = compaction, mcpServers = tools)
+            PendingReply(chat, history + user, assistant, settings, compaction = compaction, mcpServers = tools,
+                projectFolderId = project?.id?.takeIf { existing == null })
         }
     }
 
@@ -1229,6 +1311,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     fun branch(chatId: String, messageId: String, model: ChatModel) {
         if (!ready || busy || privateChat != null || !canUse(model)) return
+        val project = projectFolder(chatId)
         startReply(onPrepared = { recentModels.record(model) }) { dao ->
             val source = dao.conversation(chatId) ?: error("Missing chat")
             val sourceMessages = dao.messages(chatId).branchMessages(messageId)
@@ -1240,7 +1323,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             val chat = newConversation(id, titleFrom(messages.last().text.ifEmpty { "Attachment chat" }), model, System.currentTimeMillis())
                 .copy(assistantId = source.assistantId, assistantOverrides = source.assistantOverrides,
                     assistantModelOverride = source.assistantId != null)
-            val settings = replySettings(chat)
+            val settings = replySettings(chat, project = project?.project)
             val compaction = sourceMessages.compactionForBranch(dao.compaction(chatId), messages)
             messages.chatInputRequirements(compaction, settings.generation.systemPrompt)
                 .failureFor(settings.model)?.let { throw ChatFailure(it) }
@@ -1248,7 +1331,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             dao.insert(chat)
             dao.insert(messages + assistant)
             if (compaction != null) dao.saveCompaction(compaction)
-            PendingReply(chat, messages, assistant, settings, compaction = compaction)
+            PendingReply(chat, messages, assistant, settings, compaction = compaction, projectFolderId = project?.id)
         }
     }
 
@@ -1428,8 +1511,12 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     internal fun usesFullContextForNextSend(id: String?): Boolean = id != null && id in fullContextSends
 
-    internal fun generationForComposer(chat: Conversation?, assistant: AssistantProfile?): GenerationPreferences =
-        effectiveGeneration(chat, assistant, privateChat)
+    internal fun generationForComposer(chat: Conversation?, assistant: AssistantProfile?): GenerationPreferences {
+        val project = if (privateChat == null) projectFolder(chat?.id)?.project else null
+        val generation = effectiveGeneration(chat, assistant, privateChat, project)
+        val reference = project?.referenceTurn()?.text ?: return generation
+        return generation.copy(systemPrompt = listOfNotNull(generation.systemPrompt, reference).joinToString("\n\n"))
+    }
 
     internal suspend fun testMcpServer(server: McpServer): Int =
         mcp.connection(server).use { it.tools().size }
@@ -1940,6 +2027,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 currentCoroutineContext().ensureActive()
                 val reply = targetDatabase.withTransaction { prepare(targetDatabase.chatDao()) }
                 if (session != null && session !== privateChat) return@launch
+                reply.projectFolderId?.let { assignProjectChat(reply.chat.id, it) }
                 if (reply.replacedPrompt != null) {
                     promptEditPreview = Transcript(reply.chat.id, reply.history + reply.message, compaction = reply.compaction)
                 }
@@ -2006,7 +2094,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             var searchHits: List<WebSearchHit>? = null
             val chartHint = model.replyChartHint
             val events = flow<ChatStreamEvent> {
-                val turns = upload.turns
+                val turns = listOfNotNull(reply.settings.project?.referenceTurn()) + upload.turns
                 val modelTurns = if (mode == WebSearchMode.TAVILY) {
                     val hits = searchHits ?: run {
                         val key = withContext(Dispatchers.IO) { vault.readTavilyKey() }
@@ -2223,23 +2311,34 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     private fun uuid() = UUID.randomUUID().toString()
 
-    private suspend fun generationSettings(chat: Conversation, session: PrivateChatSession?): ReplySettings? {
+    private suspend fun generationSettings(
+        chat: Conversation, session: PrivateChatSession?,
+        project: ChatProject? = if (session == null) projectFolder(chat.id)?.project else null
+    ): ReplySettings? {
         val assistantId = if (session == null) chat.assistantId else session.assistantId
         val assistant = assistantId?.let { dao.assistant(it) }
         val model = if (session == null) modelFor(chat, assistant) else modelFor(session, assistant)
         if (model == null || !canUse(model)) return null
-        return ReplySettings(model, effectiveGeneration(chat, assistant, session))
+        if (project?.hasContext == true && !model.supportsInput(ModelModality.TEXT)) return null
+        return ReplySettings(model, effectiveGeneration(chat, assistant, session, project), project)
     }
 
     private fun effectiveGeneration(
-        chat: Conversation?, assistant: AssistantProfile?, session: PrivateChatSession?
+        chat: Conversation?, assistant: AssistantProfile?, session: PrivateChatSession?,
+        project: ChatProject? = if (session == null) projectFolder(chat?.id)?.project else null
     ): GenerationPreferences {
         val overrides = session?.overrides ?: if (chat == null) draftOverrides else GenerationPreferences.decode(chat.assistantOverrides)
-        return overrides.over(assistant?.generation ?: GenerationPreferences())
+        val generation = overrides.over(assistant?.generation ?: GenerationPreferences())
+        val instructions = project?.instructions?.takeIf(String::isNotBlank) ?: return generation
+        return generation.copy(systemPrompt = listOfNotNull(instructions, generation.systemPrompt).joinToString("\n\n"))
     }
 
-    private suspend fun replySettings(chat: Conversation, session: PrivateChatSession? = null): ReplySettings {
-        val settings = checkNotNull(generationSettings(chat, session))
+    private suspend fun replySettings(
+        chat: Conversation, session: PrivateChatSession? = null,
+        project: ChatProject? = if (session == null) projectFolder(chat.id)?.project else null
+    ): ReplySettings {
+        val settings = generationSettings(chat, session, project)
+            ?: throw ChatFailure("Choose a compatible model for this chat.")
         val contextLimit = settings.model.settings.contextTokens
         val outputLimit = settings.generation.maxOutputTokens
         if (contextLimit != null && outputLimit != null && outputLimit > contextLimit) {
@@ -2256,11 +2355,11 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         val newMessages = prefix.recentMessages(active).requestMessages()
     }
 
-    private data class ReplySettings(val model: ChatModel, val generation: GenerationPreferences)
+    private data class ReplySettings(val model: ChatModel, val generation: GenerationPreferences, val project: ChatProject? = null)
     private data class PendingReply(
         val chat: Conversation, val history: List<Message>, val message: Message, val settings: ReplySettings,
         val replacedPrompt: Message? = null, val compaction: ChatCompaction? = null,
-        val mcpServers: List<McpServer> = emptyList()
+        val mcpServers: List<McpServer> = emptyList(), val projectFolderId: String? = null
     )
     private data class IncomingShare(val input: SharedInput, val privateChatId: String?)
 

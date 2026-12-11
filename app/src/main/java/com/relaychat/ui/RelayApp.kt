@@ -1,5 +1,16 @@
 package com.relaychat.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.delay
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -84,7 +95,7 @@ import kotlinx.coroutines.launch
 
 private enum class Screen {
     CHAT, SETTINGS, API_KEYS, PROVIDER_MODELS, MODEL_PICKER, MODELS, BACKUP, APPEARANCE, ASSISTANTS, SPEECH, REQUEST_ACTIVITY,
-    ACTIVE_TASKS, SAVED_PROMPTS, BOOKMARKS, WEB_SEARCH, MCP_SERVERS, SCHEDULED_PROMPTS, IMAGES, ABOUT, LIBRARY
+    ACTIVE_TASKS, SAVED_PROMPTS, BOOKMARKS, WEB_SEARCH, MCP_SERVERS, SCHEDULED_PROMPTS, IMAGES, ABOUT, LIBRARY, PROJECTS
 }
 
 @Composable
@@ -133,6 +144,10 @@ internal fun RelayApp(
     }
     val assistant = assistants.firstOrNull { it.id == assistantId }
     val generation = viewModel.generationForComposer(chat, assistant)
+    val folderState by viewModel.folderState.collectAsStateWithLifecycle()
+    val projectId = if (privateSession != null) null else if (selectedId == null) viewModel.draftProjectId
+        else folderState.assignments[selectedId]
+    val projectName = folderState.folders.firstOrNull { it.id == projectId && it.project != null }?.name
     val model = when {
         privateSession != null -> viewModel.modelFor(privateSession)
         selectedId == null -> viewModel.draftModel
@@ -182,6 +197,60 @@ internal fun RelayApp(
     val snackbars = remember { SnackbarHostState() }
     val speech = rememberChatSpeechController()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val context = LocalContext.current
+    val voice = remember(context, speech, viewModel) { HandsFreeVoice(context.applicationContext, speech, viewModel::sendVoicePrompt) }
+    val canStartVoice by rememberUpdatedState(
+        privateSession == null && viewModel.ready && providerConnected &&
+            model?.supportsChatInput(ModelModality.TEXT) == true && !viewModel.busy && !viewModel.importingAttachment &&
+            draft.isBlank() && attachments.isEmpty() && screen == Screen.CHAT && !drawerVisible
+    )
+    var microphoneChat by remember { mutableStateOf<String?>(null) }
+    val microphone = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        if (allowed && canStartVoice && microphoneChat == viewModel.selectedId.value) {
+            voice.start(microphoneChat)
+        } else if (!allowed) {
+            voice.fail("Allow microphone access to start hands-free voice.")
+        }
+    }
+    val startVoice: () -> Unit = {
+        if (!canStartVoice) {
+            scope.launch { snackbars.showSnackbar("Choose a text model and clear the composer before starting voice chat.") }
+        } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            voice.start(viewModel.selectedId.value)
+        } else {
+            microphoneChat = viewModel.selectedId.value
+            microphone.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+    DisposableEffect(lifecycleOwner, voice) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) voice.stop() }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            voice.stop()
+        }
+    }
+    LaunchedEffect(screen, drawerVisible, activeChatId, viewModel.activeReplyChatId, voice.phase) {
+        if (!voice.active) return@LaunchedEffect
+        if (screen != Screen.CHAT || drawerVisible || privateSession != null) voice.stop()
+        else if (activeChatId != voice.chatId) {
+            if (activeChatId != null && voice.chatId == null && viewModel.activeReplyChatId == activeChatId) {
+                voice.followNewChat(activeChatId)
+            } else voice.stop()
+        }
+    }
+    LaunchedEffect(viewModel.busy, voice.phase) {
+        if (!viewModel.busy && voice.phase == VoicePhase.WAITING) {
+            delay(150)
+            if (!viewModel.busy && voice.phase == VoicePhase.WAITING) voice.fail("Voice chat paused because the reply stopped.")
+        }
+    }
+    LaunchedEffect(voice.error) {
+        voice.error?.let {
+            snackbars.showSnackbar(it)
+            voice.clearError()
+        }
+    }
     var handledShare by rememberSaveable { mutableStateOf(0) }
 
     LaunchedEffect(viewModel.sharedInputRevision) {
@@ -227,11 +296,11 @@ internal fun RelayApp(
         }
     }
     LaunchedEffect(privateSession?.id) { speech.stop() }
-    LaunchedEffect(viewModel, speech, lifecycleOwner) {
+    LaunchedEffect(viewModel, speech, voice, lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             viewModel.completedReplies.collect { reply ->
-                if (speech.autoRead && viewModel.privateChat == null && reply.chatId == viewModel.selectedId.value) {
-                    speech.speak(reply.messageId, reply.text)
+                if (viewModel.privateChat == null && reply.chatId == viewModel.selectedId.value) {
+                    if (!voice.read(reply) && speech.autoRead) speech.speak(reply.messageId, reply.text)
                 }
             }
         }
@@ -318,7 +387,7 @@ internal fun RelayApp(
     val openChat: (String, String?) -> Unit = { chatId, messageId ->
         val origin = screen.takeIf {
             it == Screen.BOOKMARKS || it == Screen.LIBRARY || it == Screen.SCHEDULED_PROMPTS ||
-                it == Screen.REQUEST_ACTIVITY || it == Screen.ACTIVE_TASKS
+                it == Screen.REQUEST_ACTIVITY || it == Screen.ACTIVE_TASKS || it == Screen.PROJECTS
         }
         guardPrivateExit {
             chatOrigin = origin
@@ -410,6 +479,12 @@ internal fun RelayApp(
                                 screen = Screen.LIBRARY
                             }
                         },
+                        onProjects = {
+                            scope.launch {
+                                drawer.close()
+                                screen = Screen.PROJECTS
+                            }
+                        },
                         onScheduledPrompts = {
                             scope.launch {
                                 drawer.close()
@@ -461,6 +536,7 @@ internal fun RelayApp(
                         )
                     },
                     title = if (privateSession == null) chat?.title else "Private chat",
+                    projectName = projectName,
                     chatId = selectedId,
                     privateSession = privateSession,
                     loadingChat = !viewModel.ready || transcript == null,
@@ -486,6 +562,9 @@ internal fun RelayApp(
                     hasApiKeys = viewModel.configured.isNotEmpty(),
                     needsKey = model != null && model.provider !in viewModel.configured,
                     speech = speech,
+                    voicePhase = voice.phase,
+                    onStartVoice = startVoice.takeIf { privateSession == null && model != null && !voice.active },
+                    onStopVoice = voice::stop,
                     onDraft = { viewModel.updateDraft(it, privateSession?.id) },
                     onAttach = viewModel::attach,
                     onAttachDraftText = { original, proposed -> viewModel.attachDraftText(selectedId, privateSession?.id, original, proposed) },
@@ -653,6 +732,18 @@ internal fun RelayApp(
             }
             Screen.WEB_SEARCH -> WebSearchSettings(viewModel, closePage)
             Screen.MCP_SERVERS -> McpSettingsScreen(viewModel, closePage)
+            Screen.PROJECTS -> ProjectsScreen(
+                viewModel, folderState, conversations, onBack = closePage, onProviders = openKeys,
+                onOpenChat = { openChat(it, null) },
+                onNewChat = { id ->
+                    guardPrivateExit {
+                        chatOrigin = Screen.PROJECTS
+                        searchTargetMessageId = null
+                        viewModel.newProjectChat(id)
+                        screen = Screen.CHAT
+                    }
+                }
+            )
             Screen.BOOKMARKS -> pageState.SaveableStateProvider(Screen.BOOKMARKS.name) {
                 BookmarksScreen(
                     observeBookmarks = viewModel::bookmarks,

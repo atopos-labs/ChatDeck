@@ -32,6 +32,8 @@ ChatDeck uses OpenAI’s on-device sign-in flow. For a paid or remotely hosted d
 | --- | --- |
 | **Chat** | Stream replies, dictate or read messages aloud, and attach several files with a combined size preview. Edit a prompt, switch reply versions, or branch into another model. Open **Find in chat** to step through matches or browse the prompt outline. ChatDeck automatically summarizes older turns when sending near a known model context limit. Use **Compact chat** to run it manually and view the estimated token savings. The latest four user turns stay verbatim and the full transcript remains searchable. |
 | **Chat drawer** | Organize conversations with folders and pins. Select multiple chats to archive or restore them together. Search chat titles or indexed message text and jump to a matching turn. |
+| **Projects** | Open **Projects** from the chat drawer. Set shared instructions and a default model for new project chats. Add shared documents or move existing chats into the project. Project replies use the extracted document text, including XLSX cells and on-device OCR from textless PDF scans. |
+| **Hands-free voice** | In a saved chat or a new regular chat, open **+ → Start hands-free voice** and grant microphone access. ChatDeck sends recognized speech, reads the reply aloud, and listens for the next turn. Tap **Stop voice** to end the session. |
 | **Scheduled prompts** | Set a one-time, daily, or weekly prompt for a selected model. Run it immediately, retry a failed run, or pause it. The previous successful reply stays accessible after a failure. Completion notifications use Android notification permission. |
 | **Images** | Generate from text or edit with up to three reference images. Choose supported aspect ratios and quality settings. Preview, save, share, reuse, or delete creations from the local history. |
 | **Assistants and saved prompts** | Reuse assistants with a model, system prompt, and generation preferences. Add placeholders like `{{topic}}` to a saved prompt, then fill and preview it before inserting it into a draft or schedule. Schedules keep a copy of the filled text. |
@@ -42,6 +44,8 @@ ChatDeck uses OpenAI’s on-device sign-in flow. For a paid or remotely hosted d
 Long-press the ChatDeck launcher icon to open **New chat** or **Images**.
 
 Ask a text model to chart a comparison or a trend. Supported replies render animated bars or lines in the chat. Tap the chart for a value or open **View data** for the full table.
+
+Replies also render inline and block LaTeX and fenced Mermaid diagrams. Copy and Markdown export retain the original source.
 
 For drafts of 2,000 characters or more, **Move draft to .txt file** preserves the text and frees the composer for a question. If a paste exceeds the 32,000-character message limit, ChatDeck offers to attach the full text, up to 100,000 characters.
 

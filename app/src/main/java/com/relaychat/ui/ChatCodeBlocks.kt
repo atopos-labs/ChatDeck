@@ -21,6 +21,7 @@ internal sealed interface MarkdownPart {
     data class Prose(val text: String) : MarkdownPart
     data class Code(val language: String, val code: String) : MarkdownPart
     data class Chart(val data: String) : MarkdownPart
+    data class Diagram(val source: String) : MarkdownPart
     data object PendingChart : MarkdownPart
 }
 
@@ -69,7 +70,8 @@ internal fun splitCodeFences(
                 streaming -> MarkdownPart.PendingChart
                 else -> MarkdownPart.Code(language, body)
             }
-        } else MarkdownPart.Code(language, body)
+        } else if (language.equals("mermaid", ignoreCase = true) && closed) MarkdownPart.Diagram(body)
+        else MarkdownPart.Code(language, body)
         parts.add(part)
         code.clear()
         fenceChar = null
@@ -129,6 +131,9 @@ internal fun MarkdownWithCodeBlocks(
                 when (part) {
                     is MarkdownPart.Prose -> markdown(part.text)
                     is MarkdownPart.Code -> ChatCodeBlock(part, textSizeSp)
+                    is MarkdownPart.Diagram -> MermaidDiagram(part.source) {
+                        ChatCodeBlock(MarkdownPart.Code("mermaid", part.source), textSizeSp)
+                    }
                     is MarkdownPart.Chart -> {
                         val chart = remember(part.data) { parseReplyChart(part.data) }
                         if (chart != null) ReplyChartCard(chart, animate = animateCharts)

@@ -8,6 +8,10 @@ ChatDeck connects directly to your configured API providers. To fulfill a reques
 
 ChatDeck fetches public model prices and capabilities from catalog services such as OpenRouter, models.dev, and AnonRouter. These public catalog requests do not include your chats or API keys. Catalog refreshes against a connected provider can use its API key. When you use Android dictation or text-to-speech, your selected Android speech service handles voice audio or text under its own policies.
 
+Projects store shared instructions and extracted document text on your device. Chat requests in that project include the shared instructions and document text. Scanned PDF recognition runs on-device. Project data is included with folders in saved-chat backups.
+
+Hands-free voice chat requests microphone access when you start a session. The Android speech recognizer processes each spoken turn, and ChatDeck sends the recognized text to the selected model. ChatDeck stops listening before reading a reply aloud and ends the voice session when you leave the chat or app.
+
 ## ChatGPT plan sign-in
 
 OpenAI handles sign-in and consent in your system browser. ChatDeck keeps the returned account identifier, email and authorization tokens in encrypted app-private storage excluded from backups. Eligible chat requests go directly to OpenAI and use the selected ChatGPT account’s plan or credits. ChatDeck sends the local conversation context needed for each request. Signing out removes the local tokens and requests revocation from OpenAI. The saved account label and registration identifier remain on this device for future sign-in.
