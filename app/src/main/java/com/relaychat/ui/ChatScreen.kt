@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -109,6 +110,7 @@ import com.relaychat.data.Provider
 import com.relaychat.data.ChatModel
 import com.relaychat.data.Message
 import com.relaychat.data.MessageStatus
+import com.relaychat.data.RequestFailure
 import com.relaychat.data.SavedPrompt
 import com.relaychat.data.Role as MessageRole
 import com.relaychat.data.decodeAttachments
@@ -126,6 +128,7 @@ import io.noties.markwon.core.MarkwonTheme
 import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
 import io.noties.markwon.ext.tables.TablePlugin
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ChatScreen(
     model: ChatModel?,
@@ -175,6 +178,7 @@ internal fun ChatScreen(
     onBranch: ((Message) -> Unit)?,
     onEditPrompt: (String, String) -> Unit,
     onDeleteMessage: (String) -> Unit,
+    onSchedulePrompt: ((Message) -> Unit)?,
     onBookmark: ((Message) -> Unit)?,
     savedPrompts: List<SavedPrompt>,
     onInsertPrompt: (String) -> Unit,
@@ -185,6 +189,8 @@ internal fun ChatScreen(
     onWebSearchChange: (Boolean) -> Unit,
     sendError: String?,
     onDismissSendError: () -> Unit,
+    showFirstReplyGuide: Boolean = false,
+    firstReplyFailure: RequestFailure? = null,
     notices: @Composable () -> Unit
 ) {
     val focus = LocalFocusManager.current
@@ -200,6 +206,14 @@ internal fun ChatScreen(
     }
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val setupInComposer = messages.isNotEmpty() || keyboardVisible || draft.isNotEmpty() || attachments.isNotEmpty()
+    val hasComposedInput = draft.isNotBlank() || attachments.isNotEmpty()
+    val firstReplyStep = if (showFirstReplyGuide && privateSession == null && !loadingChat) {
+        when {
+            setup != null && (!hasApiKeys || needsKey) -> FirstReplyStep.PROVIDER
+            setup != null || (!hasComposedInput && model?.supportsChatInput(ModelModality.TEXT) == false) -> FirstReplyStep.MODEL
+            else -> FirstReplyStep.PROMPT
+        }
+    } else null
     var editingId by rememberSaveable(messageChatId) { mutableStateOf<String?>(null) }
     var deletingId by rememberSaveable(messageChatId) { mutableStateOf<String?>(null) }
     var exportOpen by rememberSaveable(messageChatId) { mutableStateOf(false) }
@@ -287,8 +301,13 @@ internal fun ChatScreen(
                     setup = setup,
                     setupInComposer = setupInComposer,
                     privateChat = privateSession != null,
+                    firstReplyStep = firstReplyStep,
+                    hasComposedInput = hasComposedInput,
+                    firstReplyFailed = sendError != null,
+                    allowGuideActions = !busy && !importingAttachment,
                     showStarters = canReply && !busy && !importingAttachment && !setupInComposer,
-                    onStarter = onInsertPrompt
+                    onStarter = onInsertPrompt,
+                    onPickModel = { focus.clearFocus(); onPickModel() }
                 )
                 else -> key(messageChatId) {
                     ConversationThread(
@@ -296,7 +315,8 @@ internal fun ChatScreen(
                         searchJump, localJump, finding, liveReply, busy, canReply, onRetry, onBranch,
                         onEdit = { editingId = it.id }, onDelete = { deletingId = it.id }, speech = speech,
                         appearance = appearance, alternatives = alternatives, onSwitchAlternative = onSwitchAlternative,
-                        attachmentStore = privateSession?.attachmentStore, onBookmark = onBookmark
+                        attachmentStore = privateSession?.attachmentStore, onBookmark = onBookmark,
+                        onSchedulePrompt = onSchedulePrompt
                     )
                 }
             }
@@ -313,11 +333,22 @@ internal fun ChatScreen(
                     Column(Modifier.weight(1f).padding(vertical = 7.dp)) {
                         Text("Send failed", style = MaterialTheme.typography.titleSmall)
                         Text(sendError, style = MaterialTheme.typography.bodySmall)
-                        TextButton(
-                            onClick = { focus.clearFocus(); onSend() },
-                            enabled = !busy && !loadingChat && !importingAttachment && canReply &&
-                                (draft.isNotBlank() || attachments.isNotEmpty())
-                        ) { Text("Retry", color = colors.onErrorContainer) }
+                        val idle = !busy && !loadingChat && !importingAttachment
+                        FlowRow {
+                            TextButton(
+                                onClick = { focus.clearFocus(); onSend() },
+                                enabled = idle && canReply && hasComposedInput
+                            ) { Text("Retry", color = colors.onErrorContainer) }
+                            if (idle && firstReplyStep != null && setup == null) {
+                                when (firstReplyFailure) {
+                                    RequestFailure.AUTHENTICATION, RequestFailure.CONFIGURATION, RequestFailure.REDIRECT ->
+                                        TextButton(onClick = { focus.clearFocus(); onSettings() }) { Text("Check provider") }
+                                    RequestFailure.MODEL_NOT_FOUND, RequestFailure.PAYMENT, RequestFailure.RATE_LIMIT ->
+                                        TextButton(onClick = { focus.clearFocus(); onPickModel() }) { Text("Choose another model") }
+                                    else -> Unit
+                                }
+                            }
+                        }
                     }
                     GlyphButton(GlyphShape.CLOSE, "Dismiss send error", onDismissSendError, tint = colors.onErrorContainer)
                 }
@@ -521,14 +552,23 @@ private val starterPrompts = listOf(
         "Help me revise something I wrote. Ask me for the draft, the audience, and the tone I want.")
 )
 
+private enum class FirstReplyStep(val number: Int) {
+    PROVIDER(1), MODEL(2), PROMPT(3)
+}
+
 @Composable
 private fun Welcome(
     model: ChatModel?,
     setup: ComposerSetup?,
     setupInComposer: Boolean,
     privateChat: Boolean,
+    firstReplyStep: FirstReplyStep?,
+    hasComposedInput: Boolean,
+    firstReplyFailed: Boolean,
+    allowGuideActions: Boolean,
     showStarters: Boolean,
-    onStarter: (String) -> Unit
+    onStarter: (String) -> Unit,
+    onPickModel: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
@@ -543,9 +583,14 @@ private fun Welcome(
             verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically)
         ) {
             if (privateChat) Glyph(GlyphShape.LOCK, colors.onSurfaceVariant, 26.dp)
+            if (firstReplyStep != null) {
+                Text("Step ${firstReplyStep.number} of 3", color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelLarge)
+            }
             Text(
                 when {
                     privateChat -> "Start a private chat"
+                    firstReplyStep != null -> "Get your first reply"
                     setup != null -> "Get started"
                     else -> "What’s on your mind?"
                 },
@@ -576,6 +621,30 @@ private fun Welcome(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                     ) {
                         ActionLabel(setup.icon, setup.label)
+                    }
+                }
+            } else if (firstReplyStep == FirstReplyStep.MODEL) {
+                Text(
+                    "Choose a model that accepts text to try a starter prompt.",
+                    Modifier.widthIn(max = 300.dp), style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant, textAlign = TextAlign.Center
+                )
+                Button(onClick = onPickModel, enabled = allowGuideActions) {
+                    ActionLabel(GlyphShape.LAYERS, "Choose a text model")
+                }
+            } else if (firstReplyStep == FirstReplyStep.PROMPT) {
+                Text(
+                    when {
+                        firstReplyFailed -> "Your draft is ready to retry once you fix the issue below."
+                        hasComposedInput -> "Review your draft, then tap Send to get a reply."
+                        else -> "Add an editable starter or write your own prompt, then tap Send."
+                    },
+                    Modifier.widthIn(max = 300.dp), style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant, textAlign = TextAlign.Center
+                )
+                if (showStarters) {
+                    Button(onClick = { onStarter("Give me one practical tip for staying focused, in two sentences.") }) {
+                        ActionLabel(GlyphShape.PROMPT, "Add starter prompt")
                     }
                 }
             } else if (!privateChat && showStarters) {
@@ -856,7 +925,8 @@ private fun ConversationThread(
     alternatives: Map<String, Int>,
     onSwitchAlternative: (String, Int) -> Unit,
     attachmentStore: AttachmentStore?,
-    onBookmark: ((Message) -> Unit)?
+    onBookmark: ((Message) -> Unit)?,
+    onSchedulePrompt: ((Message) -> Unit)?
 ) {
     val targetIndex = remember(messages, searchTargetMessageId) {
         if (searchTargetMessageId == null) -1 else messages.indexOfFirst { it.id == searchTargetMessageId }
@@ -933,7 +1003,8 @@ private fun ConversationThread(
                         MessageItem(
                             message, live, !busy, index == messages.lastIndex,
                             if (message.role == MessageRole.USER) canRetry else canRetryLast,
-                            onRetry, onBranch, onEdit, onDelete, speech, appearance, attachmentStore, onBookmark
+                            onRetry, onBranch, onEdit, onDelete, speech, appearance, attachmentStore, onBookmark,
+                            onSchedulePrompt
                         )
                         val total = alternatives[message.id] ?: 0
                         if (total > 1 && message.status != MessageStatus.STREAMING) {
@@ -990,7 +1061,8 @@ private fun MessageItem(
     speech: ChatSpeechController,
     appearance: ChatAppearance,
     attachmentStore: AttachmentStore?,
-    onBookmark: ((Message) -> Unit)?
+    onBookmark: ((Message) -> Unit)?,
+    onSchedulePrompt: ((Message) -> Unit)?
 ) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -1028,7 +1100,10 @@ private fun MessageItem(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 MessageActions(
                     enabled = idle, onEdit = { onEdit(message) }.takeIf { canRetry }, onDelete = { onDelete(message) },
-                    bookmarked = message.bookmarkedAt != null, onBookmark = bookmark
+                    bookmarked = message.bookmarkedAt != null, onBookmark = bookmark,
+                    onSchedule = onSchedulePrompt?.takeIf {
+                        message.text.isNotBlank() && message.text.length <= ChatViewModel.MAX_PROMPT_CHARS
+                    }?.let { schedule -> { schedule(message) } }
                 )
                 if (onBranch != null) {
                     GlyphButton(GlyphShape.BRANCH, "Try this prompt with another model", { onBranch(message) }, enabled = idle, tint = colors.primary, iconSize = 17.dp)
@@ -1105,7 +1180,8 @@ private fun MessageItem(
 @Composable
 private fun MessageActions(
     enabled: Boolean, onEdit: (() -> Unit)?, onDelete: () -> Unit,
-    bookmarked: Boolean, onBookmark: (() -> Unit)?, onBranch: (() -> Unit)? = null
+    bookmarked: Boolean, onBookmark: (() -> Unit)?, onBranch: (() -> Unit)? = null,
+    onSchedule: (() -> Unit)? = null
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box {
@@ -1116,6 +1192,10 @@ private fun MessageActions(
         DropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
             if (onEdit != null) ActionMenuItem(GlyphShape.EDIT, "Edit prompt", onClick = { expanded = false; onEdit() })
             if (onBranch != null) ActionMenuItem(GlyphShape.BRANCH, "Try another model", onClick = { expanded = false; onBranch() })
+            if (onSchedule != null) ActionMenuItem(GlyphShape.CALENDAR, "Schedule this prompt", onClick = {
+                expanded = false
+                onSchedule()
+            })
             if (onBookmark != null) DropdownMenuItem(
                 text = { Text(if (bookmarked) "Remove bookmark" else "Bookmark message") },
                 leadingIcon = { Glyph(GlyphShape.BOOKMARK, MaterialTheme.colorScheme.onSurfaceVariant, 17.dp) },

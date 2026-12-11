@@ -110,6 +110,9 @@ internal fun RelayApp(
     }
     val draft = privateSession?.draft ?: viewModel.draft
     val attachments = privateSession?.draftAttachments ?: viewModel.draftAttachments
+    val sendIssue = viewModel.sendIssue?.takeIf {
+        it.chatId == (privateSession?.id ?: selectedId) && it.draft == draft && it.attachments == attachments
+    }
     val savedCompaction = transcript?.compaction
     val summarizedPrefix = remember(transcript?.messages, savedCompaction) {
         savedCompaction?.let { summary -> transcript?.messages.orEmpty().takeWhile { it.position <= summary.throughPosition } }
@@ -146,6 +149,7 @@ internal fun RelayApp(
     var imagesFromBackup by rememberSaveable { mutableStateOf(false) }
     var chatOrigin by rememberSaveable { mutableStateOf<Screen?>(null) }
     var scheduleTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var schedulePrefill by rememberSaveable { mutableStateOf<SchedulePromptPrefill?>(null) }
     var scheduleJump by rememberSaveable { mutableIntStateOf(0) }
     var usageSpendLaunch by rememberSaveable { mutableIntStateOf(0) }
     var keysFrom by rememberSaveable { mutableStateOf(Screen.CHAT) }
@@ -195,6 +199,7 @@ internal fun RelayApp(
     LaunchedEffect(viewModel.schedulesRequested) {
         if (viewModel.schedulesRequested) {
             scheduleTarget = null
+            schedulePrefill = null
             screen = Screen.SCHEDULED_PROMPTS
             drawer.close()
             viewModel.acknowledgeSchedules()
@@ -276,9 +281,12 @@ internal fun RelayApp(
                 Screen.BACKUP
             } else Screen.CHAT
             Screen.WEB_SEARCH -> webSearchFrom
-            Screen.SCHEDULED_PROMPTS -> if (scheduleTarget == null) Screen.CHAT else {
-                scheduleTarget = null
-                Screen.REQUEST_ACTIVITY
+            Screen.SCHEDULED_PROMPTS -> {
+                schedulePrefill = null
+                if (scheduleTarget == null) Screen.CHAT else {
+                    scheduleTarget = null
+                    Screen.REQUEST_ACTIVITY
+                }
             }
             else -> Screen.CHAT
         }
@@ -396,6 +404,7 @@ internal fun RelayApp(
                             scope.launch {
                                 drawer.close()
                                 scheduleTarget = null
+                                schedulePrefill = null
                                 screen = Screen.SCHEDULED_PROMPTS
                             }
                         },
@@ -490,6 +499,12 @@ internal fun RelayApp(
                     onBranch = if (privateSession == null) ({ openPicker(it.id) }) else null,
                     onEditPrompt = viewModel::editPrompt,
                     onDeleteMessage = viewModel::deleteMessage,
+                    onSchedulePrompt = if (privateSession == null) ({ message ->
+                        focus.clearFocus()
+                        scheduleTarget = null
+                        schedulePrefill = SchedulePromptPrefill(message.text, model)
+                        screen = Screen.SCHEDULED_PROMPTS
+                    }) else null,
                     onBookmark = if (privateSession == null) ({
                         viewModel.setBookmark(it.conversationId, it.id, it.bookmarkedAt == null)
                     }) else null,
@@ -500,9 +515,9 @@ internal fun RelayApp(
                     webSearchMode = model?.searchMode(viewModel.tavilyConfigured, privateChat = privateSession != null),
                     onConfigureSearch = openWebSearch.takeIf { privateSession == null },
                     onWebSearchChange = viewModel::updateWebSearch,
-                    sendError = viewModel.sendIssue?.takeIf {
-                        it.chatId == (privateSession?.id ?: selectedId) && it.draft == draft && it.attachments == attachments
-                    }?.reason,
+                    sendError = sendIssue?.reason,
+                    showFirstReplyGuide = !viewModel.hasCompletedFirstReply,
+                    firstReplyFailure = sendIssue?.failure,
                     onDismissSendError = viewModel::clearSendIssue,
                     notices = { if (!drawerVisible) SnackbarHost(snackbars, Modifier.padding(horizontal = 12.dp)) }
                 )
@@ -563,6 +578,7 @@ internal fun RelayApp(
                     onOpenChat = { openChat(it, null) },
                     onOpenSchedule = {
                         scheduleTarget = it
+                        schedulePrefill = null
                         scheduleJump++
                         screen = Screen.SCHEDULED_PROMPTS
                     }
@@ -603,7 +619,8 @@ internal fun RelayApp(
                     onOpenChat = { openChat(it, null) }, chatIds = conversations.mapTo(hashSetOf()) { it.id },
                     onProviders = openKeys, onBack = closePage,
                     savedPrompts = savedPrompts, onManagePrompts = openSavedPrompts,
-                    targetScheduleId = scheduleTarget, scheduleJump = scheduleJump)
+                    targetScheduleId = scheduleTarget, scheduleJump = scheduleJump,
+                    promptPrefill = schedulePrefill, onPromptPrefillHandled = { schedulePrefill = null })
             }
             Screen.IMAGES -> pageState.SaveableStateProvider(Screen.IMAGES.name) {
                 ImagesScreen(viewModel, onProviders = openKeys, onBack = closePage, startInHistory = imagesFromBackup)
@@ -686,6 +703,7 @@ internal fun RelayApp(
     chatCredentialProviderId?.let(viewModel.providerSettings::provider)?.let { provider ->
         ProviderCredentialDialog(viewModel, provider) { chatCredentialProviderId = null }
     }
+    AskSelectedTextDialog(viewModel, savedPrompts)
     if (confirmShortcutExit || confirmPrivateExit != null) {
         val dismiss = {
             if (confirmShortcutExit) onShortcutHandled()

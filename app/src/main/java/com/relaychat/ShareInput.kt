@@ -3,10 +3,48 @@
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.relaychat.data.AttachmentStore
 
 /** Parses only explicitly granted content URIs. Call while the activity's grant is valid. */
 internal data class SharedInput(val text: String?, val uris: List<Uri>, val attachmentOverflow: Boolean = false)
+
+internal fun parseSelectedText(intent: Intent?): String? {
+    if (intent?.action != Intent.ACTION_PROCESS_TEXT) return null
+    return joinSharedText(sequenceOf(intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)))
+}
+
+internal class SelectedTextRequest(private val originalText: String, val privateChatId: String?) {
+    private val limit = ChatViewModel.MAX_PROMPT_CHARS
+    val clipped = originalText.length > limit
+    var reviewText by mutableStateOf(
+        when {
+            !clipped -> originalText
+            originalText[limit - 1].isHighSurrogate() && originalText[limit].isLowSurrogate() -> originalText.take(limit - 1)
+            else -> originalText.take(limit)
+        }
+    )
+    var choosingSavedAction by mutableStateOf(false)
+    var skippedLaterSelection by mutableStateOf(false)
+        private set
+    private var appliedAction: String? = null
+
+    fun noteLaterSelection(text: String, sessionId: String?) {
+        if (text != originalText || sessionId != privateChatId) skippedLaterSelection = true
+    }
+
+    fun applyAction(action: String): Boolean {
+        val previous = appliedAction
+        val content = if (reviewText == previous) "" else previous?.let { reviewText.removePrefix("$it\n\n") } ?: reviewText
+        val next = if (content.isBlank()) action else "$action\n\n$content"
+        if (next.length > limit) return false
+        reviewText = next
+        appliedAction = action
+        return true
+    }
+}
 
 internal fun parseSharedInput(intent: Intent?): SharedInput? {
     if (intent?.action != Intent.ACTION_SEND && intent?.action != Intent.ACTION_SEND_MULTIPLE) return null

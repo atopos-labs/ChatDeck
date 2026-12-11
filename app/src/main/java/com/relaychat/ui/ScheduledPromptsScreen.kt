@@ -60,6 +60,7 @@ import com.relaychat.data.SavedPrompt
 import com.relaychat.data.ScheduledPrompt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import java.io.Serializable
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -71,13 +72,25 @@ private const val SCHEDULE_TITLE_LIMIT = 120
 
 private val scheduledDateTime = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
 
+internal class SchedulePromptPrefill(val prompt: String, model: ChatModel?) : Serializable {
+    val modelReference = model?.let { arrayListOf(it.provider.name, it.id, it.label) }
+
+    val title: String
+        get() {
+            val line = prompt.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+            if (line.length <= SCHEDULE_TITLE_LIMIT) return line
+            return line.take(SCHEDULE_TITLE_LIMIT - 1).dropLastWhile { it.isHighSurrogate() }.trimEnd() + "…"
+        }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ScheduledPromptsScreen(
     viewModel: ChatViewModel, defaultModel: ChatModel?, onOpenChat: (String) -> Unit,
     chatIds: Set<String>, onProviders: () -> Unit, onBack: () -> Unit,
     savedPrompts: List<SavedPrompt>, onManagePrompts: () -> Unit,
-    targetScheduleId: String? = null, scheduleJump: Int = 0
+    targetScheduleId: String? = null, scheduleJump: Int = 0,
+    promptPrefill: SchedulePromptPrefill? = null, onPromptPrefillHandled: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scheduler = remember(context.applicationContext) { PromptScheduler(context.applicationContext) }
@@ -96,6 +109,7 @@ internal fun ScheduledPromptsScreen(
     var formId by rememberSaveable { mutableStateOf<String?>(null) }
     var newSchedule by rememberSaveable { mutableStateOf(false) }
     var autoEnable by rememberSaveable { mutableStateOf(false) }
+    var fromChatPrompt by rememberSaveable { mutableStateOf(false) }
     var titleDraft by rememberSaveable(stateSaver = titleDraftSaver) { mutableStateOf<String?>(null) }
     var promptDraft by rememberSaveable(stateSaver = promptDraftSaver) { mutableStateOf<String?>(null) }
     var titleRejected by rememberSaveable(formId) { mutableStateOf(false) }
@@ -133,21 +147,27 @@ internal fun ScheduledPromptsScreen(
     val timingChanged = dateTime != originalDateTime || cadence != originalCadence
     fun closeForm() {
         formId = null
+        fromChatPrompt = false
         titleDraft = null
         promptDraft = null
         originalModelRef = null
         confirmDiscard = false
         error = null
     }
-    fun startForm(task: ScheduledPrompt?, enable: Boolean = false) {
+    fun startForm(task: ScheduledPrompt?, enable: Boolean = false, prefill: SchedulePromptPrefill? = null) {
         val now = System.currentTimeMillis()
         formId = task?.id ?: UUID.randomUUID().toString()
         newSchedule = task == null
         autoEnable = enable
-        titleDraft = null
-        promptDraft = null
-        modelRef = if (task != null) arrayListOf(task.providerId, task.modelId, task.modelLabel)
-        else defaultModel?.takeIf { it.provider in viewModel.configured }?.let { arrayListOf(it.provider.name, it.id, it.label) }
+        fromChatPrompt = prefill != null
+        titleDraft = prefill?.title
+        promptDraft = prefill?.prompt
+        modelRef = when {
+            task != null -> arrayListOf(task.providerId, task.modelId, task.modelLabel)
+            prefill != null -> prefill.modelReference
+            else -> defaultModel?.takeIf { it.provider in viewModel.configured }
+                ?.let { arrayListOf(it.provider.name, it.id, it.label) }
+        }
         zone = task?.zone ?: ZoneId.systemDefault().id
         defaultFirstAt = if (task == null || enable) now + 3_600_000 else null
         dateTime = defaultFirstAt?.let { LocalDateTime.ofInstant(Instant.ofEpochMilli(it), ZoneId.of(zone)) }
@@ -156,7 +176,32 @@ internal fun ScheduledPromptsScreen(
         originalModelRef = modelRef
         originalDateTime = dateTime
         originalCadence = cadence
+        picker = false
+        promptsOpen = false
+        deleteId = null
+        confirmDiscard = false
         error = null
+    }
+    LaunchedEffect(promptPrefill, formId, updating) {
+        if (promptPrefill != null && formId == null && !updating) {
+            startForm(null, prefill = promptPrefill)
+            onPromptPrefillHandled()
+        }
+    }
+    val replaceForm = promptPrefill?.takeIf { formId != null && !updating }
+    if (replaceForm != null) {
+        AlertDialog(
+            onDismissRequest = onPromptPrefillHandled,
+            title = { Text("Open a new schedule?") },
+            text = { Text("This replaces the schedule draft you’re editing.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    startForm(null, prefill = replaceForm)
+                    onPromptPrefillHandled()
+                }) { Text("Open new schedule") }
+            },
+            dismissButton = { TextButton(onClick = onPromptPrefillHandled) { Text("Keep editing") } }
+        )
     }
     fun change(action: suspend () -> Unit) {
         if (updating) return
@@ -196,6 +241,10 @@ internal fun ScheduledPromptsScreen(
             val restartTiming = newSchedule || autoEnable || timingChanged
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (fromChatPrompt) {
+                    Text("This schedule sends the prompt by itself and saves each reply in a new chat.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
                 OutlinedTextField(title, {
                     titleRejected = rejectPromptLengthEdit(title, it, MAX_TITLE_DRAFT_CHARS)
                     if (!titleRejected) titleDraft = it
@@ -243,7 +292,8 @@ internal fun ScheduledPromptsScreen(
                 error?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error) }
                 modelFailure?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 Button(enabled = !updating && (newSchedule || editing != null) && !titleRejected && !promptRejected &&
-                    promptFitsLimits(title, prompt, SCHEDULE_TITLE_LIMIT) && selected?.provider in viewModel.configured, onClick = {
+                    modelFailure == null && promptFitsLimits(title, prompt, SCHEDULE_TITLE_LIMIT) &&
+                    selected?.provider in viewModel.configured, onClick = {
                         val id = formId ?: return@Button
                         val model = selected ?: return@Button
                         val time = defaultFirstAt?.takeIf { dateTime == originalDateTime }
@@ -338,12 +388,12 @@ internal fun ScheduledPromptsScreen(
             }
         }
     }
-    if (formId != null && confirmDiscard) {
+    if (formId != null && confirmDiscard && replaceForm == null) {
         AlertDialog(onDismissRequest = { confirmDiscard = false }, title = { Text("Discard schedule changes?") },
             confirmButton = { TextButton(onClick = { closeForm() }) { Text("Discard") } },
             dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Keep editing") } })
     }
-    if (formId != null && promptsOpen) {
+    if (formId != null && promptsOpen && replaceForm == null) {
         SavedPromptPicker(
             savedPrompts,
             onUse = { promptDraft = it; promptRejected = false; promptsOpen = false },

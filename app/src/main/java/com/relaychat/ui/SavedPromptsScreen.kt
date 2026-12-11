@@ -106,7 +106,7 @@ internal fun SavedPromptsScreen(
 internal fun SavedPromptPicker(
     prompts: List<SavedPrompt>,
     onUse: (String) -> Unit,
-    onManage: () -> Unit,
+    onManage: (() -> Unit)?,
     onDismiss: () -> Unit,
     useLabel: String,
     maxLength: Int = ChatViewModel.MAX_PROMPT_CHARS,
@@ -147,7 +147,7 @@ internal fun SavedPromptPicker(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onManage) { Text("Manage prompts") } },
+        confirmButton = { if (onManage != null) TextButton(onClick = onManage) { Text("Manage prompts") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }

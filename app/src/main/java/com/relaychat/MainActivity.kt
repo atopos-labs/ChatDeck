@@ -102,6 +102,10 @@ class MainActivity : ComponentActivity() {
             chatViewModel.requestUsageSpend()
             return
         }
+        if (intent?.action == Intent.ACTION_PROCESS_TEXT) {
+            runCatching { parseSelectedText(intent) }.getOrNull()?.let(chatViewModel::acceptSelectedText)
+            return
+        }
         runCatching { parseSharedInput(intent) }.getOrNull()?.let(chatViewModel::acceptSharedInput)
     }
 }

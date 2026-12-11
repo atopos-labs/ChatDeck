@@ -145,6 +145,15 @@ interface ChatDao {
     @Query("SELECT * FROM Conversation ORDER BY pinned DESC, updatedAt DESC, id")
     fun observeConversations(): Flow<List<Conversation>>
 
+    @Query("""
+        SELECT EXISTS (
+            SELECT 1 FROM Message JOIN Conversation ON Conversation.id = Message.conversationId
+            WHERE Message.role = 'ASSISTANT' AND Message.status = 'COMPLETE' AND trim(Message.text) != ''
+                AND Conversation.provider != 'DEMO'
+        )
+    """)
+    suspend fun hasCompletedSavedReply(): Boolean
+
     @Query("SELECT * FROM Message WHERE conversationId = :chatId ORDER BY position")
     fun observeMessages(chatId: String): Flow<List<Message>>
 

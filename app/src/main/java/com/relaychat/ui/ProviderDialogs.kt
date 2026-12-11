@@ -291,7 +291,8 @@ internal fun ConnectionTest(enabled: Boolean, test: suspend () -> ConnectionTest
         }
     ) { Text(if (testing) "Testing…" else "Test connection") }
     when (result) {
-        ConnectionTestResult.MODEL_LIST_REACHABLE -> SettingsStatus("Model list reachable")
+        ConnectionTestResult.MODEL_LIST_REACHABLE ->
+            SettingsStatus("Model list reachable. Send a prompt to check whether your model can reply.")
         ConnectionTestResult.STATIC_MODEL_LIST -> SettingsStatus("Using built-in model list. API key unverified.")
         null -> Unit
     }

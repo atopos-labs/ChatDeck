@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -134,6 +135,7 @@ private val defaultModelPreference = stringPreferencesKey("default_model")
 private val defaultLabelPreference = stringPreferencesKey("default_label")
 private val appearancePreference = stringPreferencesKey("appearance")
 private val newDraftSettingsPreference = stringPreferencesKey("new_draft_settings")
+private val firstReplyCompletedPreference = booleanPreferencesKey("first_reply_completed")
 private const val draftPreferencePrefix = "chat_draft:"
 private const val attachmentPreferencePrefix = "attachment_draft:"
 
@@ -160,7 +162,10 @@ internal fun ChatDao.observeTranscript(id: String) =
 
 data class LiveReply(val messageId: String, val text: String, val metadata: ReplyMetadata = ReplyMetadata(), val retryNumber: Int = 0, val retryLimit: Int = MAX_PROMPT_RETRIES)
 data class CompletedReply(val chatId: String, val messageId: String, val text: String)
-internal data class SendIssue(val chatId: String, val reason: String, val draft: String, val attachments: List<ChatAttachment>)
+internal data class SendIssue(
+    val chatId: String, val reason: String, val draft: String, val attachments: List<ChatAttachment>,
+    val failure: RequestFailure?
+)
 
 class ChatViewModel(application: Application, private val savedState: SavedStateHandle) :
     AndroidViewModel(application) {
@@ -201,6 +206,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     var ready by mutableStateOf(false)
         private set
+    internal var hasCompletedFirstReply by mutableStateOf(false)
+        private set
     internal var storageOpenFailed by mutableStateOf(false)
         private set
     private var storageJob: Job? = null
@@ -233,6 +240,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     var generatingTitleFor by mutableStateOf<String?>(null)
         private set
     var sharedInputRevision by mutableStateOf(0)
+        private set
+    internal var selectedTextInput by mutableStateOf<SelectedTextRequest?>(null)
         private set
     internal var backupPageRequested by mutableStateOf(false)
         private set
@@ -363,6 +372,11 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     emptyPreferences()
                 }
                 promptRetryLimit = if (draftsReadable) saved.retryLimit() else 0
+                if (saved[firstReplyCompletedPreference] == true) {
+                    hasCompletedFirstReply = true
+                } else if (dao.hasCompletedSavedReply()) {
+                    markFirstReplyCompleted()
+                }
                 for ((key, value) in saved.asMap()) {
                     if (value !is String) continue
                     when {
@@ -423,6 +437,33 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         if (sharedInputs.trySend(IncomingShare(input, privateChat?.id)).isFailure) {
             notice = "ChatDeck is already importing shared items."
         }
+    }
+
+    internal fun acceptSelectedText(text: String) {
+        val current = selectedTextInput
+        val sessionId = privateChat?.id
+        if (current == null) selectedTextInput = SelectedTextRequest(text, sessionId)
+        else current.noteLaterSelection(text, sessionId)
+    }
+
+    internal fun dismissSelectedText(request: SelectedTextRequest) {
+        if (selectedTextInput === request) selectedTextInput = null
+    }
+
+    internal fun addSelectedTextToDraft(request: SelectedTextRequest): String? {
+        if (selectedTextInput !== request) return "This selection is no longer open."
+        val session = privateChat
+        if (session?.id != request.privateChatId) return "The private chat changed. Select the text again to continue."
+        if (!ready || busy || importingAttachment) return "Wait for the current task to finish."
+        if (request.reviewText.isBlank()) return "Enter text to add to the draft."
+        val previous = session?.draft ?: drafts[draftName(null)].orEmpty()
+        val combined = if (previous.isBlank()) request.reviewText else "$previous\n\n${request.reviewText}"
+        if (combined.length > MAX_PROMPT_CHARS) return "The existing draft and selected text exceed $MAX_PROMPT_CHARS characters."
+        if (session == null) select(null)
+        updateDraft(combined, request.privateChatId)
+        dismissSelectedText(request)
+        sharedInputRevision++
+        return null
     }
 
     internal fun requestBackupPage() { backupPageRequested = true }
@@ -941,8 +982,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             if (textEnabled && chatId != null && !useFullContext && contextLimitFor(model) != null) {
                 autoCompactBeforeSend(target, chatId, session, prompt, attachments)
             }
-        }, onFailedBeforeReply = { reply, reason ->
-            val restored = returnFailedSendToDraft(reply, originalDraft, attachments, session, reason)
+        }, onFailedBeforeReply = { reply, reason, failure ->
+            val restored = returnFailedSendToDraft(reply, originalDraft, attachments, session, reason, failure)
             if (restored && useFullContext && chatId != null && chatId !in fullContextSends) fullContextSends.add(chatId)
             restored
         }, onPrepared = {
@@ -995,7 +1036,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     }
 
     private suspend fun returnFailedSendToDraft(
-        reply: PendingReply, text: String, attachments: List<ChatAttachment>, session: PrivateChatSession?, reason: String
+        reply: PendingReply, text: String, attachments: List<ChatAttachment>, session: PrivateChatSession?,
+        reason: String, failure: RequestFailure?
     ): Boolean {
         val id = reply.chat.id
         val target = session?.database ?: database
@@ -1045,7 +1087,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             }
             return false
         }
-        if (session == null || session === privateChat) sendIssue = SendIssue(id, reason, text, attachments)
+        if (session == null || session === privateChat) sendIssue = SendIssue(id, reason, text, attachments, failure)
         return true
     }
 
@@ -1796,7 +1838,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         session: PrivateChatSession? = null,
         beforePrepare: suspend (ChatDatabase) -> Unit = {},
         onPrepared: () -> Unit = {},
-        onFailedBeforeReply: (suspend (PendingReply, String) -> Boolean)? = null,
+        onFailedBeforeReply: (suspend (PendingReply, String, RequestFailure?) -> Boolean)? = null,
         prepare: suspend (ChatDao) -> PendingReply
     ) {
         busy = true
@@ -1844,7 +1886,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     private suspend fun generate(
         reply: PendingReply, targetDatabase: ChatDatabase, session: PrivateChatSession?,
-        onFailedBeforeReply: (suspend (PendingReply, String) -> Boolean)?
+        onFailedBeforeReply: (suspend (PendingReply, String, RequestFailure?) -> Boolean)?
     ) {
         val dao = targetDatabase.chatDao()
         var progress = ReplyProgress()
@@ -1939,7 +1981,9 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 val completed = reply.message.copy(text = text, status = status, error = error, replyMetadata = metadata)
                 val reason = error
                 val restored = status == MessageStatus.FAILED && text.isEmpty() && reason != null &&
-                    onFailedBeforeReply != null && runCatching { onFailedBeforeReply(reply, reason) }.getOrDefault(false)
+                    onFailedBeforeReply != null && runCatching {
+                        onFailedBeforeReply(reply, reason, requestFailure)
+                    }.getOrDefault(false)
                 if (originalPrompt != null) {
                     if (status == MessageStatus.COMPLETE) {
                         val removed = targetDatabase.withTransaction {
@@ -1963,6 +2007,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     }
                 }
                 if (session == null && status == MessageStatus.COMPLETE && text.isNotBlank()) {
+                    markFirstReplyCompleted()
                     _completedReplies.tryEmit(CompletedReply(reply.chat.id, reply.message.id, text))
                 }
             }
@@ -1975,6 +2020,18 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     }
                     recordRequest(model, RequestSource.CHAT, outcome, started, details.usage, requestFailure, reply.chat.id)
                 }
+            }
+        }
+    }
+
+    private fun markFirstReplyCompleted() {
+        if (hasCompletedFirstReply) return
+        hasCompletedFirstReply = true
+        viewModelScope.launch {
+            try {
+                preferences.edit { it[firstReplyCompletedPreference] = true }
+            } catch (_: IOException) {
+                // A saved completed reply also marks onboarding as complete on startup.
             }
         }
     }
