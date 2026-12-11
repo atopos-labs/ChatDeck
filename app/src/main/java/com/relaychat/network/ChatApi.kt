@@ -313,7 +313,7 @@ class ChatApi(
 
     private fun streamEvents(
         model: ChatModel, key: String?, turns: List<ChatTurn>, options: ChatRequestOptions?,
-        webSearch: Boolean, readTrailingUsage: Boolean
+        webSearch: Boolean, readTrailingUsage: Boolean, mcpRound: McpModelRound? = null
     ): Flow<ChatStreamEvent> {
         require(model.provider.baseUrl != null) { "Select a live model before sending a message." }
         return callbackFlow {
@@ -340,6 +340,7 @@ class ChatApi(
             }
             val body = payload(model, turns, options?.body.orEmpty(), generation).apply {
                 if (search) addNativeWebSearch()
+                mcpRound?.configure(this)
             }
             val call = client.newCall(
                 request(provider, key, url, options)
@@ -357,7 +358,7 @@ class ChatApi(
                         response.use {
                             if (!it.isSuccessful) throw chatHttpFailure(provider, it)
                             val source = it.body?.source() ?: throw ChatFailure("The provider sent an empty response.", requestFailure = RequestFailure.INVALID_RESPONSE)
-                            val events = StreamEvents(provider, readTrailingUsage)
+                            val events = StreamEvents(provider, readTrailingUsage, mcpRound = mcpRound)
                             val consume = consume@{ event: ServerEvent ->
                                 events.consume(event).forEach { delta ->
                                     if (trySendBlocking(delta).isFailure) return@consume false
@@ -387,6 +388,11 @@ class ChatApi(
             awaitClose { call.cancel() }
         }
     }
+
+    internal fun mcpRound(
+        model: ChatModel, key: String?, turns: List<ChatTurn>, options: ChatRequestOptions,
+        round: McpModelRound
+    ): Flow<ChatStreamEvent> = streamEvents(model, key, turns, options, false, true, round)
 
     private fun url(provider: Provider) = endpoints.getValue(provider).newBuilder()
 

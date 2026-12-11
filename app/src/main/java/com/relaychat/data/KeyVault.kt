@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.security.KeyStore
@@ -35,6 +36,15 @@ class KeyVault internal constructor(context: Context, private val keyStore: () -
 
     internal fun saveChatGptState(state: JSONObject) = synchronized(lock) {
         write("relay_chatgpt_accounts", state.toString())
+    }
+
+    internal fun mcpServers(): List<McpServer> = synchronized(lock) {
+        read(MCP_ALIAS)?.let(::JSONArray)?.objects()?.map(McpServer::fromJson).orEmpty()
+    }
+
+    internal fun saveMcpServers(servers: List<McpServer>) = synchronized(lock) {
+        if (servers.isEmpty()) removeKeyFile(MCP_ALIAS)
+        else write(MCP_ALIAS, JSONArray(servers.map { it.validated().toJson() }).toString())
     }
 
     internal fun hasTavilyKey(): Boolean = synchronized(lock) { file(TAVILY_ALIAS).baseFile.exists() }
@@ -192,6 +202,7 @@ class KeyVault internal constructor(context: Context, private val keyStore: () -
 
     private companion object {
         const val TAVILY_ALIAS = "relay_search_tavily"
+        const val MCP_ALIAS = "relay_mcp_servers"
         const val PROFILE_PREFIX = "relay_profile_"
         const val MAX_CUSTOM_PROVIDERS = 24
         const val MAX_MODEL_OVERRIDES = 32

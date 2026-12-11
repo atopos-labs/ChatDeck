@@ -1,5 +1,13 @@
 package com.relaychat
 
+import com.relaychat.data.MAX_MCP_SERVERS
+import com.relaychat.data.McpServer
+import com.relaychat.network.McpApproval
+import com.relaychat.network.McpClient
+import com.relaychat.network.reply
+import com.relaychat.network.supportsMcp
+import kotlinx.coroutines.CompletableDeferred
+
 import android.app.Application
 import android.content.Context
 import android.net.Uri
@@ -174,6 +182,14 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     private val api = ChatApi()
     private val tavily = TavilySearch()
     private val vault = KeyVault(application)
+    private val mcp = McpClient()
+    internal var mcpServers by mutableStateOf<List<McpServer>?>(null)
+        private set
+    internal var mcpSaving by mutableStateOf(false)
+        private set
+    internal var mcpApproval by mutableStateOf<McpApproval?>(null)
+        private set
+    private var mcpDecision: CompletableDeferred<Boolean>? = null
     private val attachmentStore = AttachmentStore(application)
     private val requestActivity = RequestActivityStore.get(application)
     internal val recentModels = RecentModels(application)
@@ -363,6 +379,13 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 builtInConfigured = withContext(Dispatchers.IO) { vault.providers() }
                 reloadChatGptAccounts()
                 tavilyConfigured = withContext(Dispatchers.IO) { vault.hasTavilyKey() }
+                mcpServers = try {
+                    withContext(Dispatchers.IO) { vault.mcpServers() }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
                 if (!providerSettings.load()) notice = "Android couldn’t unlock some provider settings."
                 var draftsReadable = true
                 val saved = try {
@@ -955,7 +978,9 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         }
     }
 
-    fun send() {
+    fun send() = send(useMcp = false)
+
+    internal fun send(useMcp: Boolean) {
         val session = privateChat
         val originalDraft = session?.draft ?: draft
         val prompt = originalDraft.trim()
@@ -968,6 +993,14 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             else -> conversations.value.firstOrNull { it.id == chatId }?.let(::modelFor)
         } ?: return
         if (!canUse(model)) return
+        val tools = if (useMcp) {
+            val enabled = mcpServers.orEmpty().filter(McpServer::enabled)
+            if (session != null || !model.supportsMcp() || enabled.isEmpty()) {
+                notice = "MCP tools require an enabled server and a compatible Chat Completions model in a saved chat."
+                return
+            }
+            enabled
+        } else emptyList()
         val textEnabled = model.supportsInput(ModelModality.TEXT)
         chatInputRequirements(prompt, attachments).failureFor(model)?.let {
             notice = it
@@ -1031,7 +1064,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             val assistant = blankReply(chat.id, position + 1)
             dao.insert(listOf(user, assistant))
             dao.touch(chat.id, now)
-            PendingReply(chat, history + user, assistant, settings, compaction = compaction)
+            if (tools.isNotEmpty() && !settings.model.supportsMcp()) throw ChatFailure("Choose a Chat Completions model for MCP tools.")
+            PendingReply(chat, history + user, assistant, settings, compaction = compaction, mcpServers = tools)
         }
     }
 
@@ -1396,6 +1430,59 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     internal fun generationForComposer(chat: Conversation?, assistant: AssistantProfile?): GenerationPreferences =
         effectiveGeneration(chat, assistant, privateChat)
+
+    internal suspend fun testMcpServer(server: McpServer): Int =
+        mcp.connection(server).use { it.tools().size }
+
+    internal fun saveMcpServer(id: String, server: McpServer?, onResult: (String?) -> Unit) {
+        val current = mcpServers ?: return onResult("Android couldn’t unlock your MCP settings.")
+        if (mcpSaving) return
+        val index = current.indexOfFirst { it.id == id }
+        val updated = current.toMutableList()
+        try {
+            when {
+                server == null && index >= 0 -> updated.removeAt(index)
+                server != null && index >= 0 -> updated[index] = server.validated()
+                server != null -> {
+                    require(updated.size < MAX_MCP_SERVERS) { "You can add up to $MAX_MCP_SERVERS MCP servers." }
+                    updated.add(server.validated())
+                }
+                else -> return onResult(null)
+            }
+        } catch (invalid: IllegalArgumentException) {
+            return onResult(invalid.message)
+        }
+        mcpSaving = true
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { vault.saveMcpServers(updated) }
+                mcpServers = updated
+                onResult(null)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                onResult("Couldn’t save the MCP settings.")
+            } finally {
+                mcpSaving = false
+            }
+        }
+    }
+
+    private suspend fun approveMcpCall(request: McpApproval): Boolean {
+        val decision = CompletableDeferred<Boolean>()
+        mcpDecision = decision
+        mcpApproval = request
+        return try {
+            decision.await()
+        } finally {
+            mcpApproval = null
+            mcpDecision = null
+        }
+    }
+
+    internal fun answerMcpApproval(request: McpApproval, approved: Boolean) {
+        if (mcpApproval === request) mcpDecision?.complete(approved)
+    }
 
     internal fun saveTavilyKey(input: String?, onSaved: () -> Unit, onError: (String) -> Unit) {
         val key = input?.trim()
@@ -1918,7 +2005,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             progress.startedAt = SystemClock.elapsedRealtime()
             var searchHits: List<WebSearchHit>? = null
             val chartHint = model.replyChartHint
-            flow<ChatStreamEvent> {
+            val events = flow<ChatStreamEvent> {
                 val turns = upload.turns
                 val modelTurns = if (mode == WebSearchMode.TAVILY) {
                     val hits = searchHits ?: run {
@@ -1931,8 +2018,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     turns.withSearchHits(hits)
                 } else turns
                 val formattedTurns = chartHint?.let { modelTurns.withReplyChartHint(it) } ?: modelTurns
-                emitAll(api.streamEvents(model, connection.key, formattedTurns, options))
-            }.retryPrompt(retryLimit, upload::reduceRejectedPhotos) { retry ->
+                emitAll(if (reply.mcpServers.isEmpty()) api.streamEvents(model, connection.key, formattedTurns, options)
+                else mcp.reply(reply.mcpServers, api, model, connection.key, formattedTurns, options, ::approveMcpCall))
+            }
+            val replyEvents = if (reply.mcpServers.isNotEmpty()) events else events.retryPrompt(retryLimit, upload::reduceRejectedPhotos) { retry ->
                 val now = SystemClock.elapsedRealtime()
                 val partial = progress.content.toString()
                 val details = metadata(now)
@@ -1941,7 +2030,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                     dao.update(reply.message.copy(text = partial, replyMetadata = details.encode()))
                 }
                 progress = progress.nextAttempt()
-            }.collect { event ->
+            }
+            replyEvents.collect { event ->
                 val now = SystemClock.elapsedRealtime()
                 if (session == null && event is ChatStreamEvent.TextDelta && progress.content.isEmpty()) {
                     ReplyNotificationProgress.update(getApplication<Application>())
@@ -1974,13 +2064,15 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             // A failed replacement must not erase the more complete partial answer.
             val lastUsage = progress.usage
             if (status != MessageStatus.COMPLETE) progress = progress.longerPartial()
+            if (reply.mcpServers.isNotEmpty() && status == MessageStatus.STOPPED) progress.stopMcpTools()
             val details = metadata(SystemClock.elapsedRealtime()).copy(usage = lastUsage)
             val metadata = details.encode()
             withContext(NonCancellable) {
                 val text = progress.content.toString()
                 val completed = reply.message.copy(text = text, status = status, error = error, replyMetadata = metadata)
                 val reason = error
-                val restored = status == MessageStatus.FAILED && text.isEmpty() && reason != null &&
+                val canRestoreDraft = reply.mcpServers.isEmpty() || !progress.hasSentMcpCall
+                val restored = status == MessageStatus.FAILED && text.isEmpty() && reason != null && canRestoreDraft &&
                     onFailedBeforeReply != null && runCatching {
                         onFailedBeforeReply(reply, reason, requestFailure)
                     }.getOrDefault(false)
@@ -2167,7 +2259,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     private data class ReplySettings(val model: ChatModel, val generation: GenerationPreferences)
     private data class PendingReply(
         val chat: Conversation, val history: List<Message>, val message: Message, val settings: ReplySettings,
-        val replacedPrompt: Message? = null, val compaction: ChatCompaction? = null
+        val replacedPrompt: Message? = null, val compaction: ChatCompaction? = null,
+        val mcpServers: List<McpServer> = emptyList()
     )
     private data class IncomingShare(val input: SharedInput, val privateChatId: String?)
 
@@ -2193,6 +2286,20 @@ internal class ReplyProgress(private val interrupted: ReplyProgress? = null) {
     var usage: ReplyUsage? = null
         private set
     private val tools = linkedMapOf<String, ReplyTool>()
+    val hasSentMcpCall: Boolean get() = tools.values.any {
+        it.id.startsWith("mcp-") && it.status in setOf("running", "completed", "failed", "no result")
+    }
+
+    fun stopMcpTools() {
+        tools.replaceAll { id, tool ->
+            if (!id.startsWith("mcp-")) tool
+            else when (tool.status) {
+                "awaiting approval" -> tool.copy(status = "cancelled")
+                "running" -> tool.copy(status = "outcome unknown")
+                else -> tool
+            }
+        }
+    }
     private val sources = linkedMapOf<Pair<String, Int?>, ReplySource>()
     private var firstTextMillis: Long? = null
 

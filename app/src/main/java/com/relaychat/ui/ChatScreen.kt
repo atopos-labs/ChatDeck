@@ -187,6 +187,9 @@ internal fun ChatScreen(
     webSearchMode: WebSearchMode?,
     onConfigureSearch: (() -> Unit)?,
     onWebSearchChange: (Boolean) -> Unit,
+    mcpEnabled: Boolean,
+    onMcpChange: ((Boolean) -> Unit)?,
+    onConfigureMcp: (() -> Unit)?,
     sendError: String?,
     onDismissSendError: () -> Unit,
     showFirstReplyGuide: Boolean = false,
@@ -374,6 +377,9 @@ internal fun ChatScreen(
             webSearchMode = webSearchMode,
             onConfigureSearch = onConfigureSearch,
             onWebSearchChange = onWebSearchChange,
+            mcpEnabled = mcpEnabled,
+            onMcpChange = onMcpChange,
+            onConfigureMcp = onConfigureMcp,
             onDraft = onDraft,
             savedPrompts = savedPrompts,
             onInsertPrompt = onInsertPrompt,
@@ -695,6 +701,9 @@ private fun Composer(
     webSearchMode: WebSearchMode?,
     onConfigureSearch: (() -> Unit)?,
     onWebSearchChange: (Boolean) -> Unit,
+    mcpEnabled: Boolean,
+    onMcpChange: ((Boolean) -> Unit)?,
+    onConfigureMcp: (() -> Unit)?,
     onDraft: (String) -> Unit,
     savedPrompts: List<SavedPrompt>,
     onInsertPrompt: (String) -> Unit,
@@ -806,6 +815,13 @@ private fun Composer(
                         Glyph(GlyphShape.CLOSE, LocalContentColor.current, 14.dp)
                     }
                 }
+                if (mcpEnabled && onMcpChange != null) {
+                    TextButton(onClick = { onMcpChange(false) }, enabled = ready && canAttach,
+                        modifier = Modifier.padding(start = 6.dp)) {
+                        ActionLabel(GlyphShape.PLUG, "MCP tools for next message")
+                        Glyph(GlyphShape.CLOSE, LocalContentColor.current, 14.dp)
+                    }
+                }
                 if (separateInputRow) messageField(Modifier.fillMaxWidth())
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     key(privateSession?.id) {
@@ -820,6 +836,15 @@ private fun Composer(
                                 }
                             } else if (model != null && onConfigureSearch != null) {
                                 ActionMenuItem(GlyphShape.SEARCH, "Set up web search") { close(); onConfigureSearch() }
+                            }
+                            if (onMcpChange != null) {
+                                val label = if (mcpEnabled) "Turn off MCP tools" else "Use MCP tools"
+                                ActionMenuItem(GlyphShape.PLUG, label, enabled = ready) {
+                                    close()
+                                    onMcpChange(!mcpEnabled)
+                                }
+                            } else if (onConfigureMcp != null) {
+                                ActionMenuItem(GlyphShape.PLUG, "MCP server settings") { close(); onConfigureMcp() }
                             }
                         }
                     }

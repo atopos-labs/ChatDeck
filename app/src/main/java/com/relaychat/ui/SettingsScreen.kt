@@ -170,6 +170,7 @@ fun SettingsScreen(
     onProviders: () -> Unit,
     onModels: () -> Unit,
     onWebSearch: () -> Unit,
+    onMcpServers: () -> Unit,
     onSavedPrompts: () -> Unit,
     onAppearance: () -> Unit,
     onAssistants: () -> Unit,
@@ -218,6 +219,7 @@ fun SettingsScreen(
                     SettingsRow(GlyphShape.KEY, "Providers", onProviders, "$providerCount connected")
                     SettingsRow(GlyphShape.LAYERS, "Models", onModels)
                     SettingsRow(GlyphShape.SEARCH, "Web search", onWebSearch)
+                    SettingsRow(GlyphShape.PLUG, "MCP servers", onMcpServers)
                 }
             }
             item("chat") {

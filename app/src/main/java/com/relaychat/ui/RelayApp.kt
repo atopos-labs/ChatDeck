@@ -79,11 +79,12 @@ import com.relaychat.data.ChatInputHistory
 import com.relaychat.data.chatInputHistory
 import com.relaychat.data.validBranchCompaction
 import com.relaychat.network.searchMode
+import com.relaychat.network.supportsMcp
 import kotlinx.coroutines.launch
 
 private enum class Screen {
     CHAT, SETTINGS, API_KEYS, PROVIDER_MODELS, MODEL_PICKER, MODELS, BACKUP, APPEARANCE, ASSISTANTS, SPEECH, REQUEST_ACTIVITY,
-    ACTIVE_TASKS, SAVED_PROMPTS, BOOKMARKS, WEB_SEARCH, SCHEDULED_PROMPTS, IMAGES, ABOUT, LIBRARY
+    ACTIVE_TASKS, SAVED_PROMPTS, BOOKMARKS, WEB_SEARCH, MCP_SERVERS, SCHEDULED_PROMPTS, IMAGES, ABOUT, LIBRARY
 }
 
 @Composable
@@ -169,6 +170,10 @@ internal fun RelayApp(
     var assistantsFrom by rememberSaveable { mutableStateOf(Screen.CHAT) }
     var promptsFrom by rememberSaveable { mutableStateOf(Screen.CHAT) }
     var webSearchFrom by rememberSaveable { mutableStateOf(Screen.CHAT) }
+    var mcpFrom by rememberSaveable { mutableStateOf(Screen.SETTINGS) }
+    var mcpForNextSend by remember(activeChatId, model?.provider?.name, model?.id) { mutableStateOf(false) }
+    val mcpAvailable = privateSession == null && model?.supportsMcp() == true &&
+        viewModel.mcpServers.orEmpty().any { it.enabled }
     val pageState = rememberSaveableStateHolder()
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val drawerVisible = drawer.isOpen || drawer.targetValue == DrawerValue.Open
@@ -265,6 +270,10 @@ internal fun RelayApp(
         webSearchFrom = screen
         screen = Screen.WEB_SEARCH
     }
+    val openMcp = {
+        mcpFrom = screen
+        screen = Screen.MCP_SERVERS
+    }
     val closePage = {
         if (screen == Screen.MODEL_PICKER) {
             branchMessageId = null
@@ -281,6 +290,7 @@ internal fun RelayApp(
                 Screen.BACKUP
             } else Screen.CHAT
             Screen.WEB_SEARCH -> webSearchFrom
+            Screen.MCP_SERVERS -> mcpFrom
             Screen.SCHEDULED_PROMPTS -> {
                 schedulePrefill = null
                 if (scheduleTarget == null) Screen.CHAT else {
@@ -480,7 +490,10 @@ internal fun RelayApp(
                     onAttach = viewModel::attach,
                     onAttachDraftText = { original, proposed -> viewModel.attachDraftText(selectedId, privateSession?.id, original, proposed) },
                     onRemoveAttachment = { viewModel.removeDraftAttachment(it, privateSession?.id) },
-                    onSend = viewModel::send,
+                    onSend = {
+                        viewModel.send(mcpForNextSend && mcpAvailable)
+                        if (viewModel.busy) mcpForNextSend = false
+                    },
                     onStop = viewModel::stop,
                     onRetry = viewModel::retry,
                     onSwitchAlternative = viewModel::switchAlternative,
@@ -515,6 +528,9 @@ internal fun RelayApp(
                     webSearchMode = model?.searchMode(viewModel.tavilyConfigured, privateChat = privateSession != null),
                     onConfigureSearch = openWebSearch.takeIf { privateSession == null },
                     onWebSearchChange = viewModel::updateWebSearch,
+                    mcpEnabled = mcpAvailable && mcpForNextSend,
+                    onMcpChange = if (mcpAvailable) ({ mcpForNextSend = it }) else null,
+                    onConfigureMcp = openMcp.takeIf { privateSession == null },
                     sendError = sendIssue?.reason,
                     showFirstReplyGuide = !viewModel.hasCompletedFirstReply,
                     firstReplyFailure = sendIssue?.failure,
@@ -532,6 +548,7 @@ internal fun RelayApp(
                     onProviders = openKeys,
                     onModels = { screen = Screen.MODELS },
                     onWebSearch = openWebSearch,
+                    onMcpServers = openMcp,
                     onSavedPrompts = openSavedPrompts,
                     onAppearance = { screen = Screen.APPEARANCE },
                     onAssistants = openAssistants,
@@ -635,6 +652,7 @@ internal fun RelayApp(
                 )
             }
             Screen.WEB_SEARCH -> WebSearchSettings(viewModel, closePage)
+            Screen.MCP_SERVERS -> McpSettingsScreen(viewModel, closePage)
             Screen.BOOKMARKS -> pageState.SaveableStateProvider(Screen.BOOKMARKS.name) {
                 BookmarksScreen(
                     observeBookmarks = viewModel::bookmarks,
@@ -704,6 +722,9 @@ internal fun RelayApp(
         ProviderCredentialDialog(viewModel, provider) { chatCredentialProviderId = null }
     }
     AskSelectedTextDialog(viewModel, savedPrompts)
+    viewModel.mcpApproval?.let { request ->
+        McpApprovalDialog(request) { allowed -> viewModel.answerMcpApproval(request, allowed) }
+    }
     if (confirmShortcutExit || confirmPrivateExit != null) {
         val dismiss = {
             if (confirmShortcutExit) onShortcutHandled()

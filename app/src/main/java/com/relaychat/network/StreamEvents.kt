@@ -62,6 +62,7 @@ internal fun readEvents(source: BufferedSource, consume: (ServerEvent) -> Boolea
 internal class StreamEvents(
     private val provider: ProviderProfile,
     private val readTrailingUsage: Boolean = true,
+    private val mcpRound: McpModelRound? = null,
     private val nanoTime: () -> Long = System::nanoTime
 ) {
     var finished: Boolean = false
@@ -102,6 +103,7 @@ internal class StreamEvents(
         terminalError?.let { throw it }
         if (tokenLimit) throw ChatFailure("The model reached its output limit. The partial reply was saved.", requestFailure = RequestFailure.OUTPUT_LIMIT)
         if (!finished) throw ChatFailure("The reply ended early. You can retry.", retryDelayMs = SHORT_RETRY_DELAY_MS, requestFailure = RequestFailure.INCOMPLETE)
+        if (mcpRound?.checkToolCalls() == true) return
         if (!emittedText) throw ChatFailure("The model returned no text. Try a different prompt or model.", requestFailure = RequestFailure.NO_REPLY)
     }
 
@@ -117,6 +119,7 @@ internal class StreamEvents(
         if (finished) return
         val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: return
         val reason = choice.opt("finish_reason") as? String
+        mcpRound?.consume(choice.optJSONObject("delta"), reason)
         when (reason) {
             null, "" -> Unit
             "stop" -> finish(mayHaveTrailingUsage = true)
@@ -129,7 +132,9 @@ internal class StreamEvents(
                 finish(mayHaveTrailingUsage = true)
             }
             "tool_calls", "function_call" -> {
-                terminalError = ChatFailure("The model requested a tool. Try a different model or prompt.", requestFailure = RequestFailure.TOOL_REQUIRED)
+                if (mcpRound == null || reason == "function_call") {
+                    terminalError = ChatFailure("The model requested a tool. Try a different model or prompt.", requestFailure = RequestFailure.TOOL_REQUIRED)
+                }
                 finish(mayHaveTrailingUsage = true)
             }
             else -> {
@@ -140,7 +145,7 @@ internal class StreamEvents(
 
         val delta = choice.optJSONObject("delta") ?: return
         reasoning(delta.string("reasoning_content") ?: delta.string("reasoning"))
-        for ((index, call) in delta.optJSONArray("tool_calls").objects().withIndex()) {
+        if (mcpRound == null) for ((index, call) in delta.optJSONArray("tool_calls").objects().withIndex()) {
             val function = call.optJSONObject("function") ?: continue
             val key = "tool:${call.count("index") ?: index.toLong()}"
             tool(key, function.string("name"), input = function.string("arguments"), appendInput = true)
