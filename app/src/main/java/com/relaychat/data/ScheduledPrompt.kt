@@ -59,6 +59,9 @@ data class ScheduledPrompt(
         return Instant.ofEpochMilli(due).atZone(timeZone).toLocalDate().atTime(anchor.toLocalTime())
     }
 
+    internal fun oneTimeRunReplacedBySuccess(now: Long): Long? =
+        nextAt?.takeIf { enabled && cadence == PromptCadence.ONCE && it > now }
+
     internal fun nextAfterRun(manual: Boolean, succeeded: Boolean, started: Long, finished: Long): Long? {
         val ranOccurrence = when {
             !manual -> true

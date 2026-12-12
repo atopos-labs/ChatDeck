@@ -37,7 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -60,6 +60,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.relaychat.ChatViewModel
 import com.relaychat.ImageStudio
@@ -149,7 +150,7 @@ internal fun ImagesScreen(
             if (image == null) {
                 actionNotice = "The saved image is unavailable."
             } else {
-                studio.saveCopy(image, Uri.parse(destination))
+                studio.saveCopy(image, destination.toUri())
                 actionNotice = "Image saved."
             }
         } catch (cancelled: CancellationException) {
@@ -199,7 +200,7 @@ internal fun ImagesScreen(
     Column(Modifier.fillMaxSize().imePadding()) {
         if (!inLibrary) {
             PageHeader("Images", back)
-            TabRow(selectedTabIndex = if (inHistory) 1 else 0) {
+            PrimaryTabRow(selectedTabIndex = if (inHistory) 1 else 0) {
                 Tab(selected = !inHistory, onClick = { leaveSelection(); inHistory = false }) {
                     Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) { ActionLabel(GlyphShape.IMAGE, "Create") }
                 }
@@ -231,7 +232,9 @@ internal fun ImagesScreen(
                     }
                 }
             }
-            if (deleting) LoadingStatus("Deleting images")
+            if (deleting) {
+                LoadingStatus("Deleting images")
+            }
             if (loadedHistory == null) {
                 LoadingStatus("Loading images")
             } else if (history.isEmpty()) {
@@ -318,7 +321,7 @@ internal fun ImagesScreen(
                     Text("Reference images", style = MaterialTheme.typography.titleSmall)
                     references.forEachIndexed { index, uri ->
                         key(uri) {
-                            ReferenceImageRow(studio, Uri.parse(uri), index + 1, !studio.running) {
+                            ReferenceImageRow(studio, uri.toUri(), index + 1, !studio.running) {
                                 references = ArrayList(references.filterNot { it == uri })
                             }
                         }

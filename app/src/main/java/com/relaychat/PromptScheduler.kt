@@ -212,7 +212,7 @@ class ScheduledPromptWorker(context: Context, parameters: WorkerParameters) : Co
                         is ChatStreamEvent.TextDelta -> if (answer.length + event.text.length <= MAX_REPLY_CHARS) {
                             answer.append(event.text)
                         } else throw ChatFailure("The reply exceeded the scheduled prompt size limit.")
-                        is ChatStreamEvent.Usage -> usage = usage?.updatedWith(event.usage) ?: event.usage
+                        is ChatStreamEvent.Usage -> usage = event.usage
                         else -> Unit
                     }
                 }
@@ -239,7 +239,9 @@ class ScheduledPromptWorker(context: Context, parameters: WorkerParameters) : Co
                             conversationId = finished?.lastChatId.takeIf { outcome == RequestStatus.SUCCESS }
                         ).withTokenUsage(usage, protocol)
                         val spend = UsageSpendStore.get(applicationContext)
-                        if (spend.preferences.value.dailyBudget != null) runCatching { spend.refreshPrices() }
+                        if (activity.reportedCostUsd == null && spend.preferences.value.dailyBudget != null) {
+                            runCatching { spend.refreshPrices(includeAnonRouter = activity.provider == Provider.ANONROUTER.name) }
+                        }
                         RequestActivityStore.get(applicationContext).record(activity, notificationContext = applicationContext)
                     }
                 }

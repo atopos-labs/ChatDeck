@@ -90,6 +90,7 @@ import com.relaychat.data.hasRetryableReply
 import com.relaychat.data.modelKey
 import com.relaychat.data.recentMessages
 import com.relaychat.data.replyChartHint
+import com.relaychat.data.withProjectReferences
 import com.relaychat.data.requestMessages
 import com.relaychat.data.searchBookmarks
 import com.relaychat.data.searchMessages
@@ -151,6 +152,31 @@ private val newDraftSettingsPreference = stringPreferencesKey("new_draft_setting
 private val firstReplyCompletedPreference = booleanPreferencesKey("first_reply_completed")
 private const val draftPreferencePrefix = "chat_draft:"
 private const val attachmentPreferencePrefix = "attachment_draft:"
+internal val activeDraftProject = stringPreferencesKey("active_draft_project")
+private const val projectSettingsPrefix = "project_draft_settings:"
+internal fun draftSlot(chatId: String?, projectId: String?) = chatId ?: projectId?.let { "project/$it" } ?: "new"
+private fun settingsKey(projectId: String?) =
+    projectId?.let { stringPreferencesKey(projectSettingsPrefix + it) } ?: newDraftSettingsPreference
+
+internal fun MutablePreferences.migrateProjectDraft(previousProject: String?) {
+    if (this[activeDraftProject] != null) return
+    val legacy = this[newDraftSettingsPreference]?.let { runCatching { JSONObject(it) }.getOrNull() }
+    val project = if (legacy?.has("project") == true) legacy.optString("project") else previousProject.orEmpty()
+    if (project.isNotEmpty()) {
+        for (prefix in listOf(draftPreferencePrefix, attachmentPreferencePrefix)) {
+            val legacyKey = stringPreferencesKey(prefix + "new")
+            this[legacyKey]?.let {
+                this[stringPreferencesKey(prefix + draftSlot(null, project))] = it
+                remove(legacyKey)
+            }
+        }
+        this[newDraftSettingsPreference]?.let {
+            this[settingsKey(project)] = it
+            remove(newDraftSettingsPreference)
+        }
+    }
+    this[activeDraftProject] = project
+}
 
 internal fun MutablePreferences.moveTextToDraftAttachment(
     textName: String, filesName: String, original: String, files: List<ChatAttachment>, attachment: ChatAttachment
@@ -264,7 +290,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         private set
     var generatingTitleFor by mutableStateOf<String?>(null)
         private set
-    var sharedInputRevision by mutableStateOf(0)
+    var sharedInputRevision by mutableIntStateOf(0)
         private set
     internal var selectedTextInput by mutableStateOf<SelectedTextRequest?>(null)
         private set
@@ -335,13 +361,14 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         private set
     internal var savingProviderSettings by mutableStateOf(false)
         private set
-    internal var providerCatalogRevision by mutableStateOf(0)
+    internal var providerCatalogRevision by mutableIntStateOf(0)
         private set
 
     private var replyJob: Job? = null
     private var referenceContextLimits by mutableStateOf(emptyMap<String, Int>())
     private val fullContextSends = mutableStateListOf<String>()
     private val drafts = mutableMapOf<String, String>()
+    private val draftSettings = mutableMapOf<String, String>()
     private val attachmentDrafts = mutableMapOf<String, List<ChatAttachment>>()
     private val sharedInputs = Channel<IncomingShare>(capacity = 4)
     private val _completedReplies = MutableSharedFlow<CompletedReply>(extraBufferCapacity = 1)
@@ -351,7 +378,11 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     init {
         viewModelScope.launch {
             val spend = withContext(Dispatchers.IO) { UsageSpendStore.get(application) }
-            launch { spend.refreshPrices() }
+            launch {
+                snapshotFlow { ready }.first { it }
+                spend.refreshPrices(includeAnonRouter = Provider.ANONROUTER in configured ||
+                    requestActivity.entries.value.any { it.provider == Provider.ANONROUTER.name })
+            }
             spend.preferences.map { it.contextLimits }.flowOn(Dispatchers.Default).collect { referenceContextLimits = it }
         }
         openStorage()
@@ -360,7 +391,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 snapshotFlow { ready && !busy && !importingAttachment }.first { it }
                 val session = privateChat
                 if (session?.id != privateId) continue
-                if (session == null) select(null)
+                if (session == null) newChat()
                 sharedInputRevision++
                 input.text?.let { text ->
                     val prior = session?.draft ?: draft
@@ -401,7 +432,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 if (!providerSettings.load()) notice = "Android couldn’t unlock some provider settings."
                 var draftsReadable = true
                 val saved = try {
-                    preferences.data.first()
+                    preferences.edit { it.migrateProjectDraft(draftProjectId) }
                 } catch (_: IOException) {
                     draftsReadable = false
                     emptyPreferences()
@@ -415,6 +446,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 for ((key, value) in saved.asMap()) {
                     if (value !is String) continue
                     when {
+                        key == newDraftSettingsPreference || key.name.startsWith(projectSettingsPrefix) ->
+                            draftSettings[key.name] = value
                         key.name.startsWith(draftPreferencePrefix) -> drafts[key.name] = value
                         key.name.startsWith(attachmentPreferencePrefix) -> {
                             val attachments = try {
@@ -427,18 +460,9 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                         }
                     }
                 }
-                saved[newDraftSettingsPreference]?.let { encoded ->
-                    runCatching {
-                        val settings = JSONObject(encoded)
-                        val model = settings.optJSONArray("model")?.let { ids ->
-                            List(3) { ids.getString(it) }
-                        }
-                        val overrides = GenerationPreferences.decode(settings.optString("overrides").takeIf(String::isNotEmpty))
-                        draftAssistantId = settings.optString("assistant").takeIf(String::isNotEmpty)
-                        draftModelReference = model
-                        draftOverrides = overrides
-                    }.onFailure { notice = "Could not restore the new chat’s draft settings." }
-                }
+                restoreDraftSettings(saved[activeDraftProject]?.takeIf { id ->
+                    folderState.value.folders.any { it.id == id && it.project != null }
+                })
                 val protected = if (draftsReadable) draftAttachmentIds() else null
                 withContext(Dispatchers.IO) {
                     try {
@@ -491,10 +515,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         if (session?.id != request.privateChatId) return "The private chat changed. Select the text again to continue."
         if (!ready || busy || importingAttachment) return "Wait for the current task to finish."
         if (request.reviewText.isBlank()) return "Enter text to add to the draft."
-        val previous = session?.draft ?: drafts[draftName(null)].orEmpty()
+        val previous = session?.draft ?: drafts[draftPreferencePrefix + "new"].orEmpty()
         val combined = if (previous.isBlank()) request.reviewText else "$previous\n\n${request.reviewText}"
         if (combined.length > MAX_PROMPT_CHARS) return "The existing draft and selected text exceed $MAX_PROMPT_CHARS characters."
-        if (session == null) select(null)
+        if (session == null) newChat()
         updateDraft(combined, request.privateChatId)
         dismissSelectedText(request)
         sharedInputRevision++
@@ -599,10 +623,12 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         }
     }
 
-    private fun draftName(chatId: String?) = draftPreferencePrefix + (chatId ?: "new")
+    private fun draftName(chatId: String?) = draftPreferencePrefix + draftSlot(chatId, draftProjectId)
 
-    internal fun attach(uris: List<Uri>, chatId: String?, privateId: String?) {
+    internal fun attach(uris: List<Uri>, slot: String?, privateId: String?) {
         val session = privateChat
+        val chatId = selectedId.value
+        if (session == null && slot != draftSlot(chatId, draftProjectId)) return
         if (uris.isEmpty() || !ready || busy || importingAttachment || privateId != session?.id) return
         (session?.scope ?: viewModelScope).launch { importAttachments(chatId, uris.distinct(), session) }
     }
@@ -764,7 +790,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         }
     }
 
-    private fun attachmentDraftName(chatId: String?) = attachmentPreferencePrefix + (chatId ?: "new")
+    private fun attachmentDraftName(chatId: String?) = attachmentPreferencePrefix + draftSlot(chatId, draftProjectId)
 
     fun openChat(id: String) {
         endPrivateChat()
@@ -777,6 +803,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     ) = dao.searchMessages(term, limit, sort, assistant, conversationIds, archived)
 
     fun newChat() {
+        if (importingAttachment || busy) return
         endPrivateChat()
         if (draftProjectId != null) setDraftProject(null)
         select(null)
@@ -790,13 +817,63 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     }
 
     private fun setDraftProject(id: String?) {
+        if (draftProjectId == id) return
+        restoreDraftSettings(id)
+        persistNewDraftSettings()
+    }
+
+    private fun restoreDraftSettings(id: String?) {
         draftProjectId = id
         savedState["draftProject"] = id
-        setDraftAssistant(null)
+        draftAssistantId = null
+        draftModelReference = null
+        draftOverrides = GenerationPreferences()
+        val encoded = draftSettings[settingsKey(id).name] ?: return
+        runCatching {
+            val settings = JSONObject(encoded)
+            val model = settings.optJSONArray("model")?.let { ids -> List(3) { ids.getString(it) } }
+            draftOverrides = GenerationPreferences.decode(settings.optString("overrides").takeIf(String::isNotEmpty))
+            draftAssistantId = settings.optString("assistant").takeIf(String::isNotEmpty)
+            draftModelReference = model
+        }.onFailure { notice = "Could not restore the new chat’s draft settings." }
     }
 
     internal fun modelForProject(model: ProjectModel): ChatModel? =
         storedModel(model.providerId, model.modelId, model.label)
+
+    internal fun deleteFolder(id: String) {
+        if (!ready || busy || importingAttachment) {
+            notice = "Wait for the current task to finish before deleting."
+            return
+        }
+        folders.update { state ->
+            state.copy(folders = state.folders.filterNot { it.id == id },
+                assignments = state.assignments.filterValues { it != id })
+        }
+        val slot = draftSlot(null, id)
+        val text = draftPreferencePrefix + slot
+        val files = attachmentPreferencePrefix + slot
+        drafts.remove(text)
+        draftSettings.remove(settingsKey(id).name)
+        val removed = attachmentDrafts.remove(files).orEmpty().mapTo(mutableSetOf(), ChatAttachment::id)
+        if (draftProjectId == id) {
+            restoreDraftSettings(null)
+            if (selectedId.value == null) select(null)
+        }
+        viewModelScope.launch {
+            try {
+                preferences.edit {
+                    it.remove(stringPreferencesKey(text))
+                    it.remove(stringPreferencesKey(files))
+                    it.remove(settingsKey(id))
+                    if (it[activeDraftProject] == id) it[activeDraftProject] = ""
+                }
+                removeUnusedAttachments(removed)
+            } catch (_: IOException) {
+                notice = "Could not remove the project draft from storage."
+            }
+        }
+    }
 
     internal fun saveProject(folder: ChatFolder) {
         require(folder.project != null)
@@ -857,7 +934,6 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     override fun onCleared() {
         endPrivateChat()
-        super.onCleared()
     }
 
     fun clearNotice() {
@@ -981,17 +1057,23 @@ class ChatViewModel(application: Application, private val savedState: SavedState
     }
 
     private fun persistNewDraftSettings() {
+        val project = draftProjectId
+        val key = settingsKey(project)
         val encoded = JSONObject()
             .put("assistant", draftAssistantId)
             .put("overrides", draftOverrides.encode())
             .put("model", draftModelReference?.let { JSONArray(it) })
             .toString()
+        draftSettings[key.name] = encoded
         savedState["draftAssistant"] = draftAssistantId
         savedState["draftOverrides"] = draftOverrides.encode()
         savedState["draftAssistantModel"] = draftModelReference?.let { ArrayList(it) }
         viewModelScope.launch {
             try {
-                preferences.edit { it[newDraftSettingsPreference] = encoded }
+                preferences.edit {
+                    it[key] = encoded
+                    it[activeDraftProject] = project.orEmpty()
+                }
             } catch (_: IOException) {
                 notice = "Could not save the new chat’s draft settings."
             }
@@ -1111,6 +1193,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
                 saveAttachmentDraft(chatId, emptyList())
                 if (chatId == null && sameDraft) {
                     draftOverrides = GenerationPreferences()
+                    setDraftAssistant(null)
                     setDraftProject(null)
                 }
             }
@@ -1315,10 +1398,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
         startReply(onPrepared = { recentModels.record(model) }) { dao ->
             val source = dao.conversation(chatId) ?: error("Missing chat")
             val sourceMessages = dao.messages(chatId).branchMessages(messageId)
-            check(sourceMessages.isNotEmpty())
+            if (sourceMessages.isEmpty()) throw ChatFailure("The original prompt is no longer available.")
             val id = uuid()
-            val messages = sourceMessages.mapIndexed { position, message ->
-                message.copy(id = uuid(), conversationId = id, position = position, variantOrdinal = 0, bookmarkedAt = null)
+            val messages = sourceMessages.map { message ->
+                message.copy(id = uuid(), conversationId = id, variantOrdinal = 0, bookmarkedAt = null)
             }
             val chat = newConversation(id, titleFrom(messages.last().text.ifEmpty { "Attachment chat" }), model, System.currentTimeMillis())
                 .copy(assistantId = source.assistantId, assistantOverrides = source.assistantOverrides,
@@ -1327,7 +1410,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             val compaction = sourceMessages.compactionForBranch(dao.compaction(chatId), messages)
             messages.chatInputRequirements(compaction, settings.generation.systemPrompt)
                 .failureFor(settings.model)?.let { throw ChatFailure(it) }
-            val assistant = blankReply(id, messages.size)
+            val assistant = blankReply(id, messages.last().position + 1)
             dao.insert(chat)
             dao.insert(messages + assistant)
             if (compaction != null) dao.saveCompaction(compaction)
@@ -1381,7 +1464,8 @@ class ChatViewModel(application: Application, private val savedState: SavedState
             prompt, attachments, snapshot.history.chatInputHistory(snapshot.active),
             settings.generation.systemPrompt, hasSummary = snapshot.active != null
         ).failureFor(model)?.let { throw ChatFailure(it) }
-        val instructions = listOfNotNull(settings.generation.systemPrompt, model.replyChartHint).joinToString("\n\n")
+        val context = settings.generation.withProjectReferences(settings.project)
+        val instructions = listOfNotNull(context.systemPrompt, model.replyChartHint).joinToString("\n\n")
         val estimate = snapshot.history.chatContextHistory(snapshot.active).estimate(prompt, attachments, instructions)
         val reservedOutput = settings.generation.maxOutputTokens ?: model.settings.maxOutputTokens ?: 0
         // Unknown media tokens cannot be used as a trigger. Compact when text alone meets the threshold.
@@ -1513,9 +1597,7 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     internal fun generationForComposer(chat: Conversation?, assistant: AssistantProfile?): GenerationPreferences {
         val project = if (privateChat == null) projectFolder(chat?.id)?.project else null
-        val generation = effectiveGeneration(chat, assistant, privateChat, project)
-        val reference = project?.referenceTurn()?.text ?: return generation
-        return generation.copy(systemPrompt = listOfNotNull(generation.systemPrompt, reference).joinToString("\n\n"))
+        return effectiveGeneration(chat, assistant, privateChat, project).withProjectReferences(project)
     }
 
     internal suspend fun testMcpServer(server: McpServer): Int =
@@ -2409,7 +2491,8 @@ internal class ReplyProgress(private val interrupted: ReplyProgress? = null) {
                 content.append(event.text)
             }
             is ChatStreamEvent.ReasoningDelta -> reasoning.append(event.text)
-            is ChatStreamEvent.Usage -> usage = usage?.updatedWith(event.usage) ?: event.usage
+            // Both retryPrompt and MCP emit cumulative snapshots, including the cost across attempts.
+            is ChatStreamEvent.Usage -> usage = event.usage
             is ChatStreamEvent.Tool -> tools[event.tool.id] = event.tool
             is ChatStreamEvent.Source -> {
                 val source = event.source

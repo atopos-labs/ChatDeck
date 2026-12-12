@@ -103,6 +103,7 @@ fun ChatDrawer(
     onSetPinned: (String, Boolean) -> Unit,
     onSetArchived: (Set<String>, Boolean) -> Unit,
     onDelete: (String) -> Unit,
+    onDeleteFolder: (String) -> Unit,
     onDeleteMany: (Set<String>) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -259,7 +260,8 @@ fun ChatDrawer(
                             ActionMenuItem(GlyphShape.PLUS, "Create folder", onClick = { folderMenu = false; folderEdit = "" })
                             folderState.folders.firstOrNull { it.id == folderFilter }?.let { folder ->
                                 ActionMenuItem(GlyphShape.EDIT, "Rename folder", onClick = { folderMenu = false; folderEdit = folder.id })
-                                ActionMenuItem(GlyphShape.DELETE, "Delete folder", onClick = { folderMenu = false; deleteFolder = folder.id })
+                                ActionMenuItem(GlyphShape.DELETE, if (folder.project == null) "Delete folder" else "Delete project",
+                                    onClick = { folderMenu = false; deleteFolder = folder.id })
                             }
                         }
                     }
@@ -470,18 +472,15 @@ fun ChatDrawer(
             }) { Text("Save") } }, dismissButton = { TextButton(onClick = { folderEdit = null }) { Text("Cancel") } })
     }
     folderState.folders.firstOrNull { it.id == deleteFolder }?.let { folder ->
-        AlertDialog(onDismissRequest = { deleteFolder = null }, title = { Text("Delete folder?") },
-            text = { Text("Chats in ${folder.name} will remain in All chats.") },
-            confirmButton = { TextButton(onClick = {
-                saveFolders { current ->
-                    current.copy(
-                        folders = current.folders.filterNot { it.id == folder.id },
-                        assignments = current.assignments.filterValues { it != folder.id }
-                    )
-                }
+        val project = folder.project
+        AlertDialog(onDismissRequest = { deleteFolder = null }, title = { Text(if (project == null) "Delete folder?" else "Delete project?") },
+            text = { Text(if (project == null) "Chats in ${folder.name} will remain in All chats."
+                else "Deleting ${folder.name} removes its instructions, default model setting, shared files (${project.files.size}) and any unsent new chat draft. Existing chats are kept and will no longer use this project’s context.") },
+            confirmButton = { TextButton(enabled = !busy, onClick = {
+                onDeleteFolder(folder.id)
                 if (folderFilter == folder.id) folderFilter = null
                 deleteFolder = null
-            }) { Text("Delete", color = colors.error) } }, dismissButton = { TextButton(onClick = { deleteFolder = null }) { Text("Cancel") } })
+            }) { Text(if (project == null) "Delete" else "Delete project", color = colors.error) } }, dismissButton = { TextButton(onClick = { deleteFolder = null }) { Text("Cancel") } })
     }
     moveChat?.let { chatId ->
         AlertDialog(onDismissRequest = { moveChat = null }, title = { Text("Move chat") }, text = {

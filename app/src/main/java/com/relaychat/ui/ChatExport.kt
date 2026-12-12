@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.core.graphics.createBitmap
 import com.relaychat.data.Message
 import com.relaychat.data.decodeAttachments
 import com.relaychat.data.decodeReplyMetadata
@@ -216,7 +217,7 @@ private fun renderExport(request: ExportRequest): ByteArray {
     val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(25, 25, 30); textSize = 28f }
     val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, IMAGE_WIDTH - 96).setAlignment(Layout.Alignment.ALIGN_NORMAL).setIncludePad(true).build()
     require(layout.height <= IMAGE_HEIGHT_LIMIT - 96) { "This chat is too long for one image. Select fewer messages or export Markdown." }
-    val bitmap = Bitmap.createBitmap(IMAGE_WIDTH, layout.height + 96, Bitmap.Config.ARGB_8888)
+    val bitmap = createBitmap(IMAGE_WIDTH, layout.height + 96, Bitmap.Config.ARGB_8888)
     try {
         val canvas = Canvas(bitmap); canvas.drawColor(Color.WHITE); canvas.translate(48f, 48f); layout.draw(canvas)
         return java.io.ByteArrayOutputStream().use { out -> check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) { "Could not create the image." }; out.toByteArray() }

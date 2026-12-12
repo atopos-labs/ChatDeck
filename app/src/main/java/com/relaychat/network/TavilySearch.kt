@@ -69,7 +69,7 @@ internal class TavilySearch(
                                 else -> ChatFailure("Tavily search failed. Retry or turn off search.",
                                     reply.code, httpRetryDelay(reply.code, reply.header("Retry-After")))
                             }
-                            val source = reply.body?.source() ?: throw ChatFailure("Tavily sent an empty response.")
+                            val source = reply.body.source()
                             if (source.request(256L * 1024 + 1)) throw ChatFailure("Tavily’s response was too large to read.")
                             parseSearchHits(JSONObject(source.readUtf8()))
                         }

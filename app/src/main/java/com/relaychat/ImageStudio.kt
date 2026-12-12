@@ -5,7 +5,6 @@ import android.content.ClipData
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.media.ExifInterface
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.OpenableColumns
@@ -13,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
+import androidx.exifinterface.media.ExifInterface
 import androidx.room.withTransaction
 import com.relaychat.data.ChatDatabase
 import com.relaychat.data.ChatModel

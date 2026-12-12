@@ -18,6 +18,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -118,11 +119,12 @@ class ChatSpeechController(private val context: Context) {
     }
 
     internal suspend fun save(next: SpeechPreferences) = withContext(NonCancellable) {
-        val committed = withContext(Dispatchers.IO) {
-            preferences.edit().putBoolean("auto_read", next.autoRead).putFloat("rate", next.rate)
-                .putString("voice", next.voice).commit()
+        withContext(Dispatchers.IO) {
+            val editor = preferences.edit()
+            editor.putBoolean("auto_read", next.autoRead).putFloat("rate", next.rate)
+                .putString("voice", next.voice)
+            if (!editor.commit()) throw IOException("Could not save speech settings.")
         }
-        if (!committed) throw IOException("Could not save speech settings.")
         settings = next
     }
     fun clearError() { error = null }
@@ -295,7 +297,7 @@ internal fun SpeechSettings(controller: ChatSpeechController, onBack: () -> Unit
             Checkbox(checked = autoRead, onCheckedChange = null, enabled = !saving)
             Text("Automatically read new replies")
         }
-        val rateLabel = String.format(Locale.getDefault(), "%.1f×", rate)
+        val rateLabel = String.format(LocalConfiguration.current.locales[0], "%.1f×", rate)
         Text("Playback speed · $rateLabel", style = MaterialTheme.typography.bodyMedium)
         Slider(
             value = rate,

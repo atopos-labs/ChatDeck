@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ColorSpace
 import android.os.Build
+import androidx.core.graphics.scale
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -70,7 +71,7 @@ internal fun File.jpegForUpload(maxBytes: Int): ByteArray {
         while (true) {
             val side = max(bitmap.width, bitmap.height)
             if (side > target) {
-                val scaled = Bitmap.createScaledBitmap(bitmap, (bitmap.width * target / side).coerceAtLeast(1),
+                val scaled = bitmap.scale((bitmap.width * target / side).coerceAtLeast(1),
                     (bitmap.height * target / side).coerceAtLeast(1), true)
                 if (bitmap !== scaled) bitmap.recycle()
                 bitmap = scaled

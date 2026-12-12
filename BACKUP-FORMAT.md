@@ -181,7 +181,9 @@ Schedules and their filled-in prompt copies stay on the device.
 - `STREAMING` messages are stored as `STOPPED` so a restored reply cannot spin forever.
 - Chat folders are merged after the database commit, including empty folders. Existing folder names
   and assignments for chats on the device take precedence. An incoming assignment applies only
-  when its chat is also present in the backup.
+  when its chat is also present in the backup. When the same folder ID has different project
+  settings or documents (including a plain folder versus a project), restore keeps both versions.
+  New assignments use a separate restored copy. Repeating the restore reuses an unchanged copy.
 
 ## Limits
 

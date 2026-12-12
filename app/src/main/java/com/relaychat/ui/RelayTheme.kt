@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -151,9 +152,16 @@ internal fun relayColorScheme(context: Context, dark: Boolean, wallpaperColors: 
     val base = if (wallpaperColors && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
     } else if (dark) nearBlack else light
-    return if (dark && trueBlack) {
-        base.copy(background = Color.Black, surface = Color.Black, surfaceContainerLowest = Color.Black)
-    } else base
+    return if (dark && trueBlack) base.onBlackBackground() else base
+}
+
+internal fun ColorScheme.onBlackBackground(): ColorScheme {
+    // Keep at least 4.5:1 contrast on black even when a system palette supplies dark text.
+    fun readable(color: Color) = color.takeIf { it.luminance() >= 0.175f } ?: nearBlack.onBackground
+    return copy(
+        background = Color.Black, surface = Color.Black, surfaceContainerLowest = Color.Black,
+        onBackground = readable(onBackground), onSurface = readable(onSurface)
+    )
 }
 
 @Composable

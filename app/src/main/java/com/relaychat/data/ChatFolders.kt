@@ -2,6 +2,7 @@
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.core.content.edit
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.callbackFlow
 import org.json.JSONArray
@@ -13,10 +14,23 @@ data class ChatFolder(val id: String, val name: String, val project: ChatProject
 }
 data class ChatFolderState(val folders: List<ChatFolder> = emptyList(), val assignments: Map<String, String> = emptyMap())
 
+data class ProjectSummary(val projects: Int, val withInstructions: Int, val documents: Int, val textBytes: Long)
+
+internal fun ChatFolderState.projectSummary(): ProjectSummary {
+    val projects = folders.mapNotNull(ChatFolder::project)
+    return ProjectSummary(
+        projects.size, projects.count { it.instructions.isNotBlank() }, projects.sumOf { it.files.size },
+        projects.sumOf { project ->
+            project.instructions.toByteArray().size.toLong() + project.files.sumOf { it.text.toByteArray().size.toLong() }
+        }
+    )
+}
+
 data class ChatFolderMergeResult(
     val state: ChatFolderState,
     val foldersAdded: Int,
-    val assignmentsAdded: Int
+    val assignmentsAdded: Int,
+    val projectConflicts: Int
 )
 
 internal fun ChatFolderState.retainAssignmentsFor(chatIds: Set<String>): ChatFolderState =
@@ -24,28 +38,44 @@ internal fun ChatFolderState.retainAssignmentsFor(chatIds: Set<String>): ChatFol
 
 /**
  * Adds folders and assignments from a backup without changing anything already on this device.
- * A folder ID that already exists keeps the device name, and an existing assignment wins.
+ * Existing assignments win. Conflicting project contexts get a separate destination.
  */
 internal fun mergeFolderState(existing: ChatFolderState, incoming: ChatFolderState): ChatFolderMergeResult {
-    val existingFolderIds = existing.folders.mapTo(HashSet()) { it.id }
+    val byId = existing.folders.associateBy { it.id }.toMutableMap()
+    val reserved = incoming.folders.mapTo(HashSet()) { it.id }
+    val destinations = mutableMapOf<String, String>()
     val folders = existing.folders.toMutableList()
-    var foldersAdded = 0
+    var conflicts = 0
     incoming.folders.forEach { folder ->
-        if (existingFolderIds.add(folder.id)) {
-            folders += folder
-            foldersAdded++
+        val local = byId[folder.id]
+        var target = folder
+        if (local != null && local.project != folder.project) {
+            conflicts++
+            // Reuse the same copy on repeated restores, unless it has since been edited.
+            val seed = "ChatDeck/restore/${folder.id}/${folder.project?.toJson()}"
+            var attempt = 0
+            var id: String
+            do {
+                id = UUID.nameUUIDFromBytes("$seed/${attempt++}".toByteArray()).toString()
+            } while (id in reserved || (id in byId && byId[id]?.project != folder.project))
+            target = folder.copy(id = id, name = folder.name.take(89).trimEnd() + " (restored)")
+        }
+        destinations[folder.id] = target.id
+        if (target.id !in byId) {
+            folders += target
+            byId[target.id] = target
         }
     }
-    val validFolderIds = folders.mapTo(HashSet()) { it.id }
     val assignments = existing.assignments.toMutableMap()
     var assignmentsAdded = 0
     incoming.assignments.forEach { (chatId, folderId) ->
-        if (chatId !in assignments && folderId in validFolderIds) {
-            assignments[chatId] = folderId
+        val destination = destinations[folderId] ?: return@forEach
+        if (chatId !in assignments) {
+            assignments[chatId] = destination
             assignmentsAdded++
         }
     }
-    return ChatFolderMergeResult(ChatFolderState(folders, assignments), foldersAdded, assignmentsAdded)
+    return ChatFolderMergeResult(ChatFolderState(folders, assignments), folders.size - existing.folders.size, assignmentsAdded, conflicts)
 }
 
 /** Folder metadata is separate from chat records and can be exported alongside a backup. */
@@ -60,7 +90,7 @@ class ChatFolders(context: Context) {
     fun update(transform: (ChatFolderState) -> ChatFolderState): ChatFolderState = synchronized(writeLock) {
         val existing = load()
         val next = transform(existing)
-        if (next != existing) preferences.edit().putString("state", encode(next)).apply()
+        if (next != existing) preferences.edit { putString("state", encode(next)) }
         next
     }
 

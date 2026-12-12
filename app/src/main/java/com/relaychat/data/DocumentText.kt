@@ -77,7 +77,16 @@ object DocumentText {
     }
 
     private fun pdf(file: File): String {
-        PDDocument.load(file).use { document ->
+        // PDFBox attempts certificate decryption before it exposes isEncrypted. The optional
+        // CMS handler is not bundled, so handle its absence just like other encrypted PDFs.
+        val loaded = try {
+            PDDocument.load(file)
+        } catch (missing: NoClassDefFoundError) {
+            val name = missing.message.orEmpty().replace('.', '/')
+            if ("org/bouncycastle/cms/" !in name && "org/bouncycastle/cert/" !in name) throw missing
+            throw DocumentTextException("This PDF is certificate-protected. Choose an unencrypted copy.", missing)
+        }
+        loaded.use { document ->
             if (document.isEncrypted) throw DocumentTextException("This PDF is password-protected. Remove its password and try again.")
             if (document.numberOfPages > MAX_PARTS) {
                 throw DocumentTextException("This PDF has more than $MAX_PARTS pages. Split it into smaller files and try again.")

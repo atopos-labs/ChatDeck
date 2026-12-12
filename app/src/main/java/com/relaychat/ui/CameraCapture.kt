@@ -1,5 +1,6 @@
 package com.relaychat.ui
 
+import androidx.compose.runtime.mutableIntStateOf
 import android.content.ActivityNotFoundException
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -52,7 +53,7 @@ internal fun CameraCapture(
     val scope = rememberCoroutineScope()
     var pendingPath by rememberSaveable { mutableStateOf<String?>(null) }
     var cropPath by rememberSaveable { mutableStateOf<String?>(null) }
-    var ratio by rememberSaveable { mutableStateOf(0) }
+    var ratio by rememberSaveable { mutableIntStateOf(0) }
     var saving by remember { mutableStateOf(false) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
         val path = pendingPath

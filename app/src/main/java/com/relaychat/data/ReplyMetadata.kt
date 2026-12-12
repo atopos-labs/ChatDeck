@@ -4,6 +4,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import java.math.BigDecimal
 
 data class ReplyUsage(
     val inputTokens: Long? = null,
@@ -12,7 +13,8 @@ data class ReplyUsage(
     val reasoningTokens: Long? = null,
     val cachedTokens: Long? = null,
     val cacheWriteTokens: Long? = null,
-    val cacheWriteOneHourTokens: Long? = null
+    val cacheWriteOneHourTokens: Long? = null,
+    val reportedCostUsd: BigDecimal? = null
 ) {
     internal fun updatedWith(new: ReplyUsage) = ReplyUsage(
         new.inputTokens ?: inputTokens,
@@ -21,12 +23,14 @@ data class ReplyUsage(
         new.reasoningTokens ?: reasoningTokens,
         new.cachedTokens ?: cachedTokens,
         new.cacheWriteTokens ?: cacheWriteTokens,
-        new.cacheWriteOneHourTokens ?: cacheWriteOneHourTokens
+        new.cacheWriteOneHourTokens ?: cacheWriteOneHourTokens,
+        new.reportedCostUsd ?: reportedCostUsd
     )
 
     internal fun toJson() = JSONObject().put("input", inputTokens).put("output", outputTokens)
         .put("total", totalTokens).put("reasoning", reasoningTokens).put("cached", cachedTokens)
         .put("cacheWrite", cacheWriteTokens).put("cacheWriteOneHour", cacheWriteOneHourTokens)
+        .put("costUsd", reportedCostUsd?.toPlainString())
 }
 
 /** Add the usage actually reported by separate attempts; an absent counter stays unknown. */
@@ -39,7 +43,9 @@ internal fun ReplyUsage.addAttempt(other: ReplyUsage): ReplyUsage {
     return ReplyUsage(sum(inputTokens, other.inputTokens), sum(outputTokens, other.outputTokens),
         sum(totalTokens, other.totalTokens), sum(reasoningTokens, other.reasoningTokens),
         sum(cachedTokens, other.cachedTokens), sum(cacheWriteTokens, other.cacheWriteTokens),
-        sum(cacheWriteOneHourTokens, other.cacheWriteOneHourTokens))
+        sum(cacheWriteOneHourTokens, other.cacheWriteOneHourTokens),
+        // A partial charge would hide the remaining attempts from the token estimate.
+        if (reportedCostUsd != null && other.reportedCostUsd != null) reportedCostUsd + other.reportedCostUsd else null)
 }
 
 data class ReplyTool(
@@ -98,7 +104,7 @@ internal fun decodeReplyMetadata(data: String?): ReplyMetadata {
         reasoning = json.string("reasoning"),
         usage = json.optJSONObject("usage")?.let {
             ReplyUsage(it.count("input"), it.count("output"), it.count("total"), it.count("reasoning"), it.count("cached"),
-                it.count("cacheWrite"), it.count("cacheWriteOneHour"))
+                it.count("cacheWrite"), it.count("cacheWriteOneHour"), it.costUsd())
         },
         tools = json.optJSONArray("tools").objects().mapNotNull { tool ->
             val id = tool.string("id") ?: return@mapNotNull null
@@ -116,6 +122,13 @@ internal fun decodeReplyMetadata(data: String?): ReplyMetadata {
 }
 
 internal fun JSONObject.string(key: String): String? = opt(key) as? String
+
+internal fun JSONObject.costUsd(key: String = "costUsd"): BigDecimal? {
+    val raw = opt(key) ?: return null
+    if (raw !is Number && raw !is String) return null
+    return raw.toString().takeIf { it.length in 1..48 }?.toBigDecimalOrNull()
+        ?.takeIf { it.signum() >= 0 && it.scale() in -9..24 && it.precision() - it.scale() <= 12 }
+}
 
 internal fun JSONObject.count(key: String): Long? = when (val value = opt(key)) {
     is Int -> value.toLong().takeIf { it >= 0 }

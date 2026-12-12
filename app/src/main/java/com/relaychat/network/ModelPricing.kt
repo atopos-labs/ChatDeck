@@ -18,20 +18,21 @@ import java.util.concurrent.TimeUnit
 
 internal enum class PricingSource(val label: String, val url: String) {
     MODELS_DEV("models.dev", "https://models.dev/api.json"),
-    OPENROUTER("OpenRouter", "https://openrouter.ai/api/v1/models")
+    OPENROUTER("OpenRouter", "https://openrouter.ai/api/v1/models"),
+    ANONROUTER("AnonRouter", "https://control.anonrouter.ai/v1/catalog/models")
 }
 
 internal data class ReferenceModelCatalog(val rates: Map<String, ModelTokenRates>, val contextLimits: Map<String, Int>)
 
 internal object ModelPricing {
     private const val MAX_BYTES = 12L * 1024 * 1024
-    private val client = OkHttpClient.Builder().callTimeout(12, TimeUnit.SECONDS).build()
+    private val client = OkHttpClient.Builder().callTimeout(25, TimeUnit.SECONDS).build()
 
     suspend fun fetch(source: PricingSource): ReferenceModelCatalog = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(source.url).header("Accept", "application/json").build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("${source.label} returned HTTP ${response.code}")
-            val body = response.body ?: throw IOException("Empty model pricing response")
+            val body = response.body
             val stream = body.source()
             if (body.contentLength() > MAX_BYTES || stream.request(MAX_BYTES + 1)) {
                 throw IOException("Model pricing response is too large")
@@ -102,8 +103,26 @@ internal fun parseModelCatalog(source: PricingSource, json: JSONObject): Referen
         PricingSource.OPENROUTER -> for (item in json.optJSONArray("data").objects()) {
             val model = item.string("id")?.let(Provider.OPENROUTER::normalizeModelId) ?: continue
             val key = usageModelKey(Provider.OPENROUTER.name, model)
-            item.optJSONObject("pricing")?.rates("prompt", "completion", scaleToMillion = 6)?.let { rates[key] = it }
+            val pricing = item.optJSONObject("pricing")
+            pricing?.rates("prompt", "completion", scaleToMillion = 6)?.let { base ->
+                rates[key] = base.copy(
+                    cacheRead = parseReferenceRate(pricing.opt("input_cache_read"), 6),
+                    cacheWrite = parseReferenceRate(pricing.opt("input_cache_write"), 6)
+                )
+            }
             item.contextLimit("context_length")?.let { limits[key] = it }
+        }
+        PricingSource.ANONROUTER -> for (item in json.optJSONArray("models").objects()) {
+            if (item.string("primaryModality") != "text") continue
+            val model = item.string("id")?.let(Provider.ANONROUTER::normalizeModelId) ?: continue
+            val key = usageModelKey(Provider.ANONROUTER.name, model)
+            item.rates("inputPriceUsdPerMillion", "outputPriceUsdPerMillion")?.let { base ->
+                rates[key] = base.copy(
+                    cacheRead = parseReferenceRate(item.opt("cacheReadPriceUsdPerMillion")),
+                    cacheWrite = parseReferenceRate(item.opt("cacheWritePriceUsdPerMillion"))
+                )
+            }
+            item.contextLimit("contextTokens")?.let { limits[key] = it }
         }
     }
     return ReferenceModelCatalog(rates, limits)

@@ -7,6 +7,8 @@ import androidx.room.withTransaction
 import com.relaychat.data.AssistantProfile
 import com.relaychat.data.AttachmentStore
 import com.relaychat.data.ChatFolderMergeResult
+import com.relaychat.data.ProjectSummary
+import com.relaychat.data.projectSummary
 import com.relaychat.data.ChatFolders
 import com.relaychat.data.ChatCompaction
 import com.relaychat.data.ChatDatabase
@@ -33,6 +35,7 @@ data class BackupExport(
     val messages: Int,
     val attachments: Int = 0,
     val folders: Int = 0,
+    val projects: ProjectSummary,
     val assistants: Int = 0,
     val replyAlternatives: Int = 0,
     val savedPrompts: Int = 0
@@ -70,6 +73,7 @@ data class RestoreResult(
     val attachmentsAdded: Int = 0,
     val attachmentsReused: Int = 0,
     val foldersAdded: Int = 0,
+    val projectConflicts: Int = 0,
     val folderAssignmentsAdded: Int = 0,
     val assistantsAdded: Int = 0,
     val assistantsSkipped: Int = 0,
@@ -91,6 +95,8 @@ internal data class RestorePreview(
     val attachments: Int,
     val newAssistants: Int,
     val newFolders: Int,
+    val projectConflicts: Int,
+    val projects: ProjectSummary,
     val newFolderAssignments: Int,
     val newSavedPrompts: Int,
     val unchangedSavedPrompts: Int,
@@ -183,6 +189,7 @@ class ChatBackupService(context: Context) {
                         messages = snapshot.messages.size,
                         attachments = attachmentFiles.size,
                         folders = snapshot.folders.folders.size,
+                        projects = snapshot.folders.projectSummary(),
                         savedPrompts = snapshot.savedPrompts.size,
                         assistants = snapshot.assistants.size,
                         replyAlternatives = snapshot.replyAlternatives.size
@@ -248,7 +255,7 @@ class ChatBackupService(context: Context) {
                     val plan = mergePlan(snapshot, conversations)
                     val chatIds = conversations.mapTo(HashSet()) { it.id }
                     val folderPlan = mergeFolderState(folders.load().retainAssignmentsFor(chatIds), incomingFolders)
-                    plan.preview(attachmentsFor(snapshot, plan).size, folderPlan)
+                    plan.preview(attachmentsFor(snapshot, plan).size, folderPlan, incomingFolders.projectSummary())
                 }
                 PreparedRestore(snapshot, contents.attachments, preview, staging)
             }
@@ -281,7 +288,7 @@ class ChatBackupService(context: Context) {
                         localFolders.assignments[chat.id]?.let { staleAssignments[chat.id] = it }
                     }
                     val attachmentsToImport = attachmentsFor(snapshot, plan)
-                    val current = plan.preview(attachmentsToImport.size, folderPlan)
+                    val current = plan.preview(attachmentsToImport.size, folderPlan, incomingFolders.projectSummary())
                     if (current != approved) throw RestorePreviewChanged(current)
                     createdAttachments = BackupAttachmentFiles.import(
                         attachments = attachmentsToImport,
@@ -331,6 +338,7 @@ class ChatBackupService(context: Context) {
                     }
                     result.copy(
                         foldersAdded = mergedFolders.foldersAdded,
+                        projectConflicts = mergedFolders.projectConflicts,
                         folderAssignmentsAdded = mergedFolders.assignmentsAdded
                     )
                 }
@@ -369,7 +377,8 @@ class ChatBackupService(context: Context) {
         return plan.attachmentsForRestore(snapshot) { attachmentStore.file(it).exists() }
     }
 
-    private fun BackupMergePlan.preview(attachments: Int, folders: ChatFolderMergeResult) = RestorePreview(
+    private fun BackupMergePlan.preview(attachments: Int, folders: ChatFolderMergeResult, projects: ProjectSummary) = RestorePreview(
+        projects = projects,
         newChats = conversations.size,
         unchangedChats = conversationsUnchanged,
         conflictingChats = conversationsConflicted,
@@ -377,6 +386,7 @@ class ChatBackupService(context: Context) {
         attachments = attachments,
         newAssistants = assistants.size,
         newFolders = folders.foldersAdded,
+        projectConflicts = folders.projectConflicts,
         newFolderAssignments = folders.assignmentsAdded,
         newSavedPrompts = savedPrompts.size,
         unchangedSavedPrompts = savedPromptsUnchanged,

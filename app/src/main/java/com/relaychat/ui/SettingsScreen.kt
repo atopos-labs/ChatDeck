@@ -1,9 +1,15 @@
 package com.relaychat.ui
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.net.Uri
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.BorderStroke
@@ -56,7 +62,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -71,6 +77,9 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewmodel.compose.viewModel as composeViewModel
 import com.relaychat.network.MAX_PROMPT_RETRIES
 import com.relaychat.ChatViewModel
@@ -220,6 +229,7 @@ fun SettingsScreen(
                     SettingsRow(GlyphShape.LAYERS, "Models", onModels)
                     SettingsRow(GlyphShape.SEARCH, "Web search", onWebSearch)
                     SettingsRow(GlyphShape.PLUG, "MCP servers", onMcpServers)
+                    if (Build.VERSION.SDK_INT >= 37) LocalNetworkAccessRow()
                 }
             }
             item("chat") {
@@ -274,10 +284,47 @@ private fun SettingsGroup(label: String, content: @Composable ColumnScope.() -> 
     }
 }
 
+@RequiresApi(37)
+@Composable
+private fun LocalNetworkAccessRow() {
+    val context = LocalContext.current
+    val permission = Manifest.permission.ACCESS_LOCAL_NETWORK
+    fun allowed() = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+    var granted by remember { mutableStateOf(allowed()) }
+    var requested by rememberSaveable { mutableStateOf(false) }
+    var showDetails by rememberSaveable { mutableStateOf(false) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { granted = allowed() }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        granted = it
+        if (!it) showDetails = true
+    }
+    SettingsRow(GlyphShape.PLUG, "Local network access", { showDetails = true }, if (granted) "Allowed" else "Off")
+    if (showDetails) {
+        val manage = granted || requested
+        AlertDialog(
+            onDismissRequest = { showDetails = false },
+            title = { Text("Local network access") },
+            text = { Text("Allow access to use a custom provider or MCP server on your local network. Cloud services work with this permission off.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDetails = false
+                    if (manage) {
+                        context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()))
+                    } else {
+                        requested = true
+                        launcher.launch(permission)
+                    }
+                }) { Text(if (manage) "App settings" else "Allow access") }
+            },
+            dismissButton = { TextButton(onClick = { showDetails = false }) { Text("Close") } }
+        )
+    }
+}
+
 @Composable
 private fun SettingsRow(glyph: GlyphShape, label: String, onClick: () -> Unit, value: String? = null) {
     val colors = MaterialTheme.colorScheme
-    val stackValue = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 330
+    val stackValue = LocalWindowInfo.current.containerDpSize.width / LocalDensity.current.fontScale < 330.dp
     ListItem(
         headlineContent = { Text(label, style = MaterialTheme.typography.titleMedium) },
         supportingContent = if (stackValue && value != null) {
@@ -622,18 +669,20 @@ private fun KeyDialog(
                         enabled = !saving && !loading && input.isNotBlank()
                     ) { Text("Save without checking") }
                 }
-                TextButton(onClick = {
-                    try {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(provider.keyPage)))
-                    } catch (_: ActivityNotFoundException) {
-                        linkError = true
+                provider.keyPage?.takeIf(String::isNotBlank)?.let { keyPage ->
+                    TextButton(onClick = {
+                        try {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, keyPage.toUri()))
+                        } catch (_: ActivityNotFoundException) {
+                            linkError = true
+                        }
+                    }) {
+                        Text("Get an API key")
+                        Spacer(Modifier.width(5.dp))
+                        Glyph(GlyphShape.EXTERNAL, colors.primary, 14.dp)
                     }
-                }) {
-                    Text("Get an API key")
-                    Spacer(Modifier.width(5.dp))
-                    Glyph(GlyphShape.EXTERNAL, colors.primary, 14.dp)
+                    if (linkError) Text(keyPage, style = MaterialTheme.typography.bodySmall)
                 }
-                if (linkError) Text(provider.keyPage.orEmpty(), style = MaterialTheme.typography.bodySmall)
             }
         },
         confirmButton = {

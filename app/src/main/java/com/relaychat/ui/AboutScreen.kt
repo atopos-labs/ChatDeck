@@ -2,7 +2,6 @@ package com.relaychat.ui
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,6 +24,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import com.relaychat.R
 
 private const val REPOSITORY_URL = "https://github.com/atopos-labs/ChatDeck"
@@ -56,7 +56,7 @@ internal fun AboutScreen(onBack: () -> Unit) {
             )) {
                 TextButton(onClick = {
                     linkError = try {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(REPOSITORY_URL + path)))
+                        context.startActivity(Intent(Intent.ACTION_VIEW, (REPOSITORY_URL + path).toUri()))
                         false
                     } catch (_: ActivityNotFoundException) {
                         true

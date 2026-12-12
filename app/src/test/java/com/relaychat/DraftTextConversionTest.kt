@@ -9,6 +9,35 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DraftTextConversionTest {
+    @Test fun migratesLegacyProjectTextFilesAndSettingsTogetherOnlyOnce() {
+        val text = stringPreferencesKey("chat_draft:new")
+        val files = stringPreferencesKey("attachment_draft:new")
+        val settings = stringPreferencesKey("new_draft_settings")
+        val encoded = """{"project":"a","assistant":"writer","model":["provider","id","name"]}"""
+        val prefs = mutablePreferencesOf(text to "private", files to "files", settings to encoded)
+        prefs.migrateProjectDraft("b")
+        assertEquals("a", prefs[activeDraftProject])
+        assertNull(prefs[text])
+        assertNull(prefs[files])
+        assertNull(prefs[settings])
+        prefs[text] = "ordinary"
+        prefs.migrateProjectDraft("b")
+        assertEquals("ordinary", prefs[text])
+        assertEquals("private", prefs[stringPreferencesKey("chat_draft:" + draftSlot(null, "a"))])
+        assertEquals("files", prefs[stringPreferencesKey("attachment_draft:" + draftSlot(null, "a"))])
+        assertEquals(encoded, prefs[stringPreferencesKey("project_draft_settings:a")])
+        assertNull(prefs[stringPreferencesKey("chat_draft:" + draftSlot(null, "b"))])
+        assertEquals("chat", draftSlot("chat", "a"))
+    }
+
+    @Test fun ordinaryDraftRemainsOrdinaryEvenWithStaleSavedState() {
+        val text = stringPreferencesKey("chat_draft:new")
+        val prefs = mutablePreferencesOf(text to "keep", stringPreferencesKey("new_draft_settings") to """{"project":""}""")
+        prefs.migrateProjectDraft("a")
+        assertEquals("keep", prefs[text])
+        assertEquals("", prefs[activeDraftProject])
+    }
+
     private val text = stringPreferencesKey("text")
     private val files = stringPreferencesKey("files")
     private val existing = ChatAttachment("1", "First.txt", "text/plain", 8)

@@ -83,13 +83,13 @@ internal fun UsageSpendSummary(
 
     UsagePanel {
         Text("Estimated API spend", style = MaterialTheme.typography.titleMedium)
-        val total = estimate.amount?.usd() ?: when {
+        val total = estimate.displayAmount() ?: when {
             !entries.any { it.hasTextSpend } -> "No text requests"
             refresh.running -> "Looking up prices…"
             else -> "Unavailable"
         }
         Text(total, style = MaterialTheme.typography.headlineSmall)
-        Text("USD estimates use base token rates for retained chat replies, titles, and scheduled prompts.",
+        Text("Uses provider-reported charges when available. Other text requests use estimated token costs.",
             style = MaterialTheme.typography.bodySmall)
         if (!refresh.running && refresh.failed.isNotEmpty()) {
             val names = refresh.failed.joinToString { it.label }
@@ -104,7 +104,7 @@ internal fun UsageSpendSummary(
         preferences.dailyBudget?.let { budget ->
             val amount = today.amount
             val reached = amount != null && amount >= budget
-            val progress = amount?.let { "${it.usd()} of ${budget.usd()}" } ?: "Estimate unavailable · ${budget.usd()} budget"
+            val progress = today.displayAmount()?.let { "$it of ${budget.usd()}" } ?: "Estimate unavailable · ${budget.usd()} budget"
             Text("Today across all text requests · $progress", style = MaterialTheme.typography.bodyMedium,
                 color = if (reached) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
             if (reached) Text("Daily budget reached", color = MaterialTheme.colorScheme.error)
@@ -175,11 +175,15 @@ internal fun LazyListScope.spendBreakdown(
         UsagePanel {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(row.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                Text(row.estimate.amount?.usd() ?: "Unavailable", style = MaterialTheme.typography.labelMedium)
+                Text(row.estimate.displayAmount() ?: "Unavailable", style = MaterialTheme.typography.labelMedium)
             }
             SpendCoverage(row.estimate)
         }
     }
+}
+
+internal fun SpendEstimate.displayAmount(): String? = amount?.let {
+    if (partial) "Partial · ${it.usd()}" else it.usd()
 }
 
 @Composable
@@ -272,7 +276,7 @@ private fun ModelRatesEditor(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(label)
-                Text("USD per million tokens. Enter 0 for a free rate.")
+                Text("USD per million tokens for estimates. Provider-reported charges take priority. Enter 0 for a free rate.")
                 SpendField("Input tokens", input, { input = it })
                 SpendField("Output tokens", output, { output = it })
                 if (manual != null) TextButton(onClick = { onSave(null) }) {

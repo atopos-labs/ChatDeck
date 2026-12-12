@@ -18,6 +18,71 @@ class UsageSpendTest {
     private val price = ModelTokenRates(BigDecimal("2.50"), BigDecimal("10.00"))
 
     @Test
+    fun officialAnonRouterPricesWinRegardlessOfDownloadOrderAndIgnoreUnpricedMedia() {
+        val catalog = parseModelCatalog(PricingSource.ANONROUTER, JSONObject("""{"models":[
+            {"id":"~lab/chat-latest","primaryModality":"text","contextTokens":64000,
+             "inputPriceUsdPerMillion":0.23,"outputPriceUsdPerMillion":1.06,"cacheReadPriceUsdPerMillion":0.06},
+            {"id":"lab/free:free","primaryModality":"text","inputPriceUsdPerMillion":0,"outputPriceUsdPerMillion":0},
+            {"id":"lab/unavailable","primaryModality":"text","inputPriceUsdPerMillion":null,"outputPriceUsdPerMillion":null},
+            {"id":"lab/image","primaryModality":"image","inputPriceUsdPerMillion":1,"outputPriceUsdPerMillion":1}
+        ]}"""))
+        val entry = request.copy(provider = "ANONROUTER", model = "~lab/chat-latest")
+        val prefs = UsageSpendPreferences(catalogs = mapOf(
+            PricingSource.ANONROUTER to CatalogPrices(catalog.rates, 1, catalog.contextLimits),
+            PricingSource.MODELS_DEV to CatalogPrices(mapOf(entry.modelKey to price), 2)))
+        assertEquals(2, catalog.rates.size)
+        assertEquals(PricingSource.ANONROUTER, prefs.sourceFor(entry.modelKey))
+        assertEquals(64_000, prefs.contextLimits[entry.modelKey])
+        assertEquals(BigDecimal("0.00076"), estimateSpend(listOf(entry), prefs.rates).amount?.stripTrailingZeros())
+        assertEquals(BigDecimal.ZERO, estimateSpend(listOf(entry.copy(model = "lab/free:free")), prefs.rates).amount?.stripTrailingZeros())
+        assertEquals(price.copy(cacheRead = BigDecimal("0.06")),
+            prefs.copy(overrides = mapOf(entry.modelKey to price)).rates[entry.modelKey])
+    }
+
+    @Test
+    fun anonRouterVariantUsesItsOwnPriceAndMissingVariantsStayUnpriced() {
+        val catalog = parseModelCatalog(PricingSource.ANONROUTER, JSONObject("""{"models":[
+            {"id":"deepseek/deepseek-v4.1-flash","primaryModality":"text",
+             "inputPriceUsdPerMillion":0.72,"outputPriceUsdPerMillion":1.75},
+            {"id":"deepseek/deepseek-v4.1-flash-1017-uncensored","primaryModality":"text",
+             "inputPriceUsdPerMillion":0.38,"outputPriceUsdPerMillion":1.52}
+        ]}"""))
+        val entry = request.copy(provider = "ANONROUTER", model = "deepseek/deepseek-v4.1-flash-1017-uncensored")
+        val exact = estimateSpend(listOf(entry), catalog.rates)
+        assertEquals(BigDecimal("0.00114"), exact.amount?.stripTrailingZeros())
+        val missing = entry.copy(model = "deepseek/deepseek-v4.1-flash-unknown")
+        assertEquals(SpendEstimate(null, 1, 0), estimateSpend(listOf(missing), catalog.rates))
+    }
+
+    @Test
+    fun reportedChargesAreIndependentOfRatesAndMissingUsageIsNeverSilentlyFree() {
+        val charge = request.copy(reportedCostUsd = BigDecimal("0.003"), inputTokens = null, outputTokens = null)
+        val rates = mapOf(request.modelKey to price)
+        assertEquals(SpendEstimate(BigDecimal("0.003"), 0, 0), estimateSpend(listOf(charge), emptyMap()))
+        assertEquals(BigDecimal("0.0105"), estimateSpend(listOf(charge, request), rates).amount?.stripTrailingZeros())
+        val empty = request.copy(inputTokens = 0, outputTokens = 0)
+        assertEquals(SpendEstimate(null, 0, 1), estimateSpend(listOf(empty), rates))
+        assertTrue(estimateSpend(listOf(charge.copy(reportedCostUsd = BigDecimal.ZERO), empty), rates).partial)
+        val first = ReplyUsage(5, 3, reportedCostUsd = BigDecimal("0.002"))
+        assertEquals(BigDecimal("0.004"), first.addAttempt(first).reportedCostUsd)
+        assertNull(first.addAttempt(ReplyUsage(3, 2)).reportedCostUsd)
+        assertEquals(first, first.updatedWith(first))
+    }
+
+    @Test
+    fun cachedInputCountsSurviveAllProtocolsAndUseDiscountedPrices() {
+        val pricing = parseModelCatalog(PricingSource.OPENROUTER, JSONObject("""{"data":[
+            {"id":"test","pricing":{"prompt":"0.000002","completion":"0.00001",
+                "input_cache_read":"0.0000002","input_cache_write":"0.0000025"}}
+        ]}""")).rates.getValue("OPENROUTER / test")
+        for (protocol in ChatProtocol.entries) {
+            val entry = request.withTokenUsage(ReplyUsage(1000, 500, cachedTokens = 800, cacheWriteTokens = 100), protocol)
+            assertEquals(BigDecimal("0.00561"), estimateSpend(listOf(entry), mapOf(entry.modelKey to pricing))
+                .amount?.stripTrailingZeros())
+        }
+    }
+
+    @Test
     fun appliesDifferentInputAndOutputPricesToReportedUsageIncludingCancelledRequests() {
         val entries = listOf(request, request.copy(source = RequestSource.SCHEDULED_PROMPT, status = RequestStatus.CANCELLED))
 

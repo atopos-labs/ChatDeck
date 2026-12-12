@@ -195,7 +195,7 @@ internal class ProviderConfiguration(
         } else null
         return CustomProviderRecord(
             validated, effectiveKey, headers, body,
-            if (sameScope) old?.models.orEmpty() else emptyMap()
+            if (sameScope) old.models else emptyMap()
         )
     }
 

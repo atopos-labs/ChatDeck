@@ -1,5 +1,6 @@
 package com.relaychat.ui
 
+import androidx.compose.runtime.mutableIntStateOf
 import android.Manifest
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
@@ -97,7 +98,7 @@ internal fun ScheduledPromptsScreen(
     val loadedSchedules by scheduler.prompts.collectAsStateWithLifecycle(initialValue = null)
     val schedules = loadedSchedules.orEmpty()
     val listState = rememberLazyListState()
-    var handledJump by rememberSaveable { mutableStateOf(0) }
+    var handledJump by rememberSaveable { mutableIntStateOf(0) }
     val targetIndex = schedules.indexOfFirst { it.id == targetScheduleId }
     LaunchedEffect(scheduleJump, targetIndex) {
         if (scheduleJump != handledJump && targetIndex >= 0) {
@@ -123,6 +124,7 @@ internal fun ScheduledPromptsScreen(
     var picker by rememberSaveable { mutableStateOf(false) }
     var promptsOpen by rememberSaveable { mutableStateOf(false) }
     var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirmEarlyRun by remember { mutableStateOf<ScheduledPrompt?>(null) }
     var confirmDiscard by rememberSaveable { mutableStateOf(false) }
     var originalModelRef by rememberSaveable { mutableStateOf<List<String>?>(null) }
     var originalDateTime by rememberSaveable { mutableStateOf(dateTime) }
@@ -357,7 +359,10 @@ internal fun ScheduledPromptsScreen(
                             task.lastChatId?.takeIf { it in chatIds }?.let { id ->
                                 TextButton(onClick = { onOpenChat(id) }) { ActionLabel(GlyphShape.CHAT, if (task.lastError != null) "View previous result" else "View result") }
                             }
-                            TextButton(enabled = !queued && !updating && fitsLimits, onClick = { change { scheduler.runNow(task.id) } }) { ActionLabel(GlyphShape.PLAY, if (task.lastError != null) "Retry now" else "Run now") }
+                            TextButton(enabled = !queued && !updating && fitsLimits, onClick = {
+                                if (task.oneTimeRunReplacedBySuccess(System.currentTimeMillis()) != null) confirmEarlyRun = task
+                                else change { scheduler.runNow(task.id) }
+                            }) { ActionLabel(GlyphShape.PLAY, if (task.lastError != null) "Retry now" else "Run now") }
                             Box {
                                 GlyphButton(GlyphShape.MORE, "Actions for ${task.title}", { actionMenuId = task.id })
                                 DropdownMenu(expanded = actionMenuId == task.id, onDismissRequest = { actionMenuId = null }) {
@@ -401,6 +406,18 @@ internal fun ScheduledPromptsScreen(
             onDismiss = { promptsOpen = false },
             useLabel = "Use in schedule"
         )
+    }
+    schedules.firstOrNull { it == confirmEarlyRun }?.let { schedule ->
+        val due = schedule.nextAt ?: return@let
+        AlertDialog(onDismissRequest = { confirmEarlyRun = null }, title = { Text("Run this prompt early?") },
+            text = { Text("If “${schedule.title}” succeeds now, it won’t run again at ${formatScheduleTime(due, schedule.zone)}.") },
+            confirmButton = {
+                TextButton(enabled = !updating, onClick = {
+                    confirmEarlyRun = null
+                    change { scheduler.runNow(schedule.id) }
+                }) { Text(if (schedule.lastError != null) "Retry now" else "Run now") }
+            },
+            dismissButton = { TextButton(onClick = { confirmEarlyRun = null }) { Text("Cancel") } })
     }
     schedules.firstOrNull { it.id == deleteId }?.let { schedule ->
         AlertDialog(onDismissRequest = { deleteId = null }, title = { Text("Delete scheduled prompt?") },

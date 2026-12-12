@@ -7,6 +7,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.core.net.toUri
 import kotlinx.coroutines.launch
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -17,6 +18,7 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.util.TypedValue
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -79,7 +81,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -115,6 +117,7 @@ import com.relaychat.data.SavedPrompt
 import com.relaychat.data.Role as MessageRole
 import com.relaychat.data.decodeAttachments
 import com.relaychat.data.hasRetryableReply
+import com.relaychat.data.branchPromptIndex
 import com.relaychat.data.inputModality
 import com.relaychat.data.supportsChatInput
 import com.relaychat.data.replyChartHint
@@ -141,6 +144,7 @@ internal fun ChatScreen(
     assistantControl: @Composable () -> Unit,
     title: String?,
     projectName: String?,
+    composerSlot: String,
     chatId: String?,
     privateSession: PrivateChatSession?,
     loadingChat: Boolean,
@@ -373,7 +377,7 @@ internal fun ChatScreen(
             inputHistory = inputHistory,
             systemPrompt = systemPrompt,
             hasSummary = compaction != null && !fullContextNextSend,
-            chatId = chatId,
+            chatId = composerSlot,
             privateSession = privateSession,
             importingAttachment = importingAttachment,
             busy = busy,
@@ -494,7 +498,7 @@ private fun ChatHeader(
 ) {
     val colors = MaterialTheme.colorScheme
     var actionsOpen by remember { mutableStateOf(false) }
-    val directFind = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale >= 480
+    val directFind = LocalWindowInfo.current.containerDpSize.width / LocalDensity.current.fontScale >= 480.dp
     Row(
         Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -750,7 +754,7 @@ private fun Composer(
     var focused by remember { mutableStateOf(false) }
     val composerBorder by animateColorAsState(if (focused) colors.outline else colors.outlineVariant,
         tween(CONTENT_MOTION_MS), label = "Composer focus")
-    val availableWidth = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale
+    val availableWidth = LocalWindowInfo.current.containerDpSize.width.value / LocalDensity.current.fontScale
     val separateInputRow = availableWidth < 290 * appearance.textSizeSp.toFloat() / DEFAULT_CHAT_TEXT_SIZE_SP
     // A rejected edit can contain private text. Keep it only while this composer displays its original draft.
     var oversizedText by remember(chatId, privateSession?.id, draft) { mutableStateOf<String?>(null) }
@@ -1056,7 +1060,8 @@ private fun ConversationThread(
                         MessageItem(
                             message, live, !busy, index == messages.lastIndex,
                             if (message.role == MessageRole.USER) canRetry else canRetryLast,
-                            onRetry, onBranch, onEdit, onDelete, speech, appearance, attachmentStore, onBookmark,
+                            onRetry, onBranch.takeIf { messages.branchPromptIndex(index) >= 0 },
+                            onEdit, onDelete, speech, appearance, attachmentStore, onBookmark,
                             onSchedulePrompt
                         )
                         val total = alternatives[message.id] ?: 0
@@ -1126,7 +1131,7 @@ private fun MessageItem(
 
     if (message.role == MessageRole.USER) {
         val files = remember(message.attachmentData) { runCatching { decodeAttachments(message.attachmentData) }.getOrDefault(emptyList()) }
-        val compact = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 295
+        val compact = LocalWindowInfo.current.containerDpSize.width / LocalDensity.current.fontScale < 295.dp
         Column(
             Modifier.fillMaxWidth().padding(start = if (compact) 18.dp else 38.dp),
             horizontalAlignment = Alignment.End
@@ -1207,9 +1212,9 @@ private fun MessageItem(
         if (message.status != MessageStatus.STREAMING) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (text.isNotEmpty()) {
+                    val label = stringResource(R.string.reply_clip_label, stringResource(R.string.app_name))
                     GlyphButton(GlyphShape.COPY, "Copy", {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        val label = context.getString(R.string.reply_clip_label, context.getString(R.string.app_name))
                         clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
                     }, iconSize = 17.dp)
                     val reading = speech.speakingMessageId == message.id
@@ -1273,9 +1278,7 @@ private fun Markdown(text: String, appearance: ChatAppearance) {
             ChatFont.IMPORTED -> runCatching { Typeface.createFromFile(appearance.fontPath) }.getOrDefault(Typeface.DEFAULT)
         }
     }
-    val mathSize = TypedValue.applyDimension(
-        TypedValue.COMPLEX_UNIT_SP, appearance.textSizeSp.toFloat(), context.resources.displayMetrics
-    )
+    val mathSize = with(LocalDensity.current) { appearance.textSizeSp.sp.toPx() }
     val markwon = remember(context, mathSize, bodyColor) {
         Markwon.builder(context)
             .usePlugin(MarkwonInlineParserPlugin.create())
@@ -1291,12 +1294,12 @@ private fun Markdown(text: String, appearance: ChatAppearance) {
 
                 override fun configureConfiguration(builder: MarkwonConfiguration.Builder) {
                     builder.linkResolver { view, link ->
-                        val uri = Uri.parse(link)
+                        val uri = link.toUri()
                         if (uri.scheme == "https" || uri.scheme == "http") {
                             try {
                                 view.context.startActivity(Intent(Intent.ACTION_VIEW, uri))
                             } catch (_: ActivityNotFoundException) {
-                                view.announceForAccessibility("No browser is available to open this link.")
+                                Toast.makeText(view.context, "No browser is available to open this link.", Toast.LENGTH_LONG).show()
                             }
                         }
                     }

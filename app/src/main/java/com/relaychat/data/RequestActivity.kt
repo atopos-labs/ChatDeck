@@ -1,12 +1,14 @@
 package com.relaychat.data
 
 import android.content.Context
+import androidx.core.content.edit
 import com.relaychat.network.ChatFailure
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+import java.math.BigDecimal
 
 /** Only non-content request metadata belongs here. Token counts are null when unreported. */
 enum class RequestSource { CHAT, TITLE, TEST, SCHEDULED_PROMPT, IMAGE, COMPACTION }
@@ -58,7 +60,8 @@ data class RequestActivity(
     val scheduleId: String? = null,
     val cacheReadTokens: Long? = null,
     val cacheWriteTokens: Long? = null,
-    val cacheWriteOneHourTokens: Long? = null
+    val cacheWriteOneHourTokens: Long? = null,
+    val reportedCostUsd: BigDecimal? = null
 )
 
 /** App-private, bounded history. Totals derived from it cover retained entries only. */
@@ -91,12 +94,13 @@ class RequestActivityStore private constructor(context: Context) {
                 put("cacheRead", entry.cacheReadTokens)
                 put("cacheWrite", entry.cacheWriteTokens)
                 put("cacheWriteOneHour", entry.cacheWriteOneHourTokens)
+                put("costUsd", entry.reportedCostUsd?.toPlainString())
                 entry.failure?.let { put("failure", it.name) }
                 put("conversationId", entry.conversationId)
                 put("scheduleId", entry.scheduleId)
             })
         }
-        prefs.edit().putString("entries", array.toString()).apply()
+        prefs.edit { putString("entries", array.toString()) }
         mutableEntries.value = next
         if (notificationContext != null && clean.hasTextSpend) {
             runCatching { UsageSpendStore.get(notificationContext).checkBudget(notificationContext, clean, next) }
@@ -115,7 +119,7 @@ class RequestActivityStore private constructor(context: Context) {
                     if (item.has("output")) item.getLong("output").takeIf { it >= 0 } else null,
                     item.optString("failure").let { value -> RequestFailure.entries.firstOrNull { it.name == value } },
                     safeReference(item.string("conversationId")), safeReference(item.string("scheduleId")),
-                    item.count("cacheRead"), item.count("cacheWrite"), item.count("cacheWriteOneHour"))
+                    item.count("cacheRead"), item.count("cacheWrite"), item.count("cacheWriteOneHour"), item.costUsd())
             } catch (_: Exception) { null }
         }
     } catch (_: Exception) { emptyList() }
@@ -151,9 +155,10 @@ internal fun RequestActivity.withTokenUsage(usage: ReplyUsage?, protocol: ChatPr
     return copy(
         inputTokens = usage.inputTokens,
         outputTokens = usage.activityOutputTokens(protocol),
-        cacheReadTokens = usage.cachedTokens.takeIf { protocol == ChatProtocol.MESSAGES },
+        cacheReadTokens = usage.cachedTokens,
         cacheWriteTokens = usage.cacheWriteTokens,
-        cacheWriteOneHourTokens = usage.cacheWriteOneHourTokens
+        cacheWriteOneHourTokens = usage.cacheWriteOneHourTokens,
+        reportedCostUsd = usage.reportedCostUsd
     )
 }
 

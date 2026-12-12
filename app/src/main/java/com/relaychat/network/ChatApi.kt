@@ -72,7 +72,7 @@ class ChatApi(
     private val endpoints: Map<Provider, HttpUrl> = Provider.entries.mapNotNull { provider ->
         provider.baseUrl?.let { provider to it.toHttpUrl() }
     }.toMap(),
-    private val anonRouterCatalogUrl: HttpUrl = "https://control.anonrouter.ai/v1/catalog/models".toHttpUrl()
+    private val anonRouterCatalogUrl: HttpUrl = PricingSource.ANONROUTER.url.toHttpUrl()
 ) {
     private val client = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
     private val catalogLock = Mutex()
@@ -357,7 +357,8 @@ class ChatApi(
                     try {
                         response.use {
                             if (!it.isSuccessful) throw chatHttpFailure(provider, it)
-                            val source = it.body?.source() ?: throw ChatFailure("The provider sent an empty response.", requestFailure = RequestFailure.INVALID_RESPONSE)
+                            val source = it.body.source()
+                            if (source.exhausted()) throw ChatFailure("The provider sent an empty response.", requestFailure = RequestFailure.INVALID_RESPONSE)
                             val events = StreamEvents(provider, readTrailingUsage, mcpRound = mcpRound)
                             val consume = consume@{ event: ServerEvent ->
                                 events.consume(event).forEach { delta ->
@@ -710,6 +711,9 @@ internal fun mergedRequestFields(providerBody: String, model: ChatModel): JSONOb
     return body
 }
 
+// Some compatible endpoints reject stream_options. Opt in only on providers that support it.
+private val streamingUsageProviders = setOf(Provider.ANONROUTER, Provider.DEEPSEEK, Provider.QWEN)
+
 private fun payload(
     model: ChatModel,
     turns: List<ChatTurn>,
@@ -761,7 +765,14 @@ private fun payload(
             .put("stream", streaming).put("max_tokens", maxOutput ?: minOf(model.settings.contextTokens ?: 4096, 4096))
         ChatProtocol.CHAT_COMPLETIONS -> body.put("model", model.id).put("messages", messages).put("stream", streaming)
             .put("max_tokens", maxOutput)
-            .apply { if (model.provider == Provider.MINIMAX) put("reasoning_split", true) }
+            .apply {
+                if (model.provider == Provider.MINIMAX) put("reasoning_split", true)
+                if (streaming && model.provider in streamingUsageProviders) {
+                    val options = optJSONObject("stream_options") ?: JSONObject()
+                    if (!options.has("include_usage")) options.put("include_usage", true)
+                    put("stream_options", options)
+                }
+            }
         ChatProtocol.GEMINI -> body.put("contents", messages).apply {
             if (maxOutput != null) {
                 val config = optJSONObject("generationConfig") ?: JSONObject()

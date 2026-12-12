@@ -224,7 +224,8 @@ fun ModelPicker(
     val spend by spendStore.preferences.collectAsStateWithLifecycle()
     val pricingRefresh by spendStore.refresh.collectAsStateWithLifecycle()
     val rates = spend.rates
-    LaunchedEffect(spendStore) { spendStore.refreshPrices() }
+    val includeAnonRouter = provider == Provider.ANONROUTER || Provider.ANONROUTER in viewModel.configured
+    LaunchedEffect(spendStore, includeAnonRouter) { spendStore.refreshPrices(includeAnonRouter = includeAnonRouter) }
     val favoritesStore = remember { ModelFavorites(context) }
     val scope = rememberCoroutineScope()
     var pendingFavorites by rememberSaveable(stateSaver = favoriteEditsSaver) { mutableStateOf(emptyMap()) }
@@ -577,10 +578,10 @@ fun ModelPicker(
         Button(
             onClick = {
                 if (needsKey) {
-                    credentialProviderId = actionProvider?.let { viewModel.providerSettings.provider(it.name)?.name }
+                    credentialProviderId = viewModel.providerSettings.provider(actionProvider.name)?.name
                     if (credentialProviderId == null) leavePicker(onSettings)
                 } else if (managing) editModel(choice)
-                else choice?.let { model -> leavePicker { onSelect?.invoke(model) } }
+                else choice?.let { model -> leavePicker { onSelect(model) } }
             },
             enabled = !savingFavorites && (needsKey || (choice != null && (managing || !catalogOnly(choice)) &&
                 incompatibility == null)),
@@ -590,7 +591,7 @@ fun ModelPicker(
             Text(
                 when {
                     needsKey && actionProvider == Provider.CHATGPT -> "Connect ChatGPT"
-                    needsKey -> if (actionProvider?.enabled == false) "Enable provider" else "Add API key"
+                    needsKey -> if (!actionProvider.enabled) "Enable provider" else "Add API key"
                     managing && choice != null && catalogOnly(choice) -> "Model details"
                     managing -> "Edit model settings"
                     branching -> "Start branch"

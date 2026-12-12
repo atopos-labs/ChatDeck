@@ -40,6 +40,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.remember
+import com.relaychat.data.ChatFolderState
+import com.relaychat.data.ProjectSummary
+import com.relaychat.data.projectSummary
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,7 +68,8 @@ private val backupMimeTypes = arrayOf(
 )
 
 @Composable
-fun BackupScreen(onBack: () -> Unit, onOpenImages: () -> Unit, viewModel: BackupViewModel = viewModel()) {
+fun BackupScreen(folders: ChatFolderState, onBack: () -> Unit, onOpenImages: () -> Unit, viewModel: BackupViewModel = viewModel()) {
+    val projects = remember(folders.folders) { folders.projectSummary() }
     val colors = MaterialTheme.colorScheme
     val createBackup = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip")
@@ -96,8 +101,9 @@ fun BackupScreen(onBack: () -> Unit, onOpenImages: () -> Unit, viewModel: Backup
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             SettingsSectionTitle("Chat backup")
-            Text("Chats, attachments, bookmarks, folders, assistants and saved prompts are included in the ZIP.",
+            Text("Chats, attachments, bookmarks, folders, projects, assistants and saved prompts are included in the ZIP.",
                 style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+            if (projects.projects > 0) Text(projects.description(), style = MaterialTheme.typography.bodyMedium)
             Text("Schedules, generated images and API keys are excluded.",
                 style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
             TextButton(onClick = { coverageOpen = !coverageOpen }) {
@@ -193,6 +199,10 @@ private fun RestoreReviewDialog(preview: RestorePreview, updated: Boolean, onCan
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (updated) Text("Data on this device changed. Review the updated counts before restoring.")
+                if (preview.projects.projects > 0) Text(preview.projects.description())
+                if (preview.projectConflicts > 0) {
+                    Text("Project conflicts (${preview.projectConflicts}). Both versions will be kept separately. Existing chat assignments stay unchanged.")
+                }
                 if (newItems.isNotEmpty()) Text(newItems.joinToString(" · "))
                 if (ancillary.isNotEmpty()) Text(ancillary.joinToString(" · "))
                 if (kept.isNotEmpty()) Text("Keep ${kept.joinToString(", ")} already on this device.")
@@ -323,6 +333,7 @@ private fun BackupExportCard(result: BackupExport, onDismiss: () -> Unit) {
         if (result.savedPrompts > 0) {
             Text("Saved ${count(result.savedPrompts, "prompt", "prompts")}.", style = MaterialTheme.typography.bodySmall)
         }
+        if (result.projects.projects > 0) Text(result.projects.description(), style = MaterialTheme.typography.bodySmall)
         if (result.folders > 0) {
             Text(
                 "${count(result.folders, "folder", "folders")} and their chat assignments were saved.",
@@ -421,6 +432,9 @@ private fun RestoreResultCard(result: RestoreResult, onDismiss: () -> Unit) {
                 color = colors.onSurfaceVariant
             )
         }
+        if (result.projectConflicts > 0) {
+            Text("Kept both versions of conflicting projects (${result.projectConflicts}). Existing chat assignments were preserved.")
+        }
         if (result.foldersAdded > 0 || result.folderAssignmentsAdded > 0) {
             Text(
                 "Added ${count(result.foldersAdded, "folder", "folders")} and " +
@@ -491,6 +505,11 @@ private fun BackupErrorCard(message: String, onDismiss: () -> Unit) {
         }
     }
 }
+
+private fun ProjectSummary.description(): String =
+    "The ZIP includes ${count(projects, "project", "projects")} ($withInstructions with instructions), " +
+        "project model settings and extracted text from ${count(documents, "shared document", "shared documents")}. " +
+        "Instructions and document text total ${"%,d".format(textBytes)} bytes (UTF-8) before compression."
 
 private fun count(value: Int, singular: String, plural: String): String =
     "${compactNumber(value)} ${if (value == 1) singular else plural}"

@@ -3,6 +3,7 @@ package com.relaychat.ui
 import android.app.Application
 import android.net.Uri
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
@@ -39,7 +40,7 @@ class BackupViewModel(application: Application) : AndroidViewModel(application) 
 
     internal var reminderFrequency by mutableStateOf(reminders.frequency)
         private set
-    internal var lastBackupAt by mutableStateOf(reminders.lastBackupAt)
+    internal var lastBackupAt by mutableLongStateOf(reminders.lastBackupAt)
         private set
 
     internal fun saveReminder(frequency: BackupFrequency): Boolean =
@@ -202,6 +203,5 @@ class BackupViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         pendingExport?.close()
         prepared?.let { runCatching { it.close() } }
-        super.onCleared()
     }
 }

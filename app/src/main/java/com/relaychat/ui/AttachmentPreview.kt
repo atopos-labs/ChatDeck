@@ -307,7 +307,7 @@ private fun PhotoViewer(attachment: ChatAttachment, store: AttachmentStore?, onD
         offset = Offset(position.x.coerceIn(-horizontalLimit, horizontalLimit), position.y.coerceIn(-verticalLimit, verticalLimit))
         zoom = scale
     }
-    val transform = rememberTransformableState { scale, pan, _ -> updateTransform(zoom * scale, pan) }
+    val transform = rememberTransformableState { _, scale, pan, _ -> updateTransform(zoom * scale, pan) }
     RelayTheme(dark = true) {
         Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {

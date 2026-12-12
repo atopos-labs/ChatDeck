@@ -9,9 +9,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel as composeViewModel
 import com.relaychat.ChatViewModel
 import com.relaychat.data.ChatFolder
 import com.relaychat.data.ChatFolderState
@@ -26,6 +29,19 @@ import com.relaychat.data.ProjectModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+// Keep extracted documents out of the activity's saved-state bundle.
+internal class ProjectEditorState : ViewModel() {
+    var draft by mutableStateOf<ProjectDraft?>(null)
+}
+
+internal class ProjectDraft(val folder: ChatFolder) {
+    private val original = requireNotNull(folder.project)
+    val name = mutableStateOf(folder.name)
+    val instructions = mutableStateOf(original.instructions)
+    val model = mutableStateOf(original.model)
+    val files = mutableStateOf(original.files)
+}
+
 @Composable
 internal fun ProjectsScreen(
     viewModel: ChatViewModel,
@@ -36,28 +52,31 @@ internal fun ProjectsScreen(
     onOpenChat: (String) -> Unit,
     onNewChat: (String) -> Unit
 ) {
-    var selectedId by remember { mutableStateOf<String?>(null) }
-    var editor by remember { mutableStateOf<ChatFolder?>(null) }
+    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    val editor = composeViewModel<ProjectEditorState>()
     var addChat by remember { mutableStateOf(false) }
     val selected = folders.folders.firstOrNull { it.id == selectedId && it.project != null }
-    BackHandler(enabled = selected != null && editor == null && !addChat) { selectedId = null }
-    val edited = editor
+    val edited = editor.draft
+    BackHandler(enabled = selected != null && edited == null && !addChat) { selectedId = null }
     if (edited != null) {
-        ProjectEditor(viewModel, edited, onProviders, onBack = { editor = null }, onSaved = {
+        ProjectEditor(viewModel, edited, onProviders, onBack = { editor.draft = null }, onSaved = {
             selectedId = it.id
-            editor = null
+            editor.draft = null
         })
         return
     }
-    val list = if (selected == null) emptyList() else conversations.filter { folders.assignments[it.id] == selected.id }
+    val activeChats = remember(conversations) { conversations.filterNot(Conversation::archived) }
+    val list = if (selected == null) emptyList() else activeChats.filter { folders.assignments[it.id] == selected.id }
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         if (selected == null) {
             PageHeader("Projects", onBack) {
-                TextButton(onClick = { editor = ChatFolders.newFolder("").copy(project = ChatProject()) }) { Text("New project") }
+                TextButton(onClick = {
+                    editor.draft = ProjectDraft(ChatFolders.newFolder("").copy(project = ChatProject()))
+                }) { Text("New project") }
             }
         } else {
             PageHeader(selected.name, { selectedId = null }) {
-                TextButton(onClick = { editor = selected }) { Text("Edit project") }
+                TextButton(onClick = { editor.draft = ProjectDraft(selected) }) { Text("Edit project") }
             }
         }
         LazyColumn(
@@ -102,7 +121,7 @@ internal fun ProjectsScreen(
         title = { Text("Move a chat to ${selected.name}") },
         text = {
             LazyColumn(Modifier.heightIn(max = 350.dp)) {
-                val otherChats = conversations.filterNot { folders.assignments[it.id] == selected.id }
+                val otherChats = activeChats.filterNot { folders.assignments[it.id] == selected.id }
                 if (otherChats.isEmpty()) item { Text("No other saved chats") }
                 items(otherChats, key = Conversation::id) { chat ->
                     ListItem(headlineContent = { Text(chat.title) }, modifier = Modifier.clickable {
@@ -118,15 +137,15 @@ internal fun ProjectsScreen(
 
 @Composable
 private fun ProjectEditor(
-    viewModel: ChatViewModel, folder: ChatFolder, onProviders: () -> Unit,
+    viewModel: ChatViewModel, draft: ProjectDraft, onProviders: () -> Unit,
     onBack: () -> Unit, onSaved: (ChatFolder) -> Unit
 ) {
-    val original = requireNotNull(folder.project)
-    var name by remember { mutableStateOf(folder.name) }
-    var instructions by remember { mutableStateOf(original.instructions) }
-    var model by remember { mutableStateOf(original.model) }
-    var files by remember { mutableStateOf(original.files) }
-    var pickingModel by remember { mutableStateOf(false) }
+    val folder = draft.folder
+    var name by draft.name
+    var instructions by draft.instructions
+    var model by draft.model
+    var files by draft.files
+    var pickingModel by rememberSaveable { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()

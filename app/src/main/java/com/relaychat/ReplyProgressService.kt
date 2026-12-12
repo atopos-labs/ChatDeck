@@ -59,7 +59,8 @@ object ReplyNotificationProgress {
         active = false
         receiving = false
         val app = context.applicationContext
-        app.stopService(Intent(app, ReplyProgressService::class.java))
+        val service = Intent(app, ReplyProgressService::class.java)
+        app.stopService(service)
         // An update may have posted before the service had a foreground notification to remove.
         app.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
     }

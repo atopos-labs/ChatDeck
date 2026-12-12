@@ -4,6 +4,41 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ChatFoldersTest {
+    @Test fun backupSummaryCountsExtractedTextInUtf8AndExcludesPlainFolders() {
+        val project = ChatProject("é", files = listOf(ProjectFile("id", "file.txt", "界🚀")))
+        val state = ChatFolderState(listOf(ChatFolder("1", "plain"), ChatFolder("2", "A", project),
+            ChatFolder("3", "B", ChatProject())))
+        assertEquals(ProjectSummary(2, 1, 1, 9L), state.projectSummary())
+        assertEquals(ProjectSummary(0, 0, 0, 0L), ChatFolderState().projectSummary())
+    }
+
+    @Test fun conflictingProjectKeepsBothContextsAndReusesRestoredCopy() {
+        val device = ChatFolder("id", "Plan", ChatProject("local"))
+        val backup = device.copy(project = ChatProject("backup"))
+        val existing = ChatFolderState(listOf(device), mapOf("old" to "id"))
+        val incoming = ChatFolderState(listOf(backup), mapOf("old" to "id", "restored" to "id"))
+        val result = mergeFolderState(existing, incoming)
+        assertEquals(1, result.projectConflicts)
+        assertEquals(1, result.foldersAdded)
+        val copy = result.state.folders.last()
+        assertEquals("Plan (restored)", copy.name)
+        assertEquals(backup.project, copy.project)
+        assertEquals(device, result.state.folders.first())
+        assertEquals(mapOf("old" to "id", "restored" to copy.id), result.state.assignments)
+        assertEquals(result.state, mergeFolderState(result.state, incoming).state)
+        val edited = result.state.copy(folders = listOf(device, copy.copy(project = ChatProject("edited"))))
+        assertEquals(3, mergeFolderState(edited, incoming).state.folders.size)
+    }
+
+    @Test fun restoringOrdinaryFolderCannotInheritLocalProjectDocuments() {
+        val local = ChatFolder("id", "Plan", ChatProject("sensitive"))
+        val incoming = ChatFolderState(listOf(local.copy(project = null)), mapOf("restored" to "id"))
+        val merged = mergeFolderState(ChatFolderState(listOf(local)), incoming)
+        val folder = merged.state.folders.single { it.id == merged.state.assignments["restored"] }
+        assertEquals(null, folder.project)
+        assertEquals(1, merged.projectConflicts)
+    }
+
     @Test
     fun mergeAddsMissingFoldersAndAssignmentsWithoutChangingExistingOnes() {
         val existing = ChatFolderState(

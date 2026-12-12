@@ -12,6 +12,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.edit
 import java.util.concurrent.TimeUnit
 
 internal const val OPEN_BACKUP_ACTION = "com.relaychat.action.OPEN_BACKUP"
@@ -35,7 +36,7 @@ internal class BackupReminders(context: Context) {
     fun save(next: BackupFrequency) = synchronized(lock) {
         if (frequency != next) {
             val due = if (next == BackupFrequency.OFF) 0L else System.currentTimeMillis() + next.interval
-            prefs.edit().putString("frequency", next.name).putLong("due", due).apply()
+            prefs.edit { putString("frequency", next.name).putLong("due", due) }
         }
         scheduleLocked()
     }
@@ -43,8 +44,10 @@ internal class BackupReminders(context: Context) {
     fun backupCompleted() = synchronized(lock) {
         val now = System.currentTimeMillis()
         val cadence = frequency
-        prefs.edit().putLong("lastBackupAt", now)
-            .putLong("due", if (cadence == BackupFrequency.OFF) 0L else now + cadence.interval).apply()
+        prefs.edit {
+            putLong("lastBackupAt", now)
+            putLong("due", if (cadence == BackupFrequency.OFF) 0L else now + cadence.interval)
+        }
         app.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
         scheduleLocked()
     }
@@ -60,7 +63,7 @@ internal class BackupReminders(context: Context) {
                 scheduleLocked(notBefore = now + RETRY_INTERVAL)
                 return@synchronized
             }
-            prefs.edit().putLong("due", now + cadence.interval).apply()
+            prefs.edit { putLong("due", now + cadence.interval) }
         }
         scheduleLocked()
     }

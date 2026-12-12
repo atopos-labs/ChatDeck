@@ -37,11 +37,21 @@ class AppearanceColorsTest {
         val dark = dynamicDarkColorScheme(context)
         val oled = relayColorScheme(context, dark = true, wallpaperColors = true, trueBlack = true)
         assertEquals(dark.primary, oled.primary)
-        assertEquals(dark.onBackground, oled.onBackground)
+        if (dark.onBackground.luminance() >= 0.175f) assertEquals(dark.onBackground, oled.onBackground)
         assertEquals(dark.surfaceContainerHigh, oled.surfaceContainerHigh)
         assertEquals(Color.Black, oled.background)
         assertEquals(Color.Black, oled.surface)
+        assertTrue((oled.onSurface.luminance() + 0.05f) / 0.05f >= 4.5f)
         assertTrue((oled.onBackground.luminance() + 0.05f) / 0.05f >= 4.5f)
+    }
+
+    @Test
+    fun trueBlackKeepsReadableForegroundsAndReplacesDarkOnes() {
+        val palette = dynamicDarkColorScheme(context)
+        val readable = Color(0xFFEEEEEE)
+        val adjusted = palette.copy(onBackground = readable, onSurface = Color.Black).onBlackBackground()
+        assertEquals(readable, adjusted.onBackground)
+        assertTrue((adjusted.onSurface.luminance() + 0.05f) / 0.05f >= 4.5f)
     }
 
     @Test

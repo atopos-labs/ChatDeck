@@ -9,6 +9,7 @@ import com.relaychat.data.ReplyUsage
 import com.relaychat.data.RequestFailure
 import com.relaychat.data.addTokenCounts
 import com.relaychat.data.count
+import com.relaychat.data.costUsd
 import com.relaychat.data.objects
 import com.relaychat.data.string
 import com.relaychat.network.ChatStreamEvent.*
@@ -109,9 +110,15 @@ internal class StreamEvents(
 
     private fun MutableList<ChatStreamEvent>.chatCompletions(json: JSONObject) {
         fun usageOf(usage: JSONObject?) = usage?.let {
+            val details = it.optJSONObject("prompt_tokens_details")
             ReplyUsage(it.count("prompt_tokens"), it.count("completion_tokens"), it.count("total_tokens"),
                 it.optJSONObject("completion_tokens_details")?.count("reasoning_tokens"),
-                it.optJSONObject("prompt_tokens_details")?.count("cached_tokens"))
+                cachedTokens = details?.count("cached_tokens") ?: it.count("prompt_cache_hit_tokens"),
+                cacheWriteTokens = details?.count("cache_write_tokens"),
+                reportedCostUsd = when (provider) {
+                    Provider.ANONROUTER, Provider.OPENROUTER -> it.costUsd("cost")
+                    else -> null
+                })
         }
         val nested = usageOf(json.optJSONObject("x_groq")?.optJSONObject("usage"))
         val standard = usageOf(json.optJSONObject("usage"))
@@ -211,7 +218,8 @@ internal class StreamEvents(
         reportUsage(response?.optJSONObject("usage")?.let {
             ReplyUsage(it.count("input_tokens"), it.count("output_tokens"), it.count("total_tokens"),
                 it.optJSONObject("output_tokens_details")?.count("reasoning_tokens"),
-                it.optJSONObject("input_tokens_details")?.count("cached_tokens"))
+                cachedTokens = it.optJSONObject("input_tokens_details")?.count("cached_tokens"),
+                cacheWriteTokens = it.optJSONObject("input_tokens_details")?.count("cache_write_tokens"))
         })
         response?.optJSONArray("output").objects().forEach { responseItem(it, final = true) }
     }

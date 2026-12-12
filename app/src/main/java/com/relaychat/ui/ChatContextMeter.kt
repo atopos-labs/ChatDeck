@@ -127,7 +127,7 @@ internal fun ChatContextMeter(
             },
             confirmButton = {
                 if (canCompact) {
-                    TextButton(onClick = { close(); onCompact?.invoke() }, enabled = enabled) { Text("Compact") }
+                    TextButton(onClick = { close(); onCompact() }, enabled = enabled) { Text("Compact") }
                 } else TextButton(onClick = close) { Text("Done") }
             },
             dismissButton = if (canCompact) ({ TextButton(onClick = close) { Text("Cancel") } }) else null

@@ -35,6 +35,7 @@ import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipAnchorPosition
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.material3.DropdownMenuItem
@@ -127,7 +128,7 @@ internal fun RelayApp(
     }
     val savedCompaction = transcript?.compaction
     val summarizedPrefix = remember(transcript?.messages, savedCompaction) {
-        savedCompaction?.let { summary -> transcript?.messages.orEmpty().takeWhile { it.position <= summary.throughPosition } }
+        savedCompaction?.let { summary -> transcript.messages.takeWhile { it.position <= summary.throughPosition } }
     }
     val compaction = remember(summarizedPrefix, savedCompaction) {
         savedCompaction?.takeIf { summarizedPrefix != null && it.matches(summarizedPrefix) }
@@ -251,7 +252,7 @@ internal fun RelayApp(
             voice.clearError()
         }
     }
-    var handledShare by rememberSaveable { mutableStateOf(0) }
+    var handledShare by rememberSaveable { mutableIntStateOf(0) }
 
     LaunchedEffect(viewModel.sharedInputRevision) {
         val revision = viewModel.sharedInputRevision
@@ -510,6 +511,7 @@ internal fun RelayApp(
                         onSetPinned = viewModel::setPinned,
                         onSetArchived = viewModel::setArchived,
                         onDelete = viewModel::delete,
+                        onDeleteFolder = viewModel::deleteFolder,
                         onDeleteMany = viewModel::deleteConversations
                     )
                 }
@@ -537,6 +539,7 @@ internal fun RelayApp(
                     },
                     title = if (privateSession == null) chat?.title else "Private chat",
                     projectName = projectName,
+                    composerSlot = com.relaychat.draftSlot(selectedId, projectId),
                     chatId = selectedId,
                     privateSession = privateSession,
                     loadingChat = !viewModel.ready || transcript == null,
@@ -732,18 +735,20 @@ internal fun RelayApp(
             }
             Screen.WEB_SEARCH -> WebSearchSettings(viewModel, closePage)
             Screen.MCP_SERVERS -> McpSettingsScreen(viewModel, closePage)
-            Screen.PROJECTS -> ProjectsScreen(
-                viewModel, folderState, conversations, onBack = closePage, onProviders = openKeys,
-                onOpenChat = { openChat(it, null) },
-                onNewChat = { id ->
-                    guardPrivateExit {
-                        chatOrigin = Screen.PROJECTS
-                        searchTargetMessageId = null
-                        viewModel.newProjectChat(id)
-                        screen = Screen.CHAT
+            Screen.PROJECTS -> pageState.SaveableStateProvider(Screen.PROJECTS.name) {
+                ProjectsScreen(
+                    viewModel, folderState, conversations, onBack = closePage, onProviders = openKeys,
+                    onOpenChat = { openChat(it, null) },
+                    onNewChat = { id ->
+                        guardPrivateExit {
+                            chatOrigin = Screen.PROJECTS
+                            searchTargetMessageId = null
+                            viewModel.newProjectChat(id)
+                            screen = Screen.CHAT
+                        }
                     }
-                }
-            )
+                )
+            }
             Screen.BOOKMARKS -> pageState.SaveableStateProvider(Screen.BOOKMARKS.name) {
                 BookmarksScreen(
                     observeBookmarks = viewModel::bookmarks,
@@ -754,7 +759,7 @@ internal fun RelayApp(
                 )
             }
             Screen.BACKUP -> pageState.SaveableStateProvider(Screen.BACKUP.name) {
-                BackupScreen(onBack = closePage, onOpenImages = {
+                BackupScreen(folders = folderState, onBack = closePage, onOpenImages = {
                     pageState.removeState(Screen.IMAGES.name)
                     imagesFromBackup = true
                     screen = Screen.IMAGES
@@ -936,7 +941,7 @@ fun GlyphButton(
     iconSize: Dp = 20.dp
 ) {
     TooltipBox(
-        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
         tooltip = { PlainTooltip { Text(label) } },
         state = rememberTooltipState(),
         enableUserInput = enabled

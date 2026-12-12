@@ -7,6 +7,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatCompactionTest {
+    @Test fun projectReferencesCanTriggerCompactionWithoutChangingRequestInstructions() {
+        val history = ChatContextHistory(21_600L, 0)
+        val project = ChatProject("Use notes", files = listOf(ProjectFile("file", "notes.txt", "z".repeat(12_000))))
+        val generation = GenerationPreferences(systemPrompt = project.instructions)
+        fun shouldCompact(input: GenerationPreferences) =
+            shouldAutoCompact(8192, history.estimate("hello", emptyList(), input.systemPrompt).textTokens, 512)
+        assertTrue(shouldCompact(generation.withProjectReferences(project)))
+        assertFalse(shouldCompact(generation))
+        assertEquals(generation, generation.withProjectReferences(null))
+        assertEquals(generation, generation.withProjectReferences(ChatProject()))
+    }
+
     private val history = (0..11).map { index ->
         val role = if (index % 2 == 0) Role.USER else Role.ASSISTANT
         Message("message-$index", "chat", index, role, "Original message $index")
@@ -75,6 +87,17 @@ class ChatCompactionTest {
         }
         val edited = changing(0) { it.copy(text = "Edited older message") }
         assertNull(edited.compactionForBranch(compaction, cloneBranch(edited)))
+    }
+
+    @Test
+    fun branchNeverBorrowsAnEarlierPromptAfterDeletion() {
+        val orphan = history.filterNot { it.position == 6 }
+        assertTrue(orphan.branchMessages(history[7].id).isEmpty())
+        val gap = orphan.filterNot { it.position == 5 }
+        assertTrue(gap.branchMessages(history[7].id).isEmpty())
+        assertTrue(gap.branchMessages("missing").isEmpty())
+        assertEquals(history[8], gap.branchMessages(history[9].id).last())
+        assertEquals(history[4], gap.branchMessages(history[4].id).last())
     }
 
     @Test

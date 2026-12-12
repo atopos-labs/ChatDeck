@@ -9,6 +9,12 @@ internal const val MAX_PROJECT_FILE_CHARS = 12_000
 internal const val MAX_PROJECT_CONTEXT_CHARS = 24_000
 internal const val MAX_PROJECT_INSTRUCTIONS = 4_000
 
+// Only for context estimates. Actual requests send documents as a separate reference turn.
+internal fun GenerationPreferences.withProjectReferences(project: ChatProject?): GenerationPreferences {
+    val reference = project?.referenceTurn()?.text ?: return this
+    return copy(systemPrompt = listOfNotNull(systemPrompt, reference).joinToString("\n\n"))
+}
+
 data class ProjectModel(val providerId: String, val modelId: String, val label: String) {
     internal fun toJson() = JSONObject().put("provider", providerId).put("id", modelId).put("label", label)
 

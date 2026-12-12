@@ -1,9 +1,9 @@
 package com.relaychat.ui
 
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.tween
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateContentSize
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,14 +32,15 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.material3.ScrollableTabRow
-import androidx.compose.material3.TabRow
+import androidx.compose.material3.PrimaryScrollableTabRow
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -68,10 +70,12 @@ import com.relaychat.data.RequestSource
 import com.relaychat.data.RequestStatus
 import com.relaychat.data.UsageSpendStore
 import com.relaychat.data.UsageWindow
+import com.relaychat.data.estimateSpend
 import com.relaychat.data.hasTextSpend
 import com.relaychat.data.localTime
 import com.relaychat.data.modelKey
 import kotlinx.coroutines.launch
+import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -79,7 +83,6 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.text.NumberFormat
-import java.util.Locale
 
 private enum class UsageRange(val label: String) {
     TODAY("Today"), WEEK("7 days"), MONTH("30 days"), ALL("All retained requests"), CUSTOM("Custom")
@@ -109,8 +112,8 @@ fun RequestActivityScreen(
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now(zone)
     var range by rememberSaveable { mutableStateOf(UsageRange.WEEK) }
-    var customStart by rememberSaveable { mutableStateOf(today.minusDays(6).toEpochDay()) }
-    var customEnd by rememberSaveable { mutableStateOf(today.toEpochDay()) }
+    var customStart by rememberSaveable { mutableLongStateOf(today.minusDays(6).toEpochDay()) }
+    var customEnd by rememberSaveable { mutableLongStateOf(today.toEpochDay()) }
     var filtersOpen by rememberSaveable { mutableStateOf(false) }
     var showDates by rememberSaveable { mutableStateOf(false) }
     var model by rememberSaveable { mutableStateOf<String?>(null) }
@@ -146,7 +149,12 @@ fun RequestActivityScreen(
     val spendPreferences by spendStore.preferences.collectAsStateWithLifecycle()
     val priceRefresh by spendStore.refresh.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    LaunchedEffect(tab) { if (tab == UsageTab.SPEND) spendStore.refreshPrices() }
+    val includeAnonRouter = remember(entries, availableModels) {
+        entries.any { it.provider == Provider.ANONROUTER.name } || availableModels.any { it.provider == Provider.ANONROUTER }
+    }
+    LaunchedEffect(tab, includeAnonRouter) {
+        if (tab != UsageTab.OVERVIEW) spendStore.refreshPrices(includeAnonRouter = includeAnonRouter)
+    }
     val spendModels = remember(availableModels, entries, modelLabels) {
         availableModels.associate { it.modelKey to "${it.id} · ${it.provider.label}" } +
             entries.asSequence().filter { it.hasTextSpend && it.provider != "Unknown" && it.model != "Unknown" }
@@ -175,10 +183,10 @@ fun RequestActivityScreen(
                 }
             }
             if (maxWidth / LocalDensity.current.fontScale < 288.dp) {
-                ScrollableTabRow(selectedTabIndex = tab.ordinal, edgePadding = 0.dp,
+                PrimaryScrollableTabRow(selectedTabIndex = tab.ordinal, edgePadding = 0.dp,
                     containerColor = MaterialTheme.colorScheme.background, tabs = tabs)
             } else {
-                TabRow(selectedTabIndex = tab.ordinal, containerColor = MaterialTheme.colorScheme.background, tabs = tabs)
+                PrimaryTabRow(selectedTabIndex = tab.ordinal, containerColor = MaterialTheme.colorScheme.background, tabs = tabs)
             }
         }
         LazyColumn(
@@ -242,7 +250,7 @@ fun RequestActivityScreen(
             if (tab == UsageTab.SPEND) {
                 item("estimate") {
                     UsageSpendSummary(filtered, todayEntries, spendModels, spendPreferences, priceRefresh, spendStore,
-                        onRefresh = { scope.launch { spendStore.refreshPrices(force = true) } })
+                        onRefresh = { scope.launch { spendStore.refreshPrices(force = true, includeAnonRouter = true) } })
                 }
                 spendBreakdown(
                     filtered, spendGroup, if (spendGroup == SpendGroup.CHAT) conversationTitles else scheduleTitles,
@@ -271,6 +279,7 @@ fun RequestActivityScreen(
                     val scheduleId = entry.scheduleId?.takeIf(scheduleTitles::containsKey)
                     RequestLogRow(
                         entry, zone, entry.providerLabel(providerLabels),
+                        cost = if (entry.hasTextSpend) estimateSpend(listOf(entry), spendPreferences.rates).amount else null,
                         sourceTitle = scheduleId?.let(scheduleTitles::get) ?: chatId?.let(conversationTitles::get),
                         onOpenChat = chatId?.let { { onOpenChat(it) } },
                         onOpenSchedule = scheduleId?.let { { onOpenSchedule(it) } }
@@ -356,6 +365,7 @@ internal fun UsagePanel(content: @Composable () -> Unit) {
 @OptIn(ExperimentalLayoutApi::class)
 private fun RequestLogRow(
     entry: RequestActivity, zone: ZoneId, providerLabel: String, sourceTitle: String?,
+    cost: BigDecimal?,
     onOpenChat: (() -> Unit)?, onOpenSchedule: (() -> Unit)?
 ) {
     val colors = MaterialTheme.colorScheme
@@ -374,8 +384,12 @@ private fun RequestLogRow(
         val input = entry.inputTokens?.let(::compactNumber) ?: "unavailable"
         val output = entry.outputTokens?.let(::compactNumber) ?: "unavailable"
         val elapsed = if (entry.elapsedMs < 1000) "${entry.elapsedMs} ms"
-        else String.format(Locale.getDefault(), "%.1f s", entry.elapsedMs / 1000.0)
+        else String.format(LocalConfiguration.current.locales[0], "%.1f s", entry.elapsedMs / 1000.0)
         Text("Input $input · Output $output · $elapsed", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+        if (cost != null) {
+            val label = if (entry.reportedCostUsd != null) "Provider charge" else "Estimated cost"
+            Text("$label ${cost.usd()}", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+        }
         if (onOpenChat != null || onOpenSchedule != null) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 onOpenChat?.let { TextButton(onClick = it) { Text("Open chat") } }

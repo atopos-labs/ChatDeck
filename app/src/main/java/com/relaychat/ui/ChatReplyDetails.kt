@@ -9,7 +9,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,6 +38,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import com.relaychat.data.MessageStatus
 import com.relaychat.data.ReplyMetadata
 import com.relaychat.data.ReplySource
@@ -88,6 +88,7 @@ internal fun ReplyDetails(id: String, metadata: ReplyMetadata, status: MessageSt
             metadata.usage?.reasoningTokens?.let { add("${number(it)} reasoning tokens") }
             metadata.usage?.cachedTokens?.let { add("${number(it)} cached tokens") }
             metadata.usage?.cacheWriteTokens?.takeIf { it > 0 }?.let { add("${number(it)} cache write tokens") }
+            metadata.usage?.reportedCostUsd?.let { add("Provider charge ${it.usd()}") }
             metadata.firstTextMillis?.let { add("First text ${duration(it)}") }
             metadata.elapsedMillis?.let { elapsed ->
                 add("${duration(elapsed)} elapsed")
@@ -121,7 +122,7 @@ internal fun ReplyDetails(id: String, metadata: ReplyMetadata, status: MessageSt
             TextButton(
                 onClick = {
                     try {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(source.url)))
+                        context.startActivity(Intent(Intent.ACTION_VIEW, source.url.toUri()))
                         linkError = false
                     } catch (_: ActivityNotFoundException) {
                         linkError = true
@@ -136,7 +137,8 @@ internal fun ReplyDetails(id: String, metadata: ReplyMetadata, status: MessageSt
     }
     if (metrics.isNotEmpty() && status != MessageStatus.STREAMING) {
         val tokens = metadata.usage?.totalTokens?.let { "${compactNumber(it)} tokens" }
-        val summary = listOfNotNull("Stats", tokens, metadata.elapsedMillis?.let(::duration)).joinToString(" · ")
+        val summary = listOfNotNull("Stats", tokens, metadata.usage?.reportedCostUsd?.usd(),
+            metadata.elapsedMillis?.let(::duration)).joinToString(" · ")
         Column {
             Row(
                 Modifier.padding(top = 2.dp)

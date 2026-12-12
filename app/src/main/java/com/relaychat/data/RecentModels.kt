@@ -1,6 +1,7 @@
 package com.relaychat.data
 
 import android.content.Context
+import androidx.core.content.edit
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -17,14 +18,14 @@ internal class RecentModels(context: Context) {
     }.getOrDefault(emptyList())
 
     fun remove(provider: CustomProvider) = synchronized(lock) {
-        preferences.edit().remove(provider.name).apply()
+        preferences.edit { remove(provider.name) }
     }
 
     fun record(model: ChatModel) = synchronized(lock) {
         val recent = (listOf(model) + load(model.provider).filterNot { it.id == model.id }).take(MAX_RECENT_MODELS)
         val entries = JSONArray()
         recent.forEach { entries.put(JSONObject().put("id", it.id).put("label", it.label)) }
-        preferences.edit().putString(model.provider.name, entries.toString()).apply()
+        preferences.edit { putString(model.provider.name, entries.toString()) }
     }
 
     private companion object {

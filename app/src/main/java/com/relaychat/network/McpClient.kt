@@ -124,8 +124,8 @@ internal class McpConnection(private val http: OkHttpClient, val server: McpServ
                 }
             }
             if (id == null || response.code == 202 || response.code == 204) return@exchange null
-            val source = response.body?.source()?.limited(MAX_RESPONSE_BYTES) ?: return@exchange null
-            if (response.body?.contentType()?.subtype != "event-stream") return@exchange responseFor(source.readUtf8(), id)
+            val source = response.body.source().limited(MAX_RESPONSE_BYTES)
+            if (response.body.contentType()?.subtype != "event-stream") return@exchange responseFor(source.readUtf8(), id)
             var reply: JSONObject? = null
             readEvents(source) { event ->
                 reply = responseFor(event.data, id)
@@ -145,7 +145,7 @@ internal class McpConnection(private val http: OkHttpClient, val server: McpServ
                 try {
                     response.use {
                         checkStatus(it)
-                        val body = it.body ?: throw McpProblem("sent an empty event stream.")
+                        val body = it.body
                         if (body.contentType()?.subtype != "event-stream") throw McpProblem("didn’t open an SSE stream.")
                         readEvents(body.source().limited(MAX_RESPONSE_BYTES * 8)) { event ->
                             eventStream.trySend(event).isSuccess

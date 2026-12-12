@@ -1,6 +1,7 @@
 ﻿package com.relaychat.data
 
 import android.content.Context
+import androidx.core.content.edit
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -16,7 +17,7 @@ class ModelFavorites(context: Context) {
         read(providerIdentity).filter { it.catalogOnly }.mapTo(mutableSetOf()) { it.id }
 
     internal fun remove(provider: CustomProvider) {
-        preferences.edit().remove(provider.name).apply()
+        preferences.edit { remove(provider.name) }
     }
 
     private fun read(providerIdentity: String): List<Favorite> {

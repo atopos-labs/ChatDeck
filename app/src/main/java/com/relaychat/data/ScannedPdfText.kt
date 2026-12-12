@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import androidx.core.graphics.createBitmap
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
@@ -35,7 +36,7 @@ internal object ScannedPdfText {
                     for (index in 0 until pdf.pageCount) {
                         val text = pdf.openPage(index).use { page ->
                             val scale = MAX_RENDER_SIDE.toFloat() / maxOf(page.width, page.height)
-                            val bitmap = Bitmap.createBitmap(
+                            val bitmap = createBitmap(
                                 (page.width * scale).roundToInt().coerceAtLeast(1),
                                 (page.height * scale).roundToInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888
                             )

@@ -70,6 +70,17 @@ class ScheduledPromptTest {
     }
 
     @Test
+    fun onlyFutureActiveOneTimeRunsNeedAnEarlyRunWarning() {
+        val prompt = oneTimePrompt(100)
+        assertEquals(100L, prompt.oneTimeRunReplacedBySuccess(99))
+        assertEquals(100L, prompt.copy(lastError = "failed").oneTimeRunReplacedBySuccess(99))
+        assertNull(prompt.oneTimeRunReplacedBySuccess(100))
+        assertNull(prompt.copy(enabled = false).oneTimeRunReplacedBySuccess(99))
+        assertNull(prompt.copy(nextAt = null).oneTimeRunReplacedBySuccess(99))
+        assertNull(prompt.copy(cadence = PromptCadence.DAILY).oneTimeRunReplacedBySuccess(99))
+    }
+
+    @Test
     fun successfulManualRunAndFailedDueRunsConsumeOneTimeOccurrence() {
         val due = time("2026-03-07T09:30")
         val prompt = oneTimePrompt(due)
