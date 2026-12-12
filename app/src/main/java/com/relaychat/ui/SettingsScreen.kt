@@ -35,7 +35,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.AlertDialog
@@ -72,8 +71,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -326,7 +323,7 @@ private fun SettingsRow(glyph: GlyphShape, label: String, onClick: () -> Unit, v
     val colors = MaterialTheme.colorScheme
     val stackValue = LocalWindowInfo.current.containerDpSize.width / LocalDensity.current.fontScale < 330.dp
     ListItem(
-        headlineContent = { Text(label, style = MaterialTheme.typography.titleMedium) },
+        content = { Text(label, style = MaterialTheme.typography.titleMedium) },
         supportingContent = if (stackValue && value != null) {
             { Text(value, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant) }
         } else null,
@@ -615,7 +612,8 @@ private fun KeyDialog(
 ) {
     val context = LocalContext.current
     val drafts: ProviderEditorDrafts = composeViewModel()
-    var input by drafts.keyInput(provider)
+    val keyState = drafts.keyInput(provider)
+    val input = keyState.text.toString()
     val close = { drafts.clearKey(provider); onClose() }
     var linkError by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
@@ -643,19 +641,11 @@ private fun KeyDialog(
                     else -> null
                 }
                 if (keyHint != null) Text(keyHint, style = MaterialTheme.typography.bodySmall)
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = {
-                        if (it.length <= 4096) input = it
-                        viewModel.resetKeyError()
-                    },
-                    enabled = !saving,
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text(if (replacing) "New API key (optional)" else "API key") },
-                    singleLine = true,
+                CredentialField(
+                    keyState, if (replacing) "New API key (optional)" else "API key",
+                    enabled = !saving, maxLength = 4096,
                     isError = viewModel.keyError != null,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                    onEdited = viewModel::resetKeyError
                 )
                 viewModel.keyError?.let { SettingsStatus(it, isError = true) }
                 key(input) {

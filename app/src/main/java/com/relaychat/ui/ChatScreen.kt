@@ -8,6 +8,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.core.net.toUri
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -51,6 +52,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -68,13 +73,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
@@ -696,6 +704,33 @@ private fun Welcome(
 
 private data class ComposerSetup(val label: String, val icon: GlyphShape, val open: () -> Unit)
 
+// One editor per draft. Acknowledging a keystroke must not reset selection or IME composition.
+internal class DraftEditor(initial: String) {
+    val field = TextFieldState(initial)
+    private var synced = initial
+
+    fun applyDraft(draft: String) {
+        if (draft == synced) return
+        synced = draft
+        field.setTextAndPlaceCursorAtEnd(draft)
+    }
+
+    fun publishEdit(onDraft: (String) -> Unit) {
+        val text = field.text.toString()
+        if (text == synced) return
+        synced = text
+        onDraft(text)
+    }
+
+    val oversized = Channel<String>(Channel.CONFLATED)
+    val limit = InputTransformation {
+        if (length > ChatViewModel.MAX_PROMPT_CHARS) {
+            oversized.trySend(asCharSequence().toString())
+            revertAllChanges()
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Composer(
@@ -758,23 +793,31 @@ private fun Composer(
     val separateInputRow = availableWidth < 290 * appearance.textSizeSp.toFloat() / DEFAULT_CHAT_TEXT_SIZE_SP
     // A rejected edit can contain private text. Keep it only while this composer displays its original draft.
     var oversizedText by remember(chatId, privateSession?.id, draft) { mutableStateOf<String?>(null) }
+    val editor = remember(chatId, privateSession?.id) { DraftEditor(draft) }
+    val publish by rememberUpdatedState(onDraft)
+    val handleOversized by rememberUpdatedState<(String) -> Unit> { proposed ->
+        if (proposed.length <= AttachmentStore.TEXT_LIMIT && canAttach && attachments.size < AttachmentStore.MAX_FILES) {
+            oversizedText = proposed
+        } else onDraft(proposed)
+    }
+    SideEffect { editor.applyDraft(draft) }
+    LaunchedEffect(editor) {
+        launch { for (text in editor.oversized) handleOversized(text) }
+        snapshotFlow { editor.field.text }.collect { editor.publishEdit(publish) }
+    }
     val messageField: @Composable (Modifier) -> Unit = { fieldModifier ->
         BasicTextField(
-            value = draft,
-            onValueChange = { proposed ->
-                if (proposed.length in (ChatViewModel.MAX_PROMPT_CHARS + 1)..AttachmentStore.TEXT_LIMIT &&
-                    canAttach && attachments.size < AttachmentStore.MAX_FILES) oversizedText = proposed
-                else onDraft(proposed)
-            },
+            state = editor.field,
+            inputTransformation = editor.limit,
             modifier = fieldModifier.onFocusChanged { focused = it.hasFocus }
                 .semantics { contentDescription = "Message" },
             textStyle = composerStyle,
             cursorBrush = SolidColor(colors.primary),
             keyboardOptions = if (privateSession == null) KeyboardOptions.Default else KeyboardOptions(autoCorrectEnabled = false),
-            maxLines = 5,
-            decorationBox = { field ->
+            lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 5),
+            decorator = { field ->
                 Box(Modifier.heightIn(min = 40.dp).padding(horizontal = 10.dp, vertical = 7.dp), contentAlignment = Alignment.CenterStart) {
-                    if (draft.isEmpty()) {
+                    if (editor.field.text.isEmpty()) {
                         Text(
                             stringResource(R.string.message_placeholder),
                             color = colors.onSurfaceVariant, style = composerStyle

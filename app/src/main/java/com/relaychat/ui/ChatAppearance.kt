@@ -24,12 +24,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.rememberSliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -188,7 +188,12 @@ internal fun ChatAppearanceSettings(state: ChatAppearanceState, theme: Appearanc
     var selectedTheme by rememberSaveable(theme) { mutableStateOf(theme) }
     var wallpaperColors by rememberSaveable { mutableStateOf(saved.wallpaperColors) }
     var trueBlack by rememberSaveable { mutableStateOf(saved.trueBlack) }
-    var textSizeSp by rememberSaveable { mutableIntStateOf(saved.textSizeSp) }
+    val sizeSlider = rememberSliderState(
+        value = saved.textSizeSp.toFloat(),
+        trackRange = MIN_CHAT_TEXT_SIZE_SP.toFloat()..MAX_CHAT_TEXT_SIZE_SP.toFloat(),
+        steps = MAX_CHAT_TEXT_SIZE_SP - MIN_CHAT_TEXT_SIZE_SP - 1
+    )
+    val textSizeSp = sizeSlider.value.roundToInt()
     var fontChoice by rememberSaveable { mutableStateOf(saved.font) }
     var keepPrompt by rememberSaveable { mutableStateOf(saved.keepPromptVisible) }
     var pendingFont by rememberSaveable { mutableStateOf<Uri?>(null) }
@@ -233,13 +238,11 @@ internal fun ChatAppearanceSettings(state: ChatAppearanceState, theme: Appearanc
         }
         SettingsSectionTitle("Chat text size")
         Slider(
-            value = textSizeSp.toFloat(), onValueChange = { textSizeSp = it.roundToInt() },
+            state = sizeSlider, onValueChange = { sizeSlider.value = it },
             modifier = Modifier.semantics {
                 contentDescription = "Chat text size"
                 stateDescription = "$textSizeSp sp"
             },
-            valueRange = MIN_CHAT_TEXT_SIZE_SP.toFloat()..MAX_CHAT_TEXT_SIZE_SP.toFloat(),
-            steps = MAX_CHAT_TEXT_SIZE_SP - MIN_CHAT_TEXT_SIZE_SP - 1,
             enabled = !saving
         )
         val savedPreviewFont = remember(draft.font, draft.fontPath) { draft.fontFamily() }

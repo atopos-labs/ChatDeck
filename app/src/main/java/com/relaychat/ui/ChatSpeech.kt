@@ -246,7 +246,8 @@ internal fun SpeechSettings(controller: ChatSpeechController, onBack: () -> Unit
     val saved = controller.settings
     val scope = rememberCoroutineScope()
     var autoRead by rememberSaveable { mutableStateOf(saved.autoRead) }
-    var rate by rememberSaveable { mutableFloatStateOf(saved.rate) }
+    val rateSlider = rememberSliderState(value = saved.rate, trackRange = 0.5f..2f)
+    val rate = rateSlider.value
     var voice by rememberSaveable { mutableStateOf(saved.voice) }
     var expanded by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
@@ -300,13 +301,12 @@ internal fun SpeechSettings(controller: ChatSpeechController, onBack: () -> Unit
         val rateLabel = String.format(LocalConfiguration.current.locales[0], "%.1f×", rate)
         Text("Playback speed · $rateLabel", style = MaterialTheme.typography.bodyMedium)
         Slider(
-            value = rate,
-            onValueChange = { rate = it },
+            state = rateSlider,
+            onValueChange = { rateSlider.value = it },
             modifier = Modifier.semantics {
                 contentDescription = "Playback speed"
                 stateDescription = rateLabel
             },
-            valueRange = 0.5f..2f,
             enabled = !saving
         )
         HorizontalDivider()

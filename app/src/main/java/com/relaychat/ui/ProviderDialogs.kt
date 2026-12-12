@@ -14,6 +14,8 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -25,7 +27,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -40,7 +41,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel as composeViewModel
@@ -64,11 +64,11 @@ import java.util.UUID
 
 // Editor drafts survive configuration changes in memory, including fields that may contain credentials.
 internal class ProviderEditorDrafts : ViewModel() {
-    private val keys = mutableMapOf<Provider, MutableState<String>>()
+    private val keys = mutableMapOf<Provider, TextFieldState>()
     private val providers = mutableMapOf<String?, CustomProviderDraft>()
     private val models = mutableMapOf<Pair<String, String>, ModelSettingsDraft>()
 
-    fun keyInput(provider: Provider) = keys.getOrPut(provider) { mutableStateOf("") }
+    fun keyInput(provider: Provider) = keys.getOrPut(provider) { TextFieldState() }
     fun clearKey(provider: Provider) { keys.remove(provider) }
 
     fun provider(existing: CustomProvider?) = providers.getOrPut(existing?.name) { CustomProviderDraft(existing) }
@@ -88,7 +88,7 @@ internal class CustomProviderDraft(existing: CustomProvider?) {
     val chatPath = mutableStateOf(existing?.chatPath ?: defaultChatPath(protocol.value))
     val enabled = mutableStateOf(existing?.enabled ?: true)
     val requiresKey = mutableStateOf(existing?.requiresKey ?: true)
-    val apiKey = mutableStateOf("")
+    val apiKey = TextFieldState()
     val headers = mutableStateOf("")
     val body = mutableStateOf("")
     val originalHeaders = mutableStateOf("")
@@ -128,7 +128,7 @@ internal fun CustomProviderDialog(viewModel: ChatViewModel, existing: CustomProv
     var chatPath by draft.chatPath
     var enabled by draft.enabled
     var requiresKey by draft.requiresKey
-    var apiKey by draft.apiKey
+    val apiKey = draft.apiKey.text.toString()
     var headers by draft.headers
     var body by draft.body
     var originalHeaders by draft.originalHeaders
@@ -163,7 +163,7 @@ internal fun CustomProviderDialog(viewModel: ChatViewModel, existing: CustomProv
     fun updateScope(url: String, type: ChatProtocol) {
         val next = credentialScope(url, type) ?: return
         if (lastScope != null && lastScope != next) {
-            apiKey = ""
+            draft.apiKey.clearText()
             headers = ""
             body = ""
         }
@@ -223,15 +223,12 @@ internal fun CustomProviderDialog(viewModel: ChatViewModel, existing: CustomProv
                 ToggleSetting("Provider enabled", enabled, canEdit) { enabled = it }
                 ToggleSetting("Use an API key", requiresKey, canEdit) {
                     requiresKey = it
-                    if (!it) apiKey = ""
+                    if (!it) draft.apiKey.clearText()
                 }
                 if (requiresKey) {
-                    OutlinedTextField(
-                        apiKey, { if (it.length <= 4096) apiKey = it }, Modifier.fillMaxWidth(),
-                        enabled = canEdit, singleLine = true,
-                        label = { Text(if (canReuseKey) "New API key (optional)" else "API key") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password)
+                    CredentialField(
+                        draft.apiKey, if (canReuseKey) "New API key (optional)" else "API key",
+                        enabled = canEdit, maxLength = 4096
                     )
                 }
                 TextButton(enabled = canEdit, onClick = { advanced = !advanced }) {

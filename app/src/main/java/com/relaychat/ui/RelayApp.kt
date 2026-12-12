@@ -149,6 +149,7 @@ internal fun RelayApp(
     val projectId = if (privateSession != null) null else if (selectedId == null) viewModel.draftProjectId
         else folderState.assignments[selectedId]
     val projectName = folderState.folders.firstOrNull { it.id == projectId && it.project != null }?.name
+    val composerSlot = com.relaychat.draftSlot(selectedId, projectId)
     val model = when {
         privateSession != null -> viewModel.modelFor(privateSession)
         selectedId == null -> viewModel.draftModel
@@ -539,7 +540,7 @@ internal fun RelayApp(
                     },
                     title = if (privateSession == null) chat?.title else "Private chat",
                     projectName = projectName,
-                    composerSlot = com.relaychat.draftSlot(selectedId, projectId),
+                    composerSlot = composerSlot,
                     chatId = selectedId,
                     privateSession = privateSession,
                     loadingChat = !viewModel.ready || transcript == null,
@@ -568,7 +569,7 @@ internal fun RelayApp(
                     voicePhase = voice.phase,
                     onStartVoice = startVoice.takeIf { privateSession == null && model != null && !voice.active },
                     onStopVoice = voice::stop,
-                    onDraft = { viewModel.updateDraft(it, privateSession?.id) },
+                    onDraft = { viewModel.updateDraft(it, privateSession?.id, composerSlot) },
                     onAttach = viewModel::attach,
                     onAttachDraftText = { original, proposed -> viewModel.attachDraftText(selectedId, privateSession?.id, original, proposed) },
                     onRemoveAttachment = { viewModel.removeDraftAttachment(it, privateSession?.id) },

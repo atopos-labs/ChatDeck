@@ -91,7 +91,7 @@ internal fun ProjectsScreen(
                 }
                 items(projects, key = ChatFolder::id) { folder ->
                     ListItem(
-                        headlineContent = { Text(folder.name) },
+                        content = { Text(folder.name) },
                         supportingContent = { Text("${folder.project?.files?.size ?: 0} shared files") },
                         modifier = Modifier.clickable { selectedId = folder.id }
                     )
@@ -108,7 +108,7 @@ internal fun ProjectsScreen(
                 if (list.isEmpty()) item { SettingsStatus("No chats in this project") }
                 items(list, key = Conversation::id) { chat ->
                     ListItem(
-                        headlineContent = { Text(chat.title) },
+                        content = { Text(chat.title) },
                         supportingContent = { Text(chat.modelLabel) },
                         modifier = Modifier.clickable { onOpenChat(chat.id) }
                     )
@@ -124,7 +124,7 @@ internal fun ProjectsScreen(
                 val otherChats = activeChats.filterNot { folders.assignments[it.id] == selected.id }
                 if (otherChats.isEmpty()) item { Text("No other saved chats") }
                 items(otherChats, key = Conversation::id) { chat ->
-                    ListItem(headlineContent = { Text(chat.title) }, modifier = Modifier.clickable {
+                    ListItem(content = { Text(chat.title) }, modifier = Modifier.clickable {
                         viewModel.assignProjectChat(chat.id, selected.id)
                         addChat = false
                     })
@@ -213,7 +213,7 @@ private fun ProjectEditor(
             style = MaterialTheme.typography.bodySmall)
         for (file in files) {
             ListItem(
-                headlineContent = { Text(file.name) },
+                content = { Text(file.name) },
                 supportingContent = { Text("${file.text.length} characters") },
                 trailingContent = {
                     TextButton(onClick = { files = files - file; error = null }, enabled = !importing) { Text("Remove") }

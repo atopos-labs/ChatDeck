@@ -82,7 +82,7 @@ internal fun BookmarksScreen(
                     attachments.map(ChatAttachment::name).filter(String::isNotBlank).joinToString()
                 }
                 ListItem(
-                    headlineContent = { Text(bookmark.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    content = { Text(bookmark.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     supportingContent = {
                         Column {
                             Text(excerpt.ifBlank { attachmentNames.ifBlank { "Message" } },

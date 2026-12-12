@@ -1,5 +1,6 @@
 package com.relaychat.ui
 
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import com.relaychat.data.ChatModel
 import com.relaychat.data.Provider
 import org.junit.Assert.assertEquals
@@ -12,27 +13,27 @@ class ProviderEditorDraftsTest {
         val editors = ProviderEditorDrafts()
         val first = editors.provider(null)
         first.name.value = "Example"
-        first.apiKey.value = "test-credential"
+        first.apiKey.setTextAndPlaceCursorAtEnd("test-credential")
 
         val reopened = editors.provider(null)
         assertEquals(first.id, reopened.id)
         assertEquals("Example", reopened.name.value)
-        assertEquals("test-credential", reopened.apiKey.value)
+        assertEquals("test-credential", reopened.apiKey.text.toString())
 
         editors.clearProvider(null)
         val next = editors.provider(null)
         assertNotEquals(first.id, next.id)
-        assertEquals("", next.apiKey.value)
+        assertEquals("", next.apiKey.text.toString())
     }
 
     @Test
     fun keyDraftSurvivesEditorRecreationAndClearsOnClose() {
         val drafts = ProviderEditorDrafts()
-        drafts.keyInput(Provider.OPENAI).value = "new-key"
-        assertEquals("new-key", drafts.keyInput(Provider.OPENAI).value)
-        assertEquals("", drafts.keyInput(Provider.ANTHROPIC).value)
+        drafts.keyInput(Provider.OPENAI).setTextAndPlaceCursorAtEnd("new-key")
+        assertEquals("new-key", drafts.keyInput(Provider.OPENAI).text.toString())
+        assertEquals("", drafts.keyInput(Provider.ANTHROPIC).text.toString())
         drafts.clearKey(Provider.OPENAI)
-        assertEquals("", drafts.keyInput(Provider.OPENAI).value)
+        assertEquals("", drafts.keyInput(Provider.OPENAI).text.toString())
     }
 
     @Test

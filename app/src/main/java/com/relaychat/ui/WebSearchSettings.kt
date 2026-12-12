@@ -1,10 +1,9 @@
 package com.relaychat.ui
 
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -12,14 +11,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.relaychat.ChatViewModel
 
 @Composable
 internal fun WebSearchSettings(viewModel: ChatViewModel, onBack: () -> Unit) {
-    var key by remember { mutableStateOf("") }
+    val keyState = remember { TextFieldState() }
+    val key = keyState.text.toString()
     var remove by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -37,21 +34,14 @@ internal fun WebSearchSettings(viewModel: ChatViewModel, onBack: () -> Unit) {
         HorizontalDivider()
         if (remove) {
             SettingsStatus("Save changes to remove the stored API key.")
-        } else OutlinedTextField(
-            value = key,
-            onValueChange = { key = it.take(512); error = null },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text(if (viewModel.tavilyConfigured) "Replace Tavily key" else "Tavily API key") },
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            isError = error != null,
-            enabled = !saving,
-            singleLine = true
+        } else CredentialField(
+            keyState, if (viewModel.tavilyConfigured) "Replace Tavily key" else "Tavily API key",
+            enabled = !saving, maxLength = 512, isError = error != null, onEdited = { error = null }
         )
         if (viewModel.tavilyConfigured) {
             TextButton(onClick = {
                 remove = !remove
-                if (remove) key = ""
+                if (remove) keyState.clearText()
                 error = null
             }, enabled = !saving) {
                 Text(if (remove) "Keep saved key" else "Remove saved key")

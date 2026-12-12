@@ -12,6 +12,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -36,7 +37,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.relaychat.ChatViewModel
 import com.relaychat.data.MAX_MCP_SERVERS
@@ -82,7 +82,7 @@ internal fun McpSettingsScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
                 else -> for (server in servers) {
                     HorizontalDivider()
                     ListItem(
-                        headlineContent = { Text(server.name) },
+                        content = { Text(server.name) },
                         supportingContent = { Text("${server.url.toHttpUrl().host} · ${server.transport.label}") },
                         leadingContent = {
                             TextButton(onClick = { error = null; editor = server }, enabled = !saving) { Text("Edit") }
@@ -109,7 +109,8 @@ internal fun McpSettingsScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
 private fun McpServerEditor(viewModel: ChatViewModel, server: McpServer, existing: Boolean, close: () -> Unit) {
     var name by remember { mutableStateOf(server.name) }
     var url by remember { mutableStateOf(server.url) }
-    var token by remember { mutableStateOf(server.token) }
+    val tokenState = remember(server.id) { TextFieldState(server.token) }
+    val token = tokenState.text.toString()
     var transport by remember { mutableStateOf(server.transport) }
     var tested by remember { mutableStateOf<Int?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -137,10 +138,8 @@ private fun McpServerEditor(viewModel: ChatViewModel, server: McpServer, existin
         OutlinedTextField(url, { url = it.take(2_048); changedInput() }, Modifier.fillMaxWidth(),
             label = { Text("HTTPS endpoint") }, singleLine = true, enabled = available,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
-        OutlinedTextField(token, { token = it.take(8_192); changedInput() }, Modifier.fillMaxWidth(),
-            label = { Text("Bearer token (optional)") }, singleLine = true, enabled = available,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            visualTransformation = PasswordVisualTransformation())
+        CredentialField(tokenState, "Bearer token (optional)", enabled = available,
+            maxLength = 8_192, onEdited = ::changedInput)
         SettingsSectionTitle("Transport")
         Column(Modifier.selectableGroup()) {
             for (choice in McpTransport.entries) {

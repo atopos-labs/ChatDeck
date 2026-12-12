@@ -40,7 +40,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -132,7 +133,10 @@ internal fun QuickModelPicker(
                 it.meetsPickerInputs(requiredInputs)
         }
         .take(6).toList()
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheet = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
+    )
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
         Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
             Text(if (branching) "Try another model" else "Choose a model",
@@ -156,7 +160,7 @@ internal fun QuickModelPicker(
                     items(options, key = { it.favoriteKey() }) { model ->
                         val selectedModel = model.favoriteKey() == current?.favoriteKey()
                         ListItem(
-                            headlineContent = { Text(model.label) },
+                            content = { Text(model.label) },
                             supportingContent = { Text(model.provider.label) },
                             leadingContent = { ProviderMark(model.provider, 28.dp) },
                             trailingContent = if (selectedModel) ({

@@ -537,9 +537,10 @@ class ChatViewModel(application: Application, private val savedState: SavedState
 
     internal fun acknowledgeUsageSpend() { usageSpendRequested = false }
 
-    internal fun updateDraft(value: String, privateId: String?) {
+    internal fun updateDraft(value: String, privateId: String?, slot: String? = null) {
         val session = privateChat
         if (!ready || privateId != session?.id) return
+        if (session == null && slot != null && slot != draftSlot(selectedId.value, draftProjectId)) return
         if (value.length > MAX_PROMPT_CHARS) {
             notice = when {
                 value.length > AttachmentStore.TEXT_LIMIT -> "Split the text into parts of up to 100,000 characters and attach each part separately."
